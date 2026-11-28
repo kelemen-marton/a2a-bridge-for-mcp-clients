@@ -1,36 +1,93 @@
-/** Wires card discovery, OAuth and the A2A client together. */
-import { A2AClient } from './a2a.ts';
+/** Wires one agent profile to card discovery, authentication and an A2A client. */
+import { A2AClient, type Quirks } from './a2a.ts';
 import { fetchAgentCard, oauthHints, selectEndpoint, type AgentCard, type Endpoint } from './card.ts';
-import type { Config } from './config.ts';
+import { credentialsFile, type Config } from './config.ts';
 import { assertSecureUrl, type FetchFn } from './http.ts';
 import { log } from './log.ts';
-import { discoverAuthServer, OAuthSession } from './oauth.ts';
+import { configuredAuthServer, discoverAuthServer, OAuthSession } from './oauth.ts';
+import { readSecret, ROVO_HOST, type AgentProfile } from './profiles.ts';
 import { AuthStore } from './store.ts';
 
 export interface Bridge {
+  profile: AgentProfile;
   card: AgentCard;
   endpoint: Endpoint;
-  /** Whether the card advertises streaming; ask_rovo prefers it when available. */
+  /** Whether ask_agent streams (card capability, unless the profile overrides it). */
   streaming: boolean;
-  oauth: OAuthSession;
+  quirks: Quirks;
+  /** Present for OAuth agents. */
+  oauth?: OAuthSession;
   client: A2AClient;
 }
 
-export async function connect(config: Config, fetchFn: FetchFn = fetch): Promise<Bridge> {
-  const card = await fetchAgentCard(config.cardUrl, fetchFn);
-  const endpoint = selectEndpoint(card);
-  assertSecureUrl(endpoint.url, 'A2A endpoint');
-  const streaming = card.capabilities?.streaming === true;
-  log(`Using ${card.name ?? 'agent'} at ${endpoint.url} (A2A ${endpoint.version}, ${streaming ? 'streaming' : 'polling'})`);
+/** Quirks from the profile; the Rovo delta quirk is also implied by Rovo's host. */
+export function resolveQuirks(profile: AgentProfile, endpoint: Endpoint): Quirks {
+  return {
+    streamDeltasWithoutAppend:
+      profile.quirks.streamDeltasWithoutAppend ?? new URL(endpoint.url).hostname === ROVO_HOST,
+  };
+}
 
-  const as = await discoverAuthServer(endpoint.url, oauthHints(card), fetchFn, config.scopes);
-  const oauth = new OAuthSession(as, {
-    store: new AuthStore(config.storeFile),
-    endpoint: endpoint.url,
-    callbackPort: config.callbackPort,
-    loginTimeoutMs: config.loginTimeoutMs,
+export async function connect(
+  profile: AgentProfile,
+  config: Config,
+  fetchFn: FetchFn = fetch,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<Bridge> {
+  const card: AgentCard = profile.cardUrl ? await fetchAgentCard(profile.cardUrl, fetchFn) : {};
+  const endpoint = profile.endpoint ?? selectEndpoint(card);
+  assertSecureUrl(endpoint.url, `A2A endpoint of "${profile.name}"`);
+  const streaming = profile.streaming ?? card.capabilities?.streaming === true;
+  const quirks = resolveQuirks(profile, endpoint);
+
+  let oauth: OAuthSession | undefined;
+  let headers: Record<string, string> | undefined;
+  const { auth } = profile;
+  if (auth.type === 'oauth') {
+    const hints = oauthHints(card);
+    const as =
+      auth.authorizationEndpoint && auth.tokenEndpoint
+        ? configuredAuthServer(
+            {
+              authorizationEndpoint: auth.authorizationEndpoint,
+              tokenEndpoint: auth.tokenEndpoint,
+              issuer: auth.issuer,
+              resource: auth.resource,
+              scopes: auth.scopes,
+            },
+            hints,
+          )
+        : await discoverAuthServer(endpoint.url, hints, fetchFn, auth.scopes);
+    oauth = new OAuthSession(as, {
+      store: new AuthStore(credentialsFile(config, profile.name)),
+      endpoint: endpoint.url,
+      callbackPort: config.callbackPort,
+      loginTimeoutMs: config.loginTimeoutMs,
+      authorizeParams: auth.authorizeParams ?? {},
+      ...(auth.clientId
+        ? {
+            staticClient: {
+              clientId: auth.clientId,
+              ...(auth.clientSecretEnv ? { clientSecret: readSecret(auth.clientSecretEnv, env) } : {}),
+            },
+          }
+        : {}),
+      fetchFn,
+    });
+  } else if (auth.type === 'header') {
+    headers = { [auth.name]: readSecret(auth.valueEnv, env) };
+  }
+
+  const client = new A2AClient(endpoint, oauth, {
     fetchFn,
+    requestTimeoutMs: config.requestTimeoutMs,
+    quirks,
+    label: profile.name,
+    ...(headers ? { headers } : {}),
   });
-  const client = new A2AClient(endpoint, oauth, { fetchFn, requestTimeoutMs: config.requestTimeoutMs });
-  return { card, endpoint, streaming, oauth, client };
+  log(
+    `${profile.name}: ${card.name ?? 'agent'} at ${endpoint.url} (A2A ${endpoint.version}, ` +
+      `${streaming ? 'streaming' : 'polling'}, auth ${auth.type}${quirks.streamDeltasWithoutAppend ? ', delta quirk' : ''})`,
+  );
+  return { profile, card, endpoint, streaming, quirks, ...(oauth ? { oauth } : {}), client };
 }

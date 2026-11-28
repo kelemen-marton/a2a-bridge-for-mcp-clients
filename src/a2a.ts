@@ -5,6 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Endpoint, ProtocolVersion } from './card.ts';
 import { assertSecureUrl, HttpError, parseJson, readTextLimited, type FetchFn } from './http.ts';
+import { log } from './log.ts';
 import { sseData } from './sse.ts';
 
 // ---------------------------------------------------------------- Version-specific wire format
@@ -251,25 +252,41 @@ function classifyEvent(raw: Json): StreamEvent | undefined {
   return undefined;
 }
 
+/** Agent behaviours that deviate from the A2A spec and must be opted into per agent. */
+export interface Quirks {
+  /**
+   * Text deltas arrive with `append: false` while the artifact is still open
+   * (`lastChunk: false`). Rovo does this. Spec semantics would replace the
+   * artifact with each chunk, keeping only the last word.
+   */
+  streamDeltasWithoutAppend?: boolean;
+}
+
+/** A snapshot is at least as long as what it replaces; checking length first keeps short deltas O(1). */
+const isSnapshotOf = (text: string, previous: string): boolean =>
+  text.length >= previous.length && text.startsWith(previous);
+
 /**
- * Whether an artifact chunk extends the text received so far. `append: true`
- * always does. Rovo streams word deltas with `append: false` while keeping
- * the artifact open (`lastChunk: false`), so a chunk for a still-open artifact
- * also extends it, unless it is a cumulative snapshot repeating the earlier
- * text, which is the spec's replace semantics.
+ * Whether an artifact chunk extends the text received so far. By the spec only
+ * `append: true` does. With the `streamDeltasWithoutAppend` quirk, a chunk for
+ * a still-open artifact also does, unless it is a cumulative snapshot
+ * repeating the earlier text.
  */
 export function isContinuation(
   event: Record<string, unknown>,
   previous: string | undefined,
   text: string,
   open: boolean,
-): previous is string {
+  quirks: Quirks = {},
+): boolean {
   if (previous === undefined) return false;
   if (event['append'] === true) return true;
-  // A snapshot is at least as long as what it replaces; checking length first
-  // keeps short deltas O(1) instead of rescanning the whole answer.
-  return open && !(text.length >= previous.length && text.startsWith(previous));
+  return quirks.streamDeltasWithoutAppend === true && open && !isSnapshotOf(text, previous);
 }
+
+/** Consecutive short, unrelated replace-chunks on an open artifact before we suggest the quirk. */
+const DELTA_SUSPICION_THRESHOLD = 3;
+const DELTA_MAX_CHARS = 40;
 
 interface TaskDraft {
   id: string;
@@ -288,6 +305,22 @@ export class StreamAccumulator {
   #final = false;
   /** Artifacts whose last chunk said `lastChunk: false`, i.e. more is coming. */
   readonly #open = new Set<string>();
+  readonly #quirks: Quirks;
+  #deltaLikeReplacements = 0;
+
+  constructor(quirks: Quirks = {}) {
+    this.#quirks = quirks;
+  }
+
+  /**
+   * True when, without the delta quirk, several short open-artifact chunks in
+   * a row replaced each other without being snapshots: the agent probably
+   * streams deltas and the answer is being truncated. Only reported, never
+   * acted on.
+   */
+  get suspectedDeltas(): boolean {
+    return this.#deltaLikeReplacements >= DELTA_SUSPICION_THRESHOLD;
+  }
 
   /** True once the stream has delivered everything worth waiting for. */
   get done(): boolean {
@@ -333,7 +366,12 @@ export class StreamAccumulator {
         const id = optionalString(artifact['artifactId']) ?? `#${task.artifacts.size}`;
         const text = partsToText(artifact['parts']);
         const previous = task.artifacts.get(id);
-        task.artifacts.set(id, isContinuation(body, previous, text, this.#open.has(id)) ? previous + text : text);
+        const open = this.#open.has(id);
+        const extend = isContinuation(body, previous, text, open, this.#quirks);
+        if (!extend && open && previous !== undefined && !isSnapshotOf(text, previous)) {
+          this.#deltaLikeReplacements = text.length <= DELTA_MAX_CHARS ? this.#deltaLikeReplacements + 1 : 0;
+        }
+        task.artifacts.set(id, extend && previous !== undefined ? previous + text : text);
         if (body['lastChunk'] === false) this.#open.add(id);
         else this.#open.delete(id);
         return;
@@ -401,24 +439,37 @@ const STREAM_LIMITS = { maxEventBytes: 1024 * 1024, maxTotalBytes: 8 * 1024 * 10
 export interface A2AClientOptions {
   fetchFn?: FetchFn;
   requestTimeoutMs?: number;
+  /** Static headers for agents authenticated by API key (only used without a TokenProvider). */
+  headers?: Record<string, string>;
+  quirks?: Quirks;
+  /** Name used in log messages. */
+  label?: string;
 }
 
 export class A2AClient {
   readonly endpoint: Endpoint;
-  readonly #auth: TokenProvider;
+  readonly #auth: TokenProvider | undefined;
+  readonly #headers: Record<string, string>;
   readonly #fetch: FetchFn;
   readonly #timeoutMs: number;
   readonly #methods: Methods;
+  readonly #quirks: Quirks;
+  readonly #label: string;
   #nextId = 1;
+  #hintedDeltas = false;
 
-  constructor(endpoint: Endpoint, auth: TokenProvider, opts: A2AClientOptions = {}) {
-    // The bearer token is only ever sent to this URL.
+  /** `auth` supplies bearer tokens; omit it for agents using a static header or no authentication. */
+  constructor(endpoint: Endpoint, auth: TokenProvider | undefined, opts: A2AClientOptions = {}) {
+    // Credentials are only ever sent to this URL.
     assertSecureUrl(endpoint.url, 'A2A endpoint');
     this.endpoint = endpoint;
     this.#auth = auth;
+    this.#headers = auth ? {} : { ...opts.headers };
     this.#fetch = opts.fetchFn ?? fetch;
     this.#timeoutMs = opts.requestTimeoutMs ?? 120_000;
     this.#methods = methodsFor(endpoint.version);
+    this.#quirks = opts.quirks ?? {};
+    this.#label = opts.label ?? endpoint.url;
   }
 
   async sendMessage(msg: OutgoingMessage): Promise<SendResult> {
@@ -433,7 +484,7 @@ export class A2AClient {
   async streamMessage(msg: OutgoingMessage, { timeoutMs }: { timeoutMs: number }): Promise<AskResult> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
-    const acc = new StreamAccumulator();
+    const acc = new StreamAccumulator(this.#quirks);
     try {
       const params = buildSendParams(this.endpoint.version, msg, 'stream');
       const res = await this.#request(this.#methods.stream, params, 'text/event-stream', controller.signal);
@@ -450,6 +501,7 @@ export class A2AClient {
           acc.apply(body.result);
           if (acc.done) break;
         }
+        this.#hintAboutDeltas(acc);
       }
     } catch (err) {
       if (!controller.signal.aborted) throw err;
@@ -479,13 +531,25 @@ export class A2AClient {
     return this.#readResult(res);
   }
 
-  /** POSTs a JSON-RPC request; on 401 renews the token and retries once. */
+  /** Suggests the delta quirk once per client when a stream looks truncated. */
+  #hintAboutDeltas(acc: StreamAccumulator): void {
+    if (this.#hintedDeltas || !acc.suspectedDeltas || this.#quirks.streamDeltasWithoutAppend) return;
+    this.#hintedDeltas = true;
+    log(
+      `${this.#label}: streamed chunks look like deltas sent with append: false, so answers may be truncated. ` +
+        'If so, set "quirks": { "streamDeltasWithoutAppend": true } in its profile.',
+    );
+  }
+
+  /** POSTs a JSON-RPC request; with OAuth, on 401 renews the token and retries once. */
   async #request(method: string, params: unknown, accept: string, signal: AbortSignal): Promise<Response> {
+    if (!this.#auth) return this.#post(method, params, accept, signal, this.#headers);
     const token = await this.#auth.accessToken();
-    const res = await this.#post(method, params, accept, signal, token);
+    const res = await this.#post(method, params, accept, signal, { authorization: `Bearer ${token}` });
     if (res.status !== 401) return res;
     await res.body?.cancel();
-    return this.#post(method, params, accept, signal, (await this.#auth.renew(token)).accessToken);
+    const renewed = (await this.#auth.renew(token)).accessToken;
+    return this.#post(method, params, accept, signal, { authorization: `Bearer ${renewed}` });
   }
 
   async #readResult(res: Response): Promise<unknown> {
@@ -498,11 +562,17 @@ export class A2AClient {
     return body.result;
   }
 
-  #post(method: string, params: unknown, accept: string, signal: AbortSignal, token: string): Promise<Response> {
+  #post(
+    method: string,
+    params: unknown,
+    accept: string,
+    signal: AbortSignal,
+    credentials: Record<string, string>,
+  ): Promise<Response> {
     return this.#fetch(this.endpoint.url, {
       method: 'POST',
       headers: {
-        authorization: `Bearer ${token}`,
+        ...credentials,
         'content-type': 'application/json',
         accept,
         ...versionHeaders(this.endpoint.version),

@@ -158,6 +158,28 @@ describe('buildAuthorizeUrl', () => {
     assert.equal(p.get('code_challenge_method'), 'S256');
     assert.equal(p.get('resource'), 'https://a2a.example');
     assert.equal(p.has('code_verifier'), false);
+    assert.equal(p.has('prompt'), false, 'no prompt unless a profile asks for it');
+  });
+
+  it('adds profile parameters but never lets them replace protocol parameters', () => {
+    const as: AuthServer = {
+      issuer: 'https://as',
+      authorizationEndpoint: 'https://as.example/authorize',
+      tokenEndpoint: 'https://as.example/token',
+      scopes: ['s'],
+    };
+    const url = new URL(
+      buildAuthorizeUrl(
+        as,
+        { clientId: 'cid', redirectUri: 'http://127.0.0.1:1/callback' },
+        { verifier: 'v', challenge: 'c', method: 'S256' },
+        'st',
+        { prompt: 'consent', state: 'forged', redirect_uri: 'https://evil.example' },
+      ),
+    );
+    assert.equal(url.searchParams.get('prompt'), 'consent');
+    assert.equal(url.searchParams.get('state'), 'st');
+    assert.equal(url.searchParams.get('redirect_uri'), 'http://127.0.0.1:1/callback');
   });
 });
 

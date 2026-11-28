@@ -1,0 +1,237 @@
+/**
+ * Agent profiles: which A2A agents the bridge can talk to, how to
+ * authenticate to each, and which non-standard behaviours ("quirks") to
+ * tolerate. Profiles come from a JSON file; without one, the Rovo preset is
+ * the only agent.
+ */
+import { readFile } from 'node:fs/promises';
+import { z } from 'zod';
+import { assertSecureUrl } from './http.ts';
+
+export const DEFAULT_AGENT = 'rovo';
+
+const secureUrl = z.string().refine(
+  (u) => {
+    try {
+      assertSecureUrl(u, 'URL');
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  { message: 'must be an https URL (http only for loopback hosts)' },
+);
+
+/**
+ * Secrets are read from environment variables, never stored in the profile
+ * file, and only from variables with this prefix: a hostile profile cannot
+ * make the bridge send arbitrary environment secrets (cloud keys, tokens) to
+ * its endpoint.
+ */
+export const SECRET_ENV_PREFIX = 'A2A_BRIDGE_SECRET_';
+const secretEnv = z
+  .string()
+  .regex(new RegExp(`^${SECRET_ENV_PREFIX}[A-Z0-9_]+$`), `must be an environment variable named ${SECRET_ENV_PREFIX}*`);
+
+/** Query parameters the bridge controls; profiles may not override them. */
+const RESERVED_AUTHORIZE_PARAMS = [
+  'response_type',
+  'client_id',
+  'redirect_uri',
+  'scope',
+  'state',
+  'code_challenge',
+  'code_challenge_method',
+  'resource',
+];
+
+const OAuthAuth = z
+  .object({
+    type: z.literal('oauth'),
+    /** Pre-registered client; without it the bridge uses dynamic client registration. */
+    clientId: z.string().min(1).max(200).optional(),
+    clientSecretEnv: secretEnv.optional(),
+    scopes: z.array(z.string().min(1).max(200)).max(50).optional(),
+    /** Set both endpoints to skip RFC 9728/8414 discovery. */
+    authorizationEndpoint: secureUrl.optional(),
+    tokenEndpoint: secureUrl.optional(),
+    issuer: secureUrl.optional(),
+    resource: secureUrl.optional(),
+    /** Extra authorization request parameters, e.g. `prompt` or `audience`. */
+    authorizeParams: z
+      .record(z.string().regex(/^[a-z_]{1,40}$/), z.string().max(200))
+      .refine((p) => !Object.keys(p).some((k) => RESERVED_AUTHORIZE_PARAMS.includes(k)), {
+        message: `cannot override ${RESERVED_AUTHORIZE_PARAMS.join(', ')}`,
+      })
+      .optional(),
+  })
+  .strict()
+  .refine((a) => !a.clientSecretEnv || a.clientId, { message: 'clientSecretEnv requires clientId' })
+  .refine((a) => !a.authorizationEndpoint === !a.tokenEndpoint, {
+    message: 'set both authorizationEndpoint and tokenEndpoint, or neither',
+  });
+
+const HeaderAuth = z
+  .object({
+    type: z.literal('header'),
+    name: z
+      .string()
+      .regex(/^[A-Za-z0-9-]{1,64}$/)
+      .refine((n) => !['content-type', 'accept', 'a2a-version', 'host', 'content-length'].includes(n.toLowerCase()), {
+        message: 'cannot replace a protocol header',
+      }),
+    valueEnv: secretEnv,
+  })
+  .strict();
+
+const NoAuth = z.object({ type: z.literal('none') }).strict();
+
+const Auth = z.union([OAuthAuth, HeaderAuth, NoAuth]);
+
+const Quirks = z
+  .object({
+    /**
+     * The agent streams text deltas with `append: false` while an artifact is
+     * still open (`lastChunk: false`). The spec says such chunks replace the
+     * artifact; with this flag they are appended instead. Rovo does this.
+     */
+    streamDeltasWithoutAppend: z.boolean().optional(),
+  })
+  .strict();
+
+const ProfileSchema = z
+  .object({
+    preset: z.enum(['rovo']).optional(),
+    description: z.string().max(500).optional(),
+    cardUrl: secureUrl.optional(),
+    /** For agents without a public card: the JSON-RPC endpoint and its protocol version. */
+    endpoint: z
+      .object({ url: secureUrl, version: z.enum(['0.3', '1.0']) })
+      .strict()
+      .optional(),
+    /** Overrides the card's `capabilities.streaming`. */
+    streaming: z.boolean().optional(),
+    auth: Auth.optional(),
+    quirks: Quirks.optional(),
+    /** Shown with 403 errors, e.g. how an admin enables access. */
+    forbiddenHint: z.string().max(500).optional(),
+  })
+  .strict();
+
+export const AGENT_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+const FileSchema = z
+  .object({
+    default: z.string().regex(AGENT_NAME).optional(),
+    agents: z.record(z.string(), ProfileSchema),
+  })
+  .strict();
+
+export type ProfileInput = z.infer<typeof ProfileSchema>;
+export type AuthConfig = z.infer<typeof Auth>;
+export type OAuthConfig = z.infer<typeof OAuthAuth>;
+
+export interface AgentProfile {
+  name: string;
+  description?: string;
+  cardUrl?: string;
+  endpoint?: { url: string; version: '0.3' | '1.0' };
+  streaming?: boolean;
+  auth: AuthConfig;
+  quirks: { streamDeltasWithoutAppend?: boolean };
+  forbiddenHint?: string;
+}
+
+export interface Profiles {
+  defaultAgent: string;
+  agents: Map<string, AgentProfile>;
+}
+
+export const ROVO_CARD_URL = 'https://a2a.atlassian.com/.well-known/agent.json';
+/** The host whose agent is known to need the delta quirk. */
+export const ROVO_HOST = 'a2a.atlassian.com';
+
+export const PRESETS: Record<'rovo', ProfileInput> = {
+  rovo: {
+    description: 'Atlassian Rovo: searches, summarises, creates and edits Jira work items and Confluence pages.',
+    cardUrl: ROVO_CARD_URL,
+    auth: { type: 'oauth', authorizeParams: { prompt: 'consent' } },
+    quirks: { streamDeltasWithoutAppend: true },
+    forbiddenHint:
+      'An Atlassian org admin must enable A2A under Atlassian Administration -> Agent2Agent connections, and your account needs Rovo access.',
+  },
+};
+
+/** Applies a preset under the profile's own values. */
+export function resolveProfile(name: string, input: ProfileInput): AgentProfile {
+  const preset = input.preset ? PRESETS[input.preset] : {};
+  const merged: ProfileInput = {
+    ...preset,
+    ...input,
+    quirks: { ...preset.quirks, ...input.quirks },
+    auth: input.auth ?? preset.auth,
+  };
+  if (!merged.cardUrl && !merged.endpoint) {
+    throw new Error(`Agent "${name}": set cardUrl, endpoint or a preset`);
+  }
+  return {
+    name,
+    description: merged.description,
+    cardUrl: merged.cardUrl,
+    endpoint: merged.endpoint,
+    streaming: merged.streaming,
+    auth: merged.auth ?? { type: 'oauth' },
+    quirks: merged.quirks ?? {},
+    forbiddenHint: merged.forbiddenHint,
+  };
+}
+
+function formatIssues(error: z.ZodError): string {
+  return error.issues.map((i) => `  ${i.path.join('.') || '(root)'}: ${i.message}`).join('\n');
+}
+
+export function parseProfiles(raw: unknown, source = 'profiles'): Profiles {
+  const parsed = FileSchema.safeParse(raw);
+  if (!parsed.success) throw new Error(`Invalid ${source}:\n${formatIssues(parsed.error)}`);
+  const badNames = Object.keys(parsed.data.agents).filter((n) => !AGENT_NAME.test(n));
+  if (badNames.length) {
+    throw new Error(`Invalid ${source}: agent names must be lowercase letters, digits, - and _ (got ${badNames.join(', ')})`);
+  }
+  const agents = new Map<string, AgentProfile>();
+  for (const [name, input] of Object.entries(parsed.data.agents)) agents.set(name, resolveProfile(name, input));
+  if (agents.size === 0) throw new Error(`Invalid ${source}: no agents defined`);
+
+  const defaultAgent = parsed.data.default ?? (agents.has(DEFAULT_AGENT) ? DEFAULT_AGENT : [...agents.keys()][0]!);
+  if (!agents.has(defaultAgent)) throw new Error(`Invalid ${source}: default agent "${defaultAgent}" is not defined`);
+  return { defaultAgent, agents };
+}
+
+/** Built-in configuration when no profile file exists: just Rovo. */
+export function defaultProfiles(): Profiles {
+  return parseProfiles({ agents: { [DEFAULT_AGENT]: { preset: 'rovo' } } }, 'built-in profiles');
+}
+
+export async function loadProfiles(file: string): Promise<Profiles> {
+  let text: string;
+  try {
+    text = await readFile(file, 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return defaultProfiles();
+    throw err;
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch (err) {
+    throw new Error(`${file} is not valid JSON: ${(err as Error).message}`);
+  }
+  return parseProfiles(raw, file);
+}
+
+/** Reads a secret from its (prefixed) environment variable. */
+export function readSecret(envName: string, env: NodeJS.ProcessEnv = process.env): string {
+  if (!envName.startsWith(SECRET_ENV_PREFIX)) throw new Error(`Secrets must come from ${SECRET_ENV_PREFIX}* variables`);
+  const value = env[envName];
+  if (!value) throw new Error(`Environment variable ${envName} is not set`);
+  return value;
+}

@@ -240,6 +240,29 @@ describe('A2AClient', () => {
     );
   });
 
+  it('sends static headers and no Authorization header without a token provider', async () => {
+    const { fetchFn, calls } = recordingFetch([rpc(V03_TASK)]);
+    const client = new A2AClient({ url: 'https://a2a/v1', version: '0.3' }, undefined, { fetchFn, headers: { 'X-Api-Key': 'k' } });
+    await client.getTask('t1');
+    assert.equal(calls[0]?.headers.get('x-api-key'), 'k');
+    assert.equal(calls[0]?.headers.has('authorization'), false);
+  });
+
+  it('does not retry a 401 without a token provider', async () => {
+    const { fetchFn, calls } = recordingFetch([new Response('', { status: 401 })]);
+    const client = new A2AClient({ url: 'https://a2a/v1', version: '0.3' }, undefined, { fetchFn });
+    await assert.rejects(client.getTask('t'), (err: unknown) => err instanceof HttpError && err.status === 401);
+    assert.equal(calls.length, 1);
+  });
+
+  it('ignores static headers when a token provider is used', async () => {
+    const { fetchFn, calls } = recordingFetch([rpc(V03_TASK)]);
+    const client = new A2AClient({ url: 'https://a2a/v1', version: '0.3' }, tokens(), { fetchFn, headers: { 'X-Api-Key': 'k' } });
+    await client.getTask('t1');
+    assert.equal(calls[0]?.headers.has('x-api-key'), false);
+    assert.equal(calls[0]?.headers.get('authorization'), 'Bearer initial');
+  });
+
   it('increments request ids', async () => {
     const { fetchFn, calls } = recordingFetch([rpc(V03_TASK), rpc(V03_TASK)]);
     const client = new A2AClient({ url: 'https://a2a/v1', version: '0.3' }, tokens(), { fetchFn });

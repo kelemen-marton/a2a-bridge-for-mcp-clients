@@ -83,9 +83,9 @@ describe('StreamAccumulator', () => {
     assert.equal(task.artifactText, 'Hello\n\nWorld');
   });
 
-  it("joins Rovo's open-artifact deltas sent with append: false", () => {
+  it("joins Rovo's open-artifact deltas sent with append: false when the quirk is on", () => {
     // Shape captured from https://a2a.atlassian.com/v1/rovo on 2026-11-28.
-    const acc = new StreamAccumulator();
+    const acc = new StreamAccumulator({ streamDeltasWithoutAppend: true });
     for (const [i, word] of ['alpha', ' beta', ' gamma', ' delta'].entries()) {
       acc.apply({
         kind: 'artifact-update',
@@ -101,10 +101,39 @@ describe('StreamAccumulator', () => {
     const { task } = acc.result() as Extract<AskResult, { kind: 'task' }>;
     assert.equal(task.artifactText, 'alpha beta gamma delta');
     assert.equal(task.state, 'completed');
+    assert.equal(acc.suspectedDeltas, false);
   });
 
-  it('replaces an open artifact when the chunk is a cumulative snapshot', () => {
+  it('follows the spec by default: append: false replaces, and the pattern is only reported', () => {
     const acc = new StreamAccumulator();
+    for (const [i, word] of ['alpha', ' beta', ' gamma', ' delta'].entries()) {
+      acc.apply({
+        kind: 'artifact-update',
+        taskId: 't',
+        contextId: 'c',
+        append: false,
+        lastChunk: false,
+        artifact: { artifactId: 'a', parts: [{ text: word, kind: 'text' }] },
+      });
+      assert.equal(acc.done, false, `after chunk ${i}`);
+    }
+    const { task } = acc.result() as Extract<AskResult, { kind: 'task' }>;
+    assert.equal(task.artifactText, ' delta');
+    assert.equal(acc.suspectedDeltas, true);
+  });
+
+  it('does not suspect deltas for spec-compliant replacements', () => {
+    const acc = new StreamAccumulator();
+    for (const text of ['draft A', 'final version B']) {
+      acc.apply({ kind: 'artifact-update', taskId: 't', lastChunk: false, artifact: { artifactId: 'a', parts: [{ kind: 'text', text }] } });
+    }
+    const { task } = acc.result() as Extract<AskResult, { kind: 'task' }>;
+    assert.equal(task.artifactText, 'final version B');
+    assert.equal(acc.suspectedDeltas, false);
+  });
+
+  it('replaces an open artifact when the chunk is a cumulative snapshot, even with the quirk', () => {
+    const acc = new StreamAccumulator({ streamDeltasWithoutAppend: true });
     for (const text of ['Hel', 'Hello', 'Hello world']) {
       acc.apply({ kind: 'artifact-update', taskId: 't', lastChunk: false, artifact: { artifactId: 'a', parts: [{ kind: 'text', text }] } });
     }

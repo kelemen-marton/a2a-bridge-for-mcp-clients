@@ -12,9 +12,6 @@ import { assertSecureUrl, errorMessage, getJson, postForm, postJson, type FetchF
 import { log } from './log.ts';
 import type { AuthStore, ClientRegistration, StoredAuth, TokenSet } from './store.ts';
 
-/** `full_access:chat:rovo` is required; the others give us a refresh token and the user identity. */
-export const DEFAULT_SCOPES = ['read:me', 'offline_access', 'full_access:chat:rovo'];
-
 const CLIENT_NAME = 'Atlassian Rovo A2A bridge (MCP)';
 
 // ---------------------------------------------------------------- PKCE (RFC 7636)
@@ -159,9 +156,7 @@ export async function discoverAuthServer(
     ? scopeOverride
     : hints.scopes.length
       ? hints.scopes
-      : prm?.scopes_supported?.length
-        ? prm.scopes_supported
-        : DEFAULT_SCOPES;
+      : (prm?.scopes_supported ?? []);
 
   return {
     issuer: meta?.issuer ?? issuer ?? new URL(authorizationEndpoint).origin,
@@ -173,6 +168,27 @@ export async function discoverAuthServer(
   };
 }
 
+export interface ConfiguredAuthServer {
+  authorizationEndpoint: string;
+  tokenEndpoint: string;
+  issuer?: string;
+  resource?: string;
+  scopes?: string[];
+}
+
+/** An authorization server set in the agent profile, for agents without discovery metadata. */
+export function configuredAuthServer(cfg: ConfiguredAuthServer, hints: CardOAuthHints): AuthServer {
+  assertSecureUrl(cfg.authorizationEndpoint, 'Authorization endpoint');
+  assertSecureUrl(cfg.tokenEndpoint, 'Token endpoint');
+  return {
+    issuer: cfg.issuer ?? new URL(cfg.authorizationEndpoint).origin,
+    authorizationEndpoint: cfg.authorizationEndpoint,
+    tokenEndpoint: cfg.tokenEndpoint,
+    resource: cfg.resource,
+    scopes: cfg.scopes ?? hints.scopes,
+  };
+}
+
 // ---------------------------------------------------------------- Authorization request
 
 export function buildAuthorizeUrl(
@@ -180,8 +196,11 @@ export function buildAuthorizeUrl(
   client: ClientRegistration,
   pkce: Pkce,
   state: string,
+  extraParams: Record<string, string> = {},
 ): string {
   const url = new URL(as.authorizationEndpoint);
+  // Extra (profile) parameters go first so the protocol parameters below always win.
+  for (const [key, value] of Object.entries(extraParams)) url.searchParams.set(key, value);
   const params: Record<string, string | undefined> = {
     response_type: 'code',
     client_id: client.clientId,
@@ -191,7 +210,6 @@ export function buildAuthorizeUrl(
     code_challenge: pkce.challenge,
     code_challenge_method: pkce.method,
     resource: as.resource,
-    prompt: 'consent',
   };
   for (const [key, value] of Object.entries(params)) {
     if (value !== undefined) url.searchParams.set(key, value);
@@ -339,6 +357,10 @@ export interface OAuthSessionOptions {
   endpoint: string;
   callbackPort: number;
   loginTimeoutMs: number;
+  /** A pre-registered client; without it, dynamic client registration is used. */
+  staticClient?: { clientId: string; clientSecret?: string };
+  /** Extra authorization request parameters (e.g. `prompt`). */
+  authorizeParams?: Record<string, string>;
   fetchFn?: FetchFn;
   openBrowser?: (url: string) => void;
 }
@@ -346,12 +368,12 @@ export interface OAuthSessionOptions {
 /** Hands out access tokens, refreshing or running the browser sign-in as needed. */
 export class OAuthSession {
   readonly as: AuthServer;
-  readonly #opts: Required<OAuthSessionOptions>;
+  readonly #opts: Required<Omit<OAuthSessionOptions, 'staticClient'>> & Pick<OAuthSessionOptions, 'staticClient'>;
   #renewal: Promise<TokenSet> | undefined;
 
   constructor(as: AuthServer, opts: OAuthSessionOptions) {
     this.as = as;
-    this.#opts = { fetchFn: fetch, openBrowser, ...opts };
+    this.#opts = { fetchFn: fetch, openBrowser, authorizeParams: {}, ...opts };
   }
 
   async accessToken(): Promise<string> {
@@ -378,14 +400,16 @@ export class OAuthSession {
     const callback = await startCallbackServer(this.#opts.callbackPort, state, this.#opts.loginTimeoutMs, this.as.issuer);
     try {
       const saved = await this.#load();
-      const client =
-        saved?.client.redirectUri === callback.redirectUri
+      const { staticClient } = this.#opts;
+      const client = staticClient
+        ? { ...staticClient, redirectUri: callback.redirectUri }
+        : saved?.client.redirectUri === callback.redirectUri
           ? saved.client
           : await this.#register(callback.redirectUri);
-      if (client !== saved?.client) await this.#save(this.#record(client));
+      if (!staticClient && client !== saved?.client) await this.#save(this.#record(client));
 
       const pkce = createPkce();
-      const url = buildAuthorizeUrl(this.as, client, pkce, state);
+      const url = buildAuthorizeUrl(this.as, client, pkce, state, this.#opts.authorizeParams);
       log(`Sign in to Atlassian to allow Rovo access (opening your browser):\n  ${url}`);
       this.#opts.openBrowser(url);
 
@@ -414,7 +438,7 @@ export class OAuthSession {
       if (!saved || !current?.refreshToken) return undefined;
       try {
         const tokens = await this.#token(
-          saved.client,
+          this.#withSecret(saved.client),
           { grant_type: 'refresh_token', refresh_token: current.refreshToken },
           current.refreshToken,
         );
@@ -456,12 +480,19 @@ export class OAuthSession {
     return toTokenSet(resp, Date.now(), previousRefreshToken);
   }
 
+  /** A configured client secret comes from the environment each time; it is never written to disk. */
+  #withSecret(client: ClientRegistration): ClientRegistration {
+    const secret = this.#opts.staticClient?.clientSecret;
+    return secret ? { ...client, clientSecret: secret } : client;
+  }
+
   #record(client: ClientRegistration, tokens?: TokenSet): StoredAuth {
+    const persisted = this.#opts.staticClient ? { clientId: client.clientId, redirectUri: client.redirectUri } : client;
     return {
       issuer: this.as.issuer,
       tokenEndpoint: this.as.tokenEndpoint,
       endpoint: this.#opts.endpoint,
-      client,
+      client: persisted,
       ...(tokens ? { tokens } : {}),
     };
   }
@@ -476,7 +507,8 @@ export class OAuthSession {
     const matches =
       saved?.issuer === this.as.issuer &&
       saved.tokenEndpoint === this.as.tokenEndpoint &&
-      saved.endpoint === this.#opts.endpoint;
+      saved.endpoint === this.#opts.endpoint &&
+      (!this.#opts.staticClient || saved.client.clientId === this.#opts.staticClient.clientId);
     return matches ? saved : undefined;
   }
 

@@ -1,20 +1,21 @@
 /** Runtime configuration from environment variables; every value has a working default. */
-import { assertSecureUrl } from './http.ts';
-import { defaultStorePath } from './store.ts';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+
+export const APP_DIR_NAME = 'atlassian-rovo-a2a-bridge';
 
 export interface Config {
-  cardUrl: string;
-  /** Fixed loopback port: the redirect URI registered via DCR must stay stable. */
+  /** JSON file with agent profiles; missing file means "Rovo only". */
+  profilesFile: string;
+  /** One credentials file per agent lives here. */
+  credentialsDir: string;
+  /** Fixed loopback port: redirect URIs registered with authorization servers must stay stable. */
   callbackPort: number;
-  /** How long ask_rovo polls before returning a still-running task. */
+  /** How long ask_agent waits before returning a still-running task. */
   askTimeoutMs: number;
   requestTimeoutMs: number;
   loginTimeoutMs: number;
-  scopes?: string[];
-  storeFile: string;
 }
-
-export const DEFAULT_CARD_URL = 'https://a2a.atlassian.com/.well-known/agent.json';
 
 function positiveInt(env: NodeJS.ProcessEnv, name: string, fallback: number, max = Number.MAX_SAFE_INTEGER): number {
   const raw = env[name];
@@ -26,15 +27,23 @@ function positiveInt(env: NodeJS.ProcessEnv, name: string, fallback: number, max
   return value;
 }
 
+export function configDir(env: NodeJS.ProcessEnv = process.env): string {
+  return join(env['XDG_CONFIG_HOME'] || join(homedir(), '.config'), APP_DIR_NAME);
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
-  const scopes = env['ROVO_A2A_SCOPES']?.split(/[\s,]+/).filter(Boolean);
+  const dir = configDir(env);
   return {
-    cardUrl: assertSecureUrl(env['ROVO_A2A_CARD_URL'] || DEFAULT_CARD_URL, 'ROVO_A2A_CARD_URL').toString(),
-    callbackPort: positiveInt(env, 'ROVO_A2A_CALLBACK_PORT', 33418, 65535),
-    askTimeoutMs: positiveInt(env, 'ROVO_A2A_ASK_TIMEOUT_MS', 180_000),
-    requestTimeoutMs: positiveInt(env, 'ROVO_A2A_REQUEST_TIMEOUT_MS', 120_000),
-    loginTimeoutMs: positiveInt(env, 'ROVO_A2A_LOGIN_TIMEOUT_MS', 300_000),
-    ...(scopes?.length ? { scopes } : {}),
-    storeFile: env['ROVO_A2A_AUTH_FILE'] || defaultStorePath(env),
+    profilesFile: env['A2A_BRIDGE_PROFILES'] || join(dir, 'agents.json'),
+    credentialsDir: env['A2A_BRIDGE_CREDENTIALS_DIR'] || join(dir, 'credentials'),
+    callbackPort: positiveInt(env, 'A2A_BRIDGE_CALLBACK_PORT', 33418, 65535),
+    askTimeoutMs: positiveInt(env, 'A2A_BRIDGE_ASK_TIMEOUT_MS', 180_000),
+    requestTimeoutMs: positiveInt(env, 'A2A_BRIDGE_REQUEST_TIMEOUT_MS', 120_000),
+    loginTimeoutMs: positiveInt(env, 'A2A_BRIDGE_LOGIN_TIMEOUT_MS', 300_000),
   };
+}
+
+/** Credentials file for one agent; agent names are validated, so they are safe as file names. */
+export function credentialsFile(config: Config, agent: string): string {
+  return join(config.credentialsDir, `${agent}.json`);
 }

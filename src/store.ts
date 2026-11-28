@@ -1,8 +1,7 @@
 /** Persists the dynamically registered client and its tokens, readable by the current user only. */
 import { randomBytes } from 'node:crypto';
 import { chmod, mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname } from 'node:path';
 import { log } from './log.ts';
 import { errorMessage } from './http.ts';
 
@@ -31,11 +30,6 @@ export interface StoredAuth {
   tokens?: TokenSet;
 }
 
-export function defaultStorePath(env: NodeJS.ProcessEnv = process.env): string {
-  const base = env['XDG_CONFIG_HOME'] || join(homedir(), '.config');
-  return join(base, 'atlassian-rovo-a2a-bridge', 'auth.json');
-}
-
 const PRIVATE_FILE = 0o600;
 const PRIVATE_DIR = 0o700;
 const isPosix = process.platform !== 'win32';
@@ -43,7 +37,7 @@ const isPosix = process.platform !== 'win32';
 export class AuthStore {
   readonly file: string;
 
-  constructor(file: string = defaultStorePath()) {
+  constructor(file: string) {
     this.file = file;
   }
 

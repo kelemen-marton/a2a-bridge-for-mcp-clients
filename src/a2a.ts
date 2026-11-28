@@ -1,0 +1,579 @@
+/**
+ * Minimal A2A JSON-RPC client. Speaks v0.3 or v1.0 depending on the agent
+ * card, and normalises Tasks and Messages from either version into one shape.
+ */
+import { randomUUID } from 'node:crypto';
+import type { Endpoint, ProtocolVersion } from './card.ts';
+import { HttpError, parseJson, type FetchFn } from './http.ts';
+import { sseData } from './sse.ts';
+
+// ---------------------------------------------------------------- Version-specific wire format
+
+export interface Methods {
+  send: string;
+  stream: string;
+  get: string;
+  cancel: string;
+}
+
+export function methodsFor(version: ProtocolVersion): Methods {
+  return version === '1.0'
+    ? { send: 'SendMessage', stream: 'SendStreamingMessage', get: 'GetTask', cancel: 'CancelTask' }
+    : { send: 'message/send', stream: 'message/stream', get: 'tasks/get', cancel: 'tasks/cancel' };
+}
+
+/** Header that selects v1.0 semantics; servers treat its absence as v0.3. */
+export function versionHeaders(version: ProtocolVersion): Record<string, string> {
+  return version === '1.0' ? { 'A2A-Version': '1.0' } : {};
+}
+
+export interface OutgoingMessage {
+  text: string;
+  contextId?: string;
+  taskId?: string;
+  messageId?: string;
+}
+
+/**
+ * `stream`: the answer arrives over one SSE response.
+ * `poll`: the server returns as soon as a task exists and we poll for the result.
+ */
+export type SendMode = 'stream' | 'poll';
+
+const ACCEPTED_OUTPUT_MODES = ['text/plain', 'text/markdown', 'application/json'];
+
+/** Builds `SendMessage` / `message/send` (or the streaming variant's) params. */
+export function buildSendParams(version: ProtocolVersion, msg: OutgoingMessage, mode: SendMode = 'poll'): Record<string, unknown> {
+  const messageId = msg.messageId ?? randomUUID();
+  const ids = {
+    ...(msg.contextId ? { contextId: msg.contextId } : {}),
+    ...(msg.taskId ? { taskId: msg.taskId } : {}),
+  };
+  if (version === '1.0') {
+    return {
+      message: { messageId, role: 'ROLE_USER', parts: [{ text: msg.text }], ...ids },
+      configuration: {
+        acceptedOutputModes: ACCEPTED_OUTPUT_MODES,
+        ...(mode === 'poll' ? { returnImmediately: true } : {}),
+      },
+    };
+  }
+  return {
+    message: { kind: 'message', messageId, role: 'user', parts: [{ kind: 'text', text: msg.text }], ...ids },
+    configuration: {
+      acceptedOutputModes: ACCEPTED_OUTPUT_MODES,
+      ...(mode === 'poll' ? { blocking: false } : {}),
+    },
+  };
+}
+
+// ---------------------------------------------------------------- Normalised model
+
+export type TaskState =
+  | 'submitted'
+  | 'working'
+  | 'input-required'
+  | 'auth-required'
+  | 'completed'
+  | 'failed'
+  | 'canceled'
+  | 'rejected'
+  | 'unknown';
+
+/** v1.0 proto enum order, for servers that emit enum numbers instead of names. */
+const PROTO_STATES = [
+  'unknown',
+  'submitted',
+  'working',
+  'completed',
+  'failed',
+  'canceled',
+  'input-required',
+  'rejected',
+  'auth-required',
+] as const;
+
+const KNOWN_STATES = new Set<string>(PROTO_STATES);
+const TERMINAL_STATES = new Set<TaskState>(['completed', 'failed', 'canceled', 'rejected']);
+const INTERRUPTED_STATES = new Set<TaskState>(['input-required', 'auth-required']);
+
+export const isTerminal = (state: TaskState): boolean => TERMINAL_STATES.has(state);
+/** Terminal, or waiting on the caller: either way there is nothing more to wait for. */
+export const isSettled = (state: TaskState): boolean => isTerminal(state) || INTERRUPTED_STATES.has(state);
+
+/** Maps `TASK_STATE_INPUT_REQUIRED` (v1.0), `input-required` (v0.3) or a proto number to one form. */
+export function normaliseState(raw: unknown): TaskState {
+  let state: string | undefined;
+  if (typeof raw === 'number') state = PROTO_STATES[raw];
+  else if (typeof raw === 'string') state = raw.replace(/^TASK_STATE_/i, '').toLowerCase().replace(/_/g, '-');
+  if (state === 'cancelled') state = 'canceled';
+  return state && KNOWN_STATES.has(state) ? (state as TaskState) : 'unknown';
+}
+
+export type Role = 'user' | 'agent' | 'unknown';
+
+export function normaliseRole(raw: unknown): Role {
+  if (raw === 1) return 'user';
+  if (raw === 2) return 'agent';
+  const role = typeof raw === 'string' ? raw.replace(/^ROLE_/i, '').toLowerCase() : '';
+  return role === 'user' || role === 'agent' ? role : 'unknown';
+}
+
+export interface NormalisedMessage {
+  role: Role;
+  text: string;
+  contextId?: string;
+  taskId?: string;
+}
+
+export interface NormalisedTask {
+  id: string;
+  contextId?: string;
+  state: TaskState;
+  /** Text of the status message (often the agent's question or error). */
+  statusText: string;
+  /** Concatenated text of all artifacts (the agent's answer). */
+  artifactText: string;
+  history: NormalisedMessage[];
+}
+
+export type SendResult = { kind: 'task'; task: NormalisedTask } | { kind: 'message'; message: NormalisedMessage };
+
+type Json = Record<string, unknown>;
+const isObject = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v);
+const optionalString = (v: unknown): string | undefined => (typeof v === 'string' && v !== '' ? v : undefined);
+
+/**
+ * Renders one part as text. v0.3 parts carry `kind` (`text`/`data`/`file`);
+ * v1.0 parts are a oneof of `text`/`data`/`url`/`raw`.
+ */
+function partToText(part: unknown): string | undefined {
+  if (!isObject(part)) return undefined;
+  if (typeof part['text'] === 'string') return part['text'];
+  if ('data' in part) return `\`\`\`json\n${JSON.stringify(part['data'], null, 2)}\n\`\`\``;
+
+  const file = isObject(part['file']) ? part['file'] : undefined;
+  const name = optionalString(file?.['name']) ?? optionalString(part['filename']);
+  const uri = optionalString(file?.['uri']) ?? optionalString(part['url']);
+  if (file || uri || 'raw' in part) {
+    return `[file${name ? ` ${name}` : ''}${uri ? `: ${uri}` : ' (inline content omitted)'}]`;
+  }
+  return undefined;
+}
+
+export function partsToText(parts: unknown): string {
+  if (!Array.isArray(parts)) return '';
+  return parts
+    .map(partToText)
+    .filter((t): t is string => !!t)
+    .join('\n');
+}
+
+export function normaliseMessage(raw: unknown): NormalisedMessage {
+  const msg = isObject(raw) ? raw : {};
+  return {
+    role: normaliseRole(msg['role']),
+    text: partsToText(msg['parts']),
+    contextId: optionalString(msg['contextId']),
+    taskId: optionalString(msg['taskId']),
+  };
+}
+
+const joinArtifacts = (texts: Iterable<string>): string => [...texts].filter((t) => t).join('\n\n');
+
+export function normaliseTask(raw: unknown): NormalisedTask {
+  if (!isObject(raw) || typeof raw['id'] !== 'string') throw new Error('A2A response did not contain a task');
+  const status = isObject(raw['status']) ? raw['status'] : {};
+  const artifacts = Array.isArray(raw['artifacts']) ? raw['artifacts'] : [];
+  const history = Array.isArray(raw['history']) ? raw['history'] : [];
+  return {
+    id: raw['id'],
+    contextId: optionalString(raw['contextId']),
+    state: normaliseState(status['state']),
+    statusText: isObject(status['message']) ? partsToText(status['message']['parts']) : '',
+    artifactText: joinArtifacts(artifacts.map((a) => (isObject(a) ? partsToText(a['parts']) : ''))),
+    history: history.map(normaliseMessage),
+  };
+}
+
+/** v1.0 wraps results as `{task}` / `{message}`; v0.3 returns the object tagged with `kind`. */
+export function normaliseSendResult(raw: unknown): SendResult {
+  if (!isObject(raw)) throw new Error('A2A response had no result object');
+  if (isObject(raw['task'])) return { kind: 'task', task: normaliseTask(raw['task']) };
+  if (isObject(raw['message'])) return { kind: 'message', message: normaliseMessage(raw['message']) };
+  if (raw['kind'] === 'message' || (!('status' in raw) && 'parts' in raw)) {
+    return { kind: 'message', message: normaliseMessage(raw) };
+  }
+  return { kind: 'task', task: normaliseTask(raw) };
+}
+
+/** GetTask/CancelTask return a bare Task, but tolerate a `{task}` wrapper too. */
+function unwrapTask(raw: unknown): NormalisedTask {
+  return normaliseTask(isObject(raw) && isObject(raw['task']) ? raw['task'] : raw);
+}
+
+/** The best human-readable answer a task currently has. */
+export function answerText(task: NormalisedTask): string {
+  if (task.artifactText) return task.artifactText;
+  if (task.statusText) return task.statusText;
+  return [...task.history].reverse().find((m) => m.role === 'agent' && m.text)?.text ?? '';
+}
+
+export type AskResult =
+  | { kind: 'message'; message: NormalisedMessage }
+  | { kind: 'task'; task: NormalisedTask; timedOut: boolean };
+
+// ---------------------------------------------------------------- Streaming events
+
+type StreamEvent =
+  | { kind: 'task'; body: Json }
+  | { kind: 'message'; body: Json }
+  | { kind: 'status'; body: Json }
+  | { kind: 'artifact'; body: Json };
+
+/** v0.3 events are tagged with `kind`; v1.0 wraps them as `{task}`, `{statusUpdate}`, ... */
+function classifyEvent(raw: Json): StreamEvent | undefined {
+  switch (raw['kind']) {
+    case 'task':
+      return { kind: 'task', body: raw };
+    case 'message':
+      return { kind: 'message', body: raw };
+    case 'status-update':
+      return { kind: 'status', body: raw };
+    case 'artifact-update':
+      return { kind: 'artifact', body: raw };
+  }
+  if (isObject(raw['task'])) return { kind: 'task', body: raw['task'] };
+  if (isObject(raw['statusUpdate'])) return { kind: 'status', body: raw['statusUpdate'] };
+  if (isObject(raw['artifactUpdate'])) return { kind: 'artifact', body: raw['artifactUpdate'] };
+  if (isObject(raw['message'])) return { kind: 'message', body: raw['message'] };
+  if (typeof raw['id'] === 'string' && 'status' in raw) return { kind: 'task', body: raw };
+  return undefined;
+}
+
+/**
+ * Whether an artifact chunk extends the text received so far. `append: true`
+ * always does. Rovo streams word deltas with `append: false` while keeping
+ * the artifact open (`lastChunk: false`), so a chunk for a still-open artifact
+ * also extends it, unless it is a cumulative snapshot repeating the earlier
+ * text, which is the spec's replace semantics.
+ */
+export function isContinuation(
+  event: Record<string, unknown>,
+  previous: string | undefined,
+  text: string,
+  open: boolean,
+): previous is string {
+  if (previous === undefined) return false;
+  if (event['append'] === true) return true;
+  return open && !text.startsWith(previous);
+}
+
+interface TaskDraft {
+  id: string;
+  contextId?: string;
+  state: TaskState;
+  statusText: string;
+  /** Artifact text by artifactId, so append chunks land on the right artifact. */
+  artifacts: Map<string, string>;
+  history: NormalisedMessage[];
+}
+
+/** Folds a stream of task snapshots, status updates and artifact chunks into one result. */
+export class StreamAccumulator {
+  #task: TaskDraft | undefined;
+  #message: NormalisedMessage | undefined;
+  #final = false;
+  /** Artifacts whose last chunk said `lastChunk: false`, i.e. more is coming. */
+  readonly #open = new Set<string>();
+
+  /** True once the stream has delivered everything worth waiting for. */
+  get done(): boolean {
+    if (this.#final) return true;
+    if (this.#task) return isSettled(this.#task.state);
+    return this.#message !== undefined;
+  }
+
+  apply(raw: unknown): void {
+    const event = isObject(raw) ? classifyEvent(raw) : undefined;
+    if (!event) return;
+    const { body } = event;
+
+    switch (event.kind) {
+      case 'task': {
+        const task = normaliseTask(body);
+        const artifacts = new Map(this.#task?.id === task.id ? this.#task.artifacts : []);
+        for (const [i, a] of (Array.isArray(body['artifacts']) ? body['artifacts'] : []).entries()) {
+          if (isObject(a)) artifacts.set(optionalString(a['artifactId']) ?? `#${i}`, partsToText(a['parts']));
+        }
+        this.#task = { ...task, artifacts };
+        return;
+      }
+      case 'message': {
+        const message = normaliseMessage(body);
+        if (this.#task) this.#task.history.push(message);
+        else this.#message = message;
+        return;
+      }
+      case 'status': {
+        const task = this.#ensureTask(body);
+        if (!task) return;
+        const status = isObject(body['status']) ? body['status'] : {};
+        task.state = normaliseState(status['state']);
+        if (isObject(status['message'])) task.statusText = partsToText(status['message']['parts']);
+        if (body['final'] === true) this.#final = true;
+        return;
+      }
+      case 'artifact': {
+        const task = this.#ensureTask(body);
+        const artifact = isObject(body['artifact']) ? body['artifact'] : undefined;
+        if (!task || !artifact) return;
+        const id = optionalString(artifact['artifactId']) ?? `#${task.artifacts.size}`;
+        const text = partsToText(artifact['parts']);
+        const previous = task.artifacts.get(id);
+        task.artifacts.set(id, isContinuation(body, previous, text, this.#open.has(id)) ? previous + text : text);
+        if (body['lastChunk'] === false) this.#open.add(id);
+        else this.#open.delete(id);
+        return;
+      }
+    }
+  }
+
+  result(timedOut = false): AskResult | undefined {
+    const draft = this.#task;
+    if (draft) {
+      const { artifacts, ...rest } = draft;
+      return { kind: 'task', task: { ...rest, artifactText: joinArtifacts(artifacts.values()) }, timedOut };
+    }
+    return this.#message ? { kind: 'message', message: this.#message } : undefined;
+  }
+
+  #ensureTask(body: Json): TaskDraft | undefined {
+    const id = optionalString(body['taskId']);
+    if (!this.#task && id) {
+      this.#task = {
+        id,
+        contextId: optionalString(body['contextId']),
+        state: 'unknown',
+        statusText: '',
+        artifacts: new Map(),
+        history: [],
+      };
+    }
+    return this.#task;
+  }
+}
+
+// ---------------------------------------------------------------- JSON-RPC transport
+
+export interface TokenProvider {
+  accessToken(): Promise<string>;
+  /** Called after a 401; must return fresh credentials or throw. */
+  renew(): Promise<{ accessToken: string }>;
+}
+
+export class JsonRpcError extends Error {
+  readonly code: number;
+  readonly data: unknown;
+
+  constructor(code: number, message: string, data?: unknown) {
+    super(`A2A error ${code}: ${message}`);
+    this.name = 'JsonRpcError';
+    this.code = code;
+    this.data = data;
+  }
+}
+
+interface JsonRpcResponse {
+  result?: unknown;
+  error?: { code?: number; message?: string; data?: unknown };
+}
+
+function rpcError(body: JsonRpcResponse): JsonRpcError | undefined {
+  return body.error ? new JsonRpcError(body.error.code ?? 0, body.error.message ?? 'Unknown error', body.error.data) : undefined;
+}
+
+export interface A2AClientOptions {
+  fetchFn?: FetchFn;
+  requestTimeoutMs?: number;
+}
+
+export class A2AClient {
+  readonly endpoint: Endpoint;
+  readonly #auth: TokenProvider;
+  readonly #fetch: FetchFn;
+  readonly #timeoutMs: number;
+  readonly #methods: Methods;
+  #nextId = 1;
+
+  constructor(endpoint: Endpoint, auth: TokenProvider, opts: A2AClientOptions = {}) {
+    this.endpoint = endpoint;
+    this.#auth = auth;
+    this.#fetch = opts.fetchFn ?? fetch;
+    this.#timeoutMs = opts.requestTimeoutMs ?? 120_000;
+    this.#methods = methodsFor(endpoint.version);
+  }
+
+  async sendMessage(msg: OutgoingMessage): Promise<SendResult> {
+    return normaliseSendResult(await this.call(this.#methods.send, buildSendParams(this.endpoint.version, msg, 'poll')));
+  }
+
+  /**
+   * Sends a message over the streaming method and follows the SSE response
+   * until the task settles, the stream ends, or `timeoutMs` passes (in which
+   * case the latest state is returned with `timedOut: true`).
+   */
+  async streamMessage(msg: OutgoingMessage, { timeoutMs }: { timeoutMs: number }): Promise<AskResult> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const acc = new StreamAccumulator();
+    try {
+      const params = buildSendParams(this.endpoint.version, msg, 'stream');
+      const res = await this.#request(this.#methods.stream, params, 'text/event-stream', controller.signal);
+
+      if (!res.headers.get('content-type')?.includes('text/event-stream') || !res.body) {
+        // Server answered with a plain JSON-RPC response instead of a stream.
+        acc.apply(await this.#readResult(res));
+      } else {
+        for await (const data of sseData(res.body)) {
+          const body = tryParse(data, this.endpoint.url);
+          if (!body) continue;
+          const error = rpcError(body);
+          if (error) throw error;
+          acc.apply(body.result);
+          if (acc.done) break;
+        }
+      }
+    } catch (err) {
+      if (!controller.signal.aborted) throw err;
+      const partial = acc.result(true);
+      if (!partial) throw new Error(`No response from the agent within ${timeoutMs} ms`);
+      return partial;
+    } finally {
+      clearTimeout(timer);
+    }
+
+    const result = acc.result();
+    if (!result) throw new Error('The agent closed the stream without sending a task or message');
+    return result;
+  }
+
+  async getTask(id: string): Promise<NormalisedTask> {
+    return unwrapTask(await this.call(this.#methods.get, { id }));
+  }
+
+  async cancelTask(id: string): Promise<NormalisedTask> {
+    return unwrapTask(await this.call(this.#methods.cancel, { id }));
+  }
+
+  /** Sends one JSON-RPC request and returns its `result`. */
+  async call(method: string, params: unknown): Promise<unknown> {
+    const res = await this.#request(method, params, 'application/json', AbortSignal.timeout(this.#timeoutMs));
+    return this.#readResult(res);
+  }
+
+  /** POSTs a JSON-RPC request; on 401 renews the token and retries once. */
+  async #request(method: string, params: unknown, accept: string, signal: AbortSignal): Promise<Response> {
+    const res = await this.#post(method, params, accept, signal, await this.#auth.accessToken());
+    if (res.status !== 401) return res;
+    await res.body?.cancel();
+    return this.#post(method, params, accept, signal, (await this.#auth.renew()).accessToken);
+  }
+
+  async #readResult(res: Response): Promise<unknown> {
+    const text = await res.text();
+    const body = text ? tryParse(text, this.endpoint.url) : undefined;
+    const error = body && rpcError(body);
+    if (error) throw error;
+    if (!res.ok) throw new HttpError(this.endpoint.url, res.status, text);
+    if (!body || !('result' in body)) throw new Error(`Malformed JSON-RPC response from ${this.endpoint.url}`);
+    return body.result;
+  }
+
+  #post(method: string, params: unknown, accept: string, signal: AbortSignal, token: string): Promise<Response> {
+    return this.#fetch(this.endpoint.url, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+        accept,
+        ...versionHeaders(this.endpoint.version),
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: this.#nextId++, method, params }),
+      signal,
+    });
+  }
+}
+
+function tryParse(text: string, url: string): JsonRpcResponse | undefined {
+  try {
+    const body = parseJson<unknown>(text, url);
+    return isObject(body) ? (body as JsonRpcResponse) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// ---------------------------------------------------------------- Ask: stream or poll
+
+export interface WaitOptions {
+  timeoutMs: number;
+  pollIntervalMs?: number;
+  maxPollIntervalMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+}
+
+const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Polls a task until it is terminal or needs input, backing off between polls. */
+export async function pollTask(
+  client: Pick<A2AClient, 'getTask'>,
+  initial: NormalisedTask,
+  opts: WaitOptions,
+): Promise<AskResult> {
+  const { sleep = defaultSleep, now = Date.now, maxPollIntervalMs = 5_000 } = opts;
+  const deadline = now() + opts.timeoutMs;
+  let task = initial;
+  let interval = opts.pollIntervalMs ?? 1_000;
+  while (!isSettled(task.state)) {
+    const remaining = deadline - now();
+    if (remaining <= 0) return { kind: 'task', task, timedOut: true };
+    await sleep(Math.min(interval, remaining));
+    task = await client.getTask(task.id);
+    interval = Math.min(interval * 1.5, maxPollIntervalMs);
+  }
+  return { kind: 'task', task, timedOut: false };
+}
+
+/** Non-blocking send followed by polling. */
+export async function sendAndWait(
+  client: Pick<A2AClient, 'sendMessage' | 'getTask'>,
+  msg: OutgoingMessage,
+  opts: WaitOptions,
+): Promise<AskResult> {
+  const { now = Date.now } = opts;
+  const deadline = now() + opts.timeoutMs;
+  const first = await client.sendMessage(msg);
+  if (first.kind === 'message') return first;
+  return pollTask(client, first.task, { ...opts, timeoutMs: deadline - now() });
+}
+
+/**
+ * Sends a message and waits for the answer. Streaming is preferred: it keeps
+ * each exchange synchronous (Rovo allows only one asynchronous task per
+ * context) and avoids proxies cutting long `message/send` calls. If the stream
+ * drops before the task settles, the task is followed by polling instead.
+ */
+export async function ask(
+  client: Pick<A2AClient, 'sendMessage' | 'streamMessage' | 'getTask'>,
+  msg: OutgoingMessage,
+  opts: WaitOptions & { streaming: boolean },
+): Promise<AskResult> {
+  if (!opts.streaming) return sendAndWait(client, msg, opts);
+  const { now = Date.now } = opts;
+  const deadline = now() + opts.timeoutMs;
+  const result = await client.streamMessage(msg, { timeoutMs: opts.timeoutMs });
+  if (result.kind === 'message' || result.timedOut || isSettled(result.task.state)) return result;
+  return pollTask(client, result.task, { ...opts, timeoutMs: Math.max(0, deadline - now()) });
+}

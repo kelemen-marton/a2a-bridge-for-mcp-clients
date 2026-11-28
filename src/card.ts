@@ -1,0 +1,112 @@
+/**
+ * Agent Card handling. Endpoint, protocol version and OAuth hints are read
+ * from the card rather than hard-coded, and both the v0.3 and v1.0 card
+ * shapes are understood.
+ */
+import { getJson, type FetchFn } from './http.ts';
+
+export type ProtocolVersion = '0.3' | '1.0';
+
+export interface Endpoint {
+  url: string;
+  version: ProtocolVersion;
+}
+
+interface AuthorizationCodeFlow {
+  authorizationUrl?: string;
+  tokenUrl?: string;
+  refreshUrl?: string;
+  scopes?: Record<string, string>;
+}
+
+interface OAuthFlows {
+  authorizationCode?: AuthorizationCodeFlow;
+}
+
+/** v0.3 uses `{type: "oauth2", flows}`; v1.0 (proto JSON) uses `{oauth2SecurityScheme: {flows}}`. */
+interface SecurityScheme {
+  type?: string;
+  flows?: OAuthFlows;
+  oauth2SecurityScheme?: { flows?: OAuthFlows };
+}
+
+/** Loose view of the fields this bridge reads from a v0.3 or v1.0 Agent Card. */
+export interface AgentCard {
+  name?: string;
+  description?: string;
+  version?: string;
+  // v0.3
+  url?: string;
+  protocolVersion?: string;
+  preferredTransport?: string;
+  additionalInterfaces?: Array<{ url?: string; transport?: string }>;
+  // v1.0
+  supportedInterfaces?: Array<{ url?: string; protocolBinding?: string; protocolVersion?: string }>;
+  // both
+  securitySchemes?: Record<string, SecurityScheme>;
+  capabilities?: {
+    streaming?: boolean;
+    extensions?: Array<{ uri?: string; params?: Record<string, unknown> }>;
+  };
+  skills?: Array<{ id?: string; name?: string; description?: string }>;
+}
+
+export interface CardOAuthHints {
+  authorizationEndpoint?: string;
+  tokenEndpoint?: string;
+  registrationEndpoint?: string;
+  scopes: string[];
+}
+
+export function fetchAgentCard(url: string, fetchFn: FetchFn = fetch): Promise<AgentCard> {
+  return getJson<AgentCard>(url, fetchFn);
+}
+
+/** Maps a card's protocol version string ("0.3.0", "1.0", "v1") to a supported wire version. */
+export function normaliseVersion(raw: string | undefined): ProtocolVersion | undefined {
+  if (!raw) return undefined;
+  const major = Number.parseInt(raw.trim().replace(/^v/i, ''), 10);
+  if (major === 0) return '0.3';
+  if (major === 1) return '1.0';
+  return undefined;
+}
+
+const isJsonRpc = (binding: string | undefined): boolean => binding?.toUpperCase() === 'JSONRPC';
+
+/** Picks the JSON-RPC endpoint the card prefers, and the protocol version spoken there. */
+export function selectEndpoint(card: AgentCard): Endpoint {
+  // v1.0: interfaces are listed in order of preference, each with its own version.
+  for (const iface of card.supportedInterfaces ?? []) {
+    if (!iface.url || !isJsonRpc(iface.protocolBinding)) continue;
+    const version = iface.protocolVersion ? normaliseVersion(iface.protocolVersion) : '1.0';
+    if (version) return { url: iface.url, version };
+  }
+
+  // v0.3: the top-level url speaks `preferredTransport` (JSON-RPC when absent).
+  const version = card.protocolVersion ? normaliseVersion(card.protocolVersion) : '0.3';
+  if (!version) throw new Error(`Unsupported A2A protocol version: ${card.protocolVersion}`);
+  if (card.url && isJsonRpc(card.preferredTransport ?? 'JSONRPC')) return { url: card.url, version };
+  const alternative = card.additionalInterfaces?.find((i) => i.url && isJsonRpc(i.transport));
+  if (alternative?.url) return { url: alternative.url, version };
+
+  throw new Error('Agent card does not advertise a JSON-RPC interface');
+}
+
+/** OAuth details the card itself advertises; used as a fallback when RFC 9728/8414 discovery fails. */
+export function oauthHints(card: AgentCard): CardOAuthHints {
+  const flow = Object.values(card.securitySchemes ?? {})
+    .map((s) => (s.type === 'oauth2' ? s.flows : s.oauth2SecurityScheme?.flows)?.authorizationCode)
+    .find((f) => f !== undefined);
+
+  // Atlassian advertises its DCR endpoint through a card extension.
+  const registration = card.capabilities?.extensions
+    ?.map((e) => e.params?.['target_url'])
+    .find((u): u is string => typeof u === 'string' && /\/register\b/.test(u));
+
+  return {
+    authorizationEndpoint: flow?.authorizationUrl,
+    tokenEndpoint: flow?.tokenUrl,
+    registrationEndpoint: registration,
+    scopes: Object.keys(flow?.scopes ?? {}),
+  };
+}

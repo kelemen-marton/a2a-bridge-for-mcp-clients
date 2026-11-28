@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Node ${{ matrix.node }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # Active LTS lines; the tests run the .ts sources directly (type stripping needs >= 22.18).
+        node: [22, 24, 26]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - name: Typecheck and unit tests
+        run: npm test
+      - name: Build
+        run: npm run build
+      - name: Smoke-test the MCP stdio server
+        run: |
+          # Keep stdin open briefly so the server answers before it sees EOF.
+          {
+            printf '%s\n' \
+              '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}' \
+              '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+              '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+            sleep 2
+          } | timeout 10 node dist/index.js > out.jsonl || true
+          node -e '
+            const lines = require("fs").readFileSync("out.jsonl", "utf8").trim().split("\n").map(JSON.parse);
+            const tools = lines.find((m) => m.id === 2)?.result?.tools?.map((t) => t.name) ?? [];
+            const expected = ["ask_rovo", "get_rovo_task", "cancel_rovo_task"];
+            if (expected.some((t) => !tools.includes(t))) { console.error("tools/list returned", tools); process.exit(1); }
+            console.log("tools:", tools.join(", "));
+          '

@@ -103,3 +103,5 @@ The bridge logs only to stderr; stdout carries the MCP protocol.
 ```bash
 npm test   # tsc --noEmit + node:test (runs the .ts sources directly; needs Node >= 22.18)
 ```
+
+GitHub Actions (`.github/workflows/ci.yml`) runs the typecheck, the unit tests, the build and an MCP stdio smoke test on Node 22, 24 and 26. It runs on every push to `main` and on every pull request.

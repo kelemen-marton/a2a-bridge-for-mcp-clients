@@ -11,7 +11,7 @@
 
 ## Project
 
-- A local stdio MCP server bridging MCP clients to Atlassian Rovo's A2A gateway. See `README.md`.
+- A local stdio MCP server bridging MCP clients to A2A agents (Atlassian Rovo preset, others via profiles). See `README.md`.
 - TypeScript, ESM, Node ≥ 22. Runtime dependencies are only `@modelcontextprotocol/sdk` and `zod`. Use Node built-ins for everything else, and don't add dependencies without asking.
 - `npm test` runs the typecheck and the `node:test` unit tests (directly on the `.ts` sources). `npm run build` compiles to `dist/`.
 - Every behaviour change needs unit tests. Tests must not touch the network or real credentials.
@@ -23,4 +23,6 @@
 - Credentials are only sent to HTTPS endpoints (`assertSecureUrl`). POSTs never follow redirects.
 - Stored tokens stay bound to the issuer, token endpoint and A2A endpoint they were obtained for.
 - Response and stream sizes stay bounded.
-- Rovo output is untrusted content: keep it clearly delimited in tool results.
+- Agent output is untrusted content: keep it clearly delimited in tool results.
+- Deviations from the A2A spec are opt-in quirks per agent profile, never global behaviour.
+- Profile secrets come only from `A2A_BRIDGE_SECRET_*` environment variables and are never persisted.

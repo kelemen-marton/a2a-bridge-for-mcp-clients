@@ -1,26 +1,24 @@
 # atlassian-rovo-a2a-bridge
 
-A local stdio [MCP](https://modelcontextprotocol.io) server that exposes
-[Atlassian Rovo's A2A gateway](https://a2a.atlassian.com/.well-known/agent.json)
-as MCP tools. It works with any MCP client that can launch a local stdio server:
-Claude Code, Claude Desktop, Codex, Cursor, VS Code, Windsurf and others.
+A local stdio [MCP](https://modelcontextprotocol.io) server that lets MCP clients (Claude Code, Claude Desktop,
+Codex, Cursor, VS Code, Windsurf and others) talk to [A2A](https://a2a-protocol.org) agents through one tool.
+[Atlassian Rovo](https://a2a.atlassian.com/.well-known/agent.json) works out of the box. You can add any other A2A agent in a
+profile file.
 
-Runtime dependencies: `@modelcontextprotocol/sdk` and `zod`. Everything else
-(the A2A JSON-RPC/SSE client and OAuth with DCR, PKCE and refresh) uses Node built-ins.
+Runtime dependencies: `@modelcontextprotocol/sdk` and `zod`. Everything else is hand-written on Node built-ins:
+- the A2A client: v0.3 and v1.0, JSON-RPC, SSE streaming;
+- OAuth: RFC 9728/8414 discovery, dynamic client registration, PKCE, refresh.
 
 ## Setup
 
 ```bash
 npm install && npm run build
-node dist/index.js login      # sign in once through the browser
+node dist/index.js login       # sign in to the default agent (Rovo) once
 ```
 
-An Atlassian org admin has to enable A2A first, under **Atlassian Administration → Agent2Agent connections**.
-The agent card is public, but task execution stays off until an admin enables it. Without that, calls fail with 403.
+Without a profile file the only agent is Rovo. Before it works, an Atlassian org admin must enable A2A under **Atlassian Administration → Agent2Agent connections**. Without that, calls fail with 403.
 
-Sign in before you register the server with a client. Otherwise the first tool call has to wait for the browser sign-in, which can take longer than some clients' tool-call timeouts.
-The consent screen picks the Atlassian site Rovo works against. To switch sites, run `logout`, revoke the app at
-<https://id.atlassian.com/manage-profile/apps>, then run `login` again.
+Sign in before you register the server with a client. Otherwise the first tool call waits for the browser sign-in, which can take longer than some clients' tool-call timeouts.
 
 ### Registering with a client
 
@@ -30,7 +28,7 @@ GUI apps often don't inherit your shell's `PATH` (nvm, for example), so give the
 **Claude Code**
 
 ```bash
-claude mcp add rovo-a2a -- node /absolute/path/to/dist/index.js
+claude mcp add a2a -- node /absolute/path/to/dist/index.js
 ```
 
 **Claude Desktop**: `~/Library/Application Support/Claude/claude_desktop_config.json`.
@@ -39,7 +37,7 @@ claude mcp add rovo-a2a -- node /absolute/path/to/dist/index.js
 ```json
 {
   "mcpServers": {
-    "rovo-a2a": { "command": "node", "args": ["/absolute/path/to/dist/index.js"] }
+    "a2a": { "command": "node", "args": ["/absolute/path/to/dist/index.js"] }
   }
 }
 ```
@@ -49,15 +47,15 @@ claude mcp add rovo-a2a -- node /absolute/path/to/dist/index.js
 ```json
 {
   "servers": {
-    "rovo-a2a": { "type": "stdio", "command": "node", "args": ["/absolute/path/to/dist/index.js"] }
+    "a2a": { "type": "stdio", "command": "node", "args": ["/absolute/path/to/dist/index.js"] }
   }
 }
 ```
 
-**Codex**: `~/.codex/config.toml`. A Rovo answer usually takes 20–30 s, so raise the tool timeout.
+**Codex**: `~/.codex/config.toml`. Agent answers often take 20–30 s, so raise the tool timeout.
 
 ```toml
-[mcp_servers.rovo-a2a]
+[mcp_servers.a2a]
 command = "node"
 args = ["/absolute/path/to/dist/index.js"]
 tool_timeout_sec = 300
@@ -65,42 +63,97 @@ tool_timeout_sec = 300
 
 ## Tools
 
+Each tool takes an optional `agent` parameter. It lists the configured agents and defaults to the default agent.
+
 | Tool | Purpose |
 | --- | --- |
-| `ask_rovo(message, contextId?, taskId?)` | Sends a message and waits until the task finishes, needs input, or `ROVO_A2A_ASK_TIMEOUT_MS` elapses. Returns the answer plus `contextId`/`taskId`. |
-| `get_rovo_task(taskId)` | Checks a task that was still running. |
-| `cancel_rovo_task(taskId)` | Cancels a running task. |
+| `ask_agent(agent?, message, contextId?, taskId?)` | Sends a message and waits until the task finishes, needs input, or `A2A_BRIDGE_ASK_TIMEOUT_MS` elapses. Returns the answer plus `agent`/`contextId`/`taskId`. |
+| `get_agent_task(agent?, taskId)` | Checks a task that was still running. |
+| `cancel_agent_task(agent?, taskId)` | Cancels a running task. |
 
-To keep a conversation going, pass `contextId`. To answer a task in the `input-required` state, pass both `contextId` and `taskId`.
+To continue a conversation, pass the same `agent` and `contextId`. To answer a task in the `input-required` state, also pass `taskId`.
+
+## Agent profiles
+
+Profiles live in `~/.config/atlassian-rovo-a2a-bridge/agents.json`. Use `A2A_BRIDGE_PROFILES` to point elsewhere.
+`node dist/index.js agents` lists what's configured.
+
+```json
+{
+  "default": "rovo",
+  "agents": {
+    "rovo": { "preset": "rovo" },
+
+    "helper": {
+      "description": "Internal helpdesk agent",
+      "cardUrl": "https://helper.example.com/.well-known/agent-card.json"
+    },
+
+    "keyed": {
+      "cardUrl": "https://agent.example.com/.well-known/agent-card.json",
+      "auth": { "type": "header", "name": "X-Api-Key", "valueEnv": "A2A_BRIDGE_SECRET_KEYED" }
+    },
+
+    "forge-app": {
+      "description": "A Forge app's agent exposed through apiRoute",
+      "endpoint": { "url": "https://api.atlassian.com/svc/jira/<cloud-id>/apps/<app-id>_<env-id>/a2a", "version": "0.3" },
+      "streaming": false,
+      "auth": {
+        "type": "oauth",
+        "clientId": "<3LO client id>",
+        "clientSecretEnv": "A2A_BRIDGE_SECRET_FORGE_APP",
+        "authorizationEndpoint": "https://auth.atlassian.com/authorize",
+        "tokenEndpoint": "https://auth.atlassian.com/oauth/token",
+        "scopes": ["read:agent:custom", "offline_access"],
+        "authorizeParams": { "audience": "api.atlassian.com", "prompt": "consent" }
+      }
+    }
+  }
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `preset` | `"rovo"` fills in Rovo's card, auth, quirk and hints. Other fields override it. |
+| `cardUrl` | The agent card. It supplies the endpoint, protocol version, streaming support and OAuth hints. |
+| `endpoint` | `{ url, version }` for agents without a public card. Overrides the card. |
+| `streaming` | Overrides the card's streaming capability. |
+| `auth` | Defaults to `{ "type": "oauth" }` (discovery + dynamic client registration). Options: `oauth` with optional `clientId`/`clientSecretEnv` (pre-registered client), `authorizationEndpoint` + `tokenEndpoint` (skips discovery), `scopes`, `issuer`, `resource`, `authorizeParams`; `header` (`name` + `valueEnv`); `none`. |
+| `quirks.streamDeltasWithoutAppend` | For agents that stream text deltas with `append: false` while the artifact is still open. The A2A spec says such chunks replace the text, so without this flag only the last chunk would remain. It's on for Rovo (its preset, or any profile whose endpoint host is `a2a.atlassian.com`) and off for everyone else. When a stream looks like this but the flag is off, the bridge logs a hint and keeps following the spec. |
+| `forbiddenHint` | Advice appended to 403 errors. |
+| `description` | Shown to the model in the tool description. |
+
+Secrets never go in the profile file. `clientSecretEnv` and `valueEnv` name environment variables, and those names must start with `A2A_BRIDGE_SECRET_`. That way a hostile profile can't send arbitrary environment secrets to its endpoint.
+
+The `forge-app` entry illustrates a Forge app that exposes A2A JSON-RPC through `apiRoute`, a design that hasn't been tested yet. Forge functions return a single response, so `streaming` is off and the bridge polls instead.
 
 ## How it works
 
-1. Fetches the agent card. The JSON-RPC endpoint and protocol version (v0.3 or v1.0) come from the card.
-2. Discovers OAuth: RFC 9728 protected-resource metadata, then RFC 8414 server metadata. If discovery fails, it uses the card's `securitySchemes` and DCR extension instead.
-3. Registers a public client via Dynamic Client Registration. Sign-in is authorization code + PKCE (S256) with a loopback redirect to `http://127.0.0.1:33418/callback`.
-4. Uses `message/stream` (SSE) when the card advertises streaming, which Rovo does. Rovo rejects a second *asynchronous* task in the same context, and its CDN cuts off `message/send` after about 30 s. Streaming avoids both problems. If the stream drops before the task settles, the bridge follows the task with `tasks/get`. Without streaming, it sends a non-blocking `message/send` and polls.
-   Rovo streams word deltas marked `append: false` while the artifact is still open (`lastChunk: false`). The bridge joins those deltas, but still treats cumulative snapshots as replacements.
-5. Saves the client and tokens to `~/.config/atlassian-rovo-a2a-bridge/auth.json` (mode 0600) and refreshes them automatically. After a 401 it refreshes the token and retries once.
+1. **Endpoint.** Reads the agent card, or the profile's `endpoint`, to pick the JSON-RPC endpoint and the protocol version (v0.3 or v1.0).
+2. **OAuth discovery.** For OAuth agents, it reads RFC 9728 protected-resource metadata, then RFC 8414 authorization-server metadata, checking the issuer and resource. If that metadata is missing, it falls back to the card's `securitySchemes` and its DCR extension. A profile can also set the OAuth endpoints directly.
+3. **Sign-in.** Registers a public client via dynamic client registration, unless the profile names a pre-registered client. Then it runs authorization code + PKCE (S256), with a loopback redirect to `http://127.0.0.1:33418/callback`.
+4. **Streaming.** Uses `message/stream` (SSE) when the agent supports it. Streaming keeps each exchange in one request, which avoids per-conversation limits on asynchronous tasks (Rovo has one) and proxy timeouts. If the stream drops before the task settles, the bridge follows the task with `tasks/get`. Otherwise it sends a non-blocking `message/send` and polls.
+5. **Credentials.** Keeps credentials per agent in `~/.config/atlassian-rovo-a2a-bridge/credentials/<agent>.json` (mode 0600). They are bound to the agent's issuer, token endpoint and A2A endpoint, refreshed automatically, and retried once after a 401.
 
 The bridge logs only to stderr; stdout carries the MCP protocol.
 
 ## Security
 
-`ask_rovo` can create, edit and delete Jira and Confluence content with your permissions, and its answers can quote text written by other people. Don't auto-approve it. Read [SECURITY.md](SECURITY.md) for the threat model, how credentials are protected, and how to report vulnerabilities.
+Agents may create, edit and delete content with your permissions, and their answers can quote text written by other people. Don't auto-approve `ask_agent`. Read [SECURITY.md](SECURITY.md) for the threat model, how credentials are protected, and how to report vulnerabilities.
 
 ## Configuration (env)
 
 | Variable | Default |
 | --- | --- |
-| `ROVO_A2A_CARD_URL` | `https://a2a.atlassian.com/.well-known/agent.json` |
-| `ROVO_A2A_CALLBACK_PORT` | `33418` (changing it re-registers the client) |
-| `ROVO_A2A_ASK_TIMEOUT_MS` | `180000` |
-| `ROVO_A2A_REQUEST_TIMEOUT_MS` | `120000` |
-| `ROVO_A2A_LOGIN_TIMEOUT_MS` | `300000` |
-| `ROVO_A2A_SCOPES` | from the card (`read:me offline_access full_access:chat:rovo`) |
-| `ROVO_A2A_AUTH_FILE` | `$XDG_CONFIG_HOME/atlassian-rovo-a2a-bridge/auth.json` |
+| `A2A_BRIDGE_PROFILES` | `$XDG_CONFIG_HOME/atlassian-rovo-a2a-bridge/agents.json` (missing file = Rovo only) |
+| `A2A_BRIDGE_CREDENTIALS_DIR` | `$XDG_CONFIG_HOME/atlassian-rovo-a2a-bridge/credentials` |
+| `A2A_BRIDGE_CALLBACK_PORT` | `33418` (changing it re-registers dynamically registered clients) |
+| `A2A_BRIDGE_ASK_TIMEOUT_MS` | `180000` |
+| `A2A_BRIDGE_REQUEST_TIMEOUT_MS` | `120000` |
+| `A2A_BRIDGE_LOGIN_TIMEOUT_MS` | `300000` |
+| `A2A_BRIDGE_SECRET_*` | Secrets referenced by profiles |
 
-`node dist/index.js logout` deletes the stored credentials.
+Commands: `node dist/index.js [serve]`, `agents`, `login [agent]`, `logout [agent]`.
 
 ## Development
 

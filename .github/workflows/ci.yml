@@ -53,7 +53,7 @@ jobs:
           node -e '
             const lines = require("fs").readFileSync("out.jsonl", "utf8").trim().split("\n").map(JSON.parse);
             const tools = lines.find((m) => m.id === 2)?.result?.tools?.map((t) => t.name) ?? [];
-            const expected = ["ask_rovo", "get_rovo_task", "cancel_rovo_task"];
+            const expected = ["ask_agent", "get_agent_task", "cancel_agent_task"];
             if (expected.some((t) => !tools.includes(t))) { console.error("tools/list returned", tools); process.exit(1); }
             console.log("tools:", tools.join(", "));
           '

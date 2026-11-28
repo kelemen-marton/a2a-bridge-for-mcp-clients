@@ -1,7 +1,7 @@
 {
   "name": "atlassian-rovo-a2a-bridge",
-  "version": "0.1.0",
-  "description": "Local stdio MCP server that exposes Atlassian Rovo's A2A gateway to any MCP client",
+  "version": "0.2.0",
+  "description": "Local stdio MCP server that lets MCP clients talk to A2A agents, with an Atlassian Rovo preset",
   "license": "UNLICENSED",
   "private": true,
   "type": "module",

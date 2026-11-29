@@ -77,7 +77,7 @@ export function formatError(err: unknown, ctx: ErrorContext = {}): string {
     return `${message}\n\nAccess denied by ${who}.${ctx.forbiddenHint ? ` ${ctx.forbiddenHint}` : ''}`;
   }
   if (err instanceof HttpError && err.status === 401) {
-    const cmd = ctx.command ?? 'atlassian-rovo-a2a-bridge';
+    const cmd = ctx.command ?? 'a2a-bridge';
     const target = ctx.agent ? ` ${ctx.agent}` : '';
     return `${message}\n\nAuthentication to ${who} failed even after renewing the token. Run \`${cmd} logout${target}\` and then \`${cmd} login${target}\`.`;
   }

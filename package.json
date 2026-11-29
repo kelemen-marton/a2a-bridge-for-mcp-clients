@@ -1,12 +1,13 @@
 {
-  "name": "atlassian-rovo-a2a-bridge",
+  "name": "a2a-bridge-for-mcp-agents",
   "version": "0.2.0",
   "description": "Local stdio MCP server that lets MCP clients talk to A2A agents, with an Atlassian Rovo preset",
   "license": "UNLICENSED",
   "private": true,
   "type": "module",
   "bin": {
-    "atlassian-rovo-a2a-bridge": "dist/index.js"
+    "a2a-bridge-for-mcp-agents": "dist/index.js",
+    "a2a-bridge": "dist/index.js"
   },
   "files": [
     "dist"

@@ -47,10 +47,10 @@ describe('formatError', () => {
 describe('loadConfig', () => {
   it('has working defaults', () => {
     const config = loadConfig({ HOME: '/home/u', XDG_CONFIG_HOME: '/cfg' });
-    assert.equal(config.profilesFile, '/cfg/atlassian-rovo-a2a-bridge/agents.json');
-    assert.equal(config.credentialsDir, '/cfg/atlassian-rovo-a2a-bridge/credentials');
+    assert.equal(config.profilesFile, '/cfg/a2a-bridge-for-mcp-agents/agents.json');
+    assert.equal(config.credentialsDir, '/cfg/a2a-bridge-for-mcp-agents/credentials');
     assert.equal(config.callbackPort, 33418);
-    assert.equal(credentialsFile(config, 'rovo'), '/cfg/atlassian-rovo-a2a-bridge/credentials/rovo.json');
+    assert.equal(credentialsFile(config, 'rovo'), '/cfg/a2a-bridge-for-mcp-agents/credentials/rovo.json');
   });
 
   it('reads overrides and validates numbers', () => {

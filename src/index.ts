@@ -22,6 +22,8 @@ import { AGENT_NAME, loadProfiles, type AgentProfile, type Profiles } from './pr
 import { AuthStore } from './store.ts';
 
 const APP_NAME = APP_DIR_NAME;
+/** Short command alias installed next to the full name. */
+const CLI_NAME = 'a2a-bridge';
 const VERSION = '0.2.0';
 const MAX_MESSAGE_CHARS = 20_000;
 /** A2A ids are UUID-like; anything else is a mistake or an injection attempt. */
@@ -64,7 +66,7 @@ export function createServer(config: Config, profiles: Profiles): McpServer {
       };
     } catch (err) {
       log(`${profile.name}: ${errorMessage(err)}`);
-      const text = formatError(err, { agent: profile.name, forbiddenHint: profile.forbiddenHint, command: APP_NAME });
+      const text = formatError(err, { agent: profile.name, forbiddenHint: profile.forbiddenHint, command: CLI_NAME });
       return { content: [{ type: 'text', text }], isError: true };
     }
   };
@@ -184,6 +186,6 @@ async function main(argv: string[]): Promise<void> {
 }
 
 main(process.argv.slice(2)).catch((err: unknown) => {
-  log(formatError(err, { command: APP_NAME }));
+  log(formatError(err, { command: CLI_NAME }));
   process.exitCode = 1;
 });

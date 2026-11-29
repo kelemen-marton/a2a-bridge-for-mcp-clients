@@ -12,7 +12,7 @@ import { assertSecureUrl, errorMessage, getJson, postForm, postJson, type FetchF
 import { log } from './log.ts';
 import type { AuthStore, ClientRegistration, StoredAuth, TokenSet } from './store.ts';
 
-const CLIENT_NAME = 'Atlassian Rovo A2A bridge (MCP)';
+const CLIENT_NAME = 'A2A bridge for MCP agents';
 
 // ---------------------------------------------------------------- PKCE (RFC 7636)
 

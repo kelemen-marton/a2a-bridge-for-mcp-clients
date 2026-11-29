@@ -168,3 +168,7 @@ GitHub Actions (`.github/workflows/ci.yml`) runs the typecheck, the unit tests, 
 ## Trademarks
 
 Atlassian and Rovo are trademarks of Atlassian. This project is independent and isn't affiliated with, sponsored by or endorsed by Atlassian.
+
+## License
+
+[MIT](LICENSE)

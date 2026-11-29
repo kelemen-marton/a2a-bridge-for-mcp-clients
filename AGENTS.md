@@ -14,6 +14,7 @@
 - A local stdio MCP server bridging MCP clients to A2A agents (Atlassian Rovo preset, others via profiles). See `README.md`.
 - TypeScript, ESM, Node ≥ 22. Runtime dependencies are only `@modelcontextprotocol/sdk` and `zod`. Use Node built-ins for everything else, and don't add dependencies without asking.
 - `npm test` runs the typecheck and the `node:test` unit tests (directly on the `.ts` sources). `npm run build` compiles to `dist/`.
+- Releases are tag-driven (`.github/workflows/release.yml`; see README → Releasing). Never publish to npm or the MCP Registry by hand unless asked.
 - Every behaviour change needs unit tests. Tests must not touch the network or real credentials; loopback is fine.
 - `test/integration.test.ts` drives the bridge through a real MCP client against `test/fixtures/a2a-test-agent.ts`, a local agent on the official `@a2a-js/sdk`. Add a scenario there when A2A wire behaviour changes.
 

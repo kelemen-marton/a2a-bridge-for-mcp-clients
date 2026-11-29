@@ -2,7 +2,7 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
-export const APP_DIR_NAME = 'a2a-bridge-for-mcp-agents';
+export const APP_DIR_NAME = 'a2a-bridge-for-mcp-clients';
 
 export interface Config {
   /** JSON file with agent profiles; missing file means "Rovo only". */

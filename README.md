@@ -1,6 +1,6 @@
-# A2A Bridge for MCP Agents
+# A2A Bridge for MCP Clients
 
-`a2a-bridge-for-mcp-agents` is a local stdio [MCP](https://modelcontextprotocol.io) server that lets MCP clients (Claude Code, Claude Desktop,
+`a2a-bridge-for-mcp-clients` is a local stdio [MCP](https://modelcontextprotocol.io) server that lets MCP clients (Claude Code, Claude Desktop,
 Codex, Cursor, VS Code, Windsurf and others) talk to [A2A](https://a2a-protocol.org) agents through one tool.
 [Atlassian Rovo](https://a2a.atlassian.com/.well-known/agent.json) works out of the box. You can add any other A2A agent in a
 profile file.
@@ -14,7 +14,7 @@ Runtime dependencies: `@modelcontextprotocol/sdk` and `zod`. Everything else is 
 Requires Node.js 22 or later. Sign in once (this opens your browser):
 
 ```bash
-npx -y a2a-bridge-for-mcp-agents login
+npx -y a2a-bridge-for-mcp-clients login
 ```
 
 Without a profile file the only agent is Rovo. Before it works, an Atlassian org admin must enable A2A under **Atlassian Administration → Agent2Agent connections**. Without that, calls fail with 403.
@@ -23,13 +23,13 @@ Sign in before you register the server with a client. Otherwise the first tool c
 
 ### Registering with a client
 
-Every client needs the same thing: run `npx -y a2a-bridge-for-mcp-agents` over stdio.
+Every client needs the same thing: run `npx -y a2a-bridge-for-mcp-clients` over stdio.
 GUI apps often don't inherit your shell's `PATH` (nvm, for example). If `npx` isn't found, give its full path (`which npx`).
 
 **Claude Code**
 
 ```bash
-claude mcp add a2a -- npx -y a2a-bridge-for-mcp-agents
+claude mcp add a2a -- npx -y a2a-bridge-for-mcp-clients
 ```
 
 **Claude Desktop**: `~/Library/Application Support/Claude/claude_desktop_config.json`.
@@ -38,7 +38,7 @@ claude mcp add a2a -- npx -y a2a-bridge-for-mcp-agents
 ```json
 {
   "mcpServers": {
-    "a2a": { "command": "npx", "args": ["-y", "a2a-bridge-for-mcp-agents"] }
+    "a2a": { "command": "npx", "args": ["-y", "a2a-bridge-for-mcp-clients"] }
   }
 }
 ```
@@ -48,7 +48,7 @@ claude mcp add a2a -- npx -y a2a-bridge-for-mcp-agents
 ```json
 {
   "servers": {
-    "a2a": { "type": "stdio", "command": "npx", "args": ["-y", "a2a-bridge-for-mcp-agents"] }
+    "a2a": { "type": "stdio", "command": "npx", "args": ["-y", "a2a-bridge-for-mcp-clients"] }
   }
 }
 ```
@@ -58,13 +58,13 @@ claude mcp add a2a -- npx -y a2a-bridge-for-mcp-agents
 ```toml
 [mcp_servers.a2a]
 command = "npx"
-args = ["-y", "a2a-bridge-for-mcp-agents"]
+args = ["-y", "a2a-bridge-for-mcp-clients"]
 tool_timeout_sec = 300
 ```
 
 ### Installing globally or from source
 
-`npm install -g a2a-bridge-for-mcp-agents` installs two commands, `a2a-bridge-for-mcp-agents` and the shorter `a2a-bridge`. Use either one in place of `npx -y a2a-bridge-for-mcp-agents` above.
+`npm install -g a2a-bridge-for-mcp-clients` installs two commands, `a2a-bridge-for-mcp-clients` and the shorter `a2a-bridge`. Use either one in place of `npx -y a2a-bridge-for-mcp-clients` above.
 
 From a checkout: `npm install && npm run build`, then use `node /absolute/path/to/dist/index.js`.
 
@@ -82,7 +82,7 @@ To continue a conversation, pass the same `agent` and `contextId`. To answer a t
 
 ## Agent profiles
 
-Profiles live in `~/.config/a2a-bridge-for-mcp-agents/agents.json`. Use `A2A_BRIDGE_PROFILES` to point elsewhere.
+Profiles live in `~/.config/a2a-bridge-for-mcp-clients/agents.json`. Use `A2A_BRIDGE_PROFILES` to point elsewhere.
 `a2a-bridge agents` lists what's configured.
 
 ```json
@@ -140,7 +140,7 @@ The `forge-app` entry illustrates a Forge app that exposes A2A JSON-RPC through 
 2. **OAuth discovery.** For OAuth agents, it reads RFC 9728 protected-resource metadata, then RFC 8414 authorization-server metadata, checking the issuer and resource. If that metadata is missing, it falls back to the card's `securitySchemes` and its DCR extension. A profile can also set the OAuth endpoints directly.
 3. **Sign-in.** Registers a public client via dynamic client registration, unless the profile names a pre-registered client. Then it runs authorization code + PKCE (S256), with a loopback redirect to `http://127.0.0.1:33418/callback`.
 4. **Streaming.** Uses `message/stream` (SSE) when the agent supports it. Streaming keeps each exchange in one request, which avoids per-conversation limits on asynchronous tasks (Rovo has one) and proxy timeouts. If the stream drops before the task settles, the bridge follows the task with `tasks/get`. Otherwise it sends a non-blocking `message/send` and polls.
-5. **Credentials.** Keeps credentials per agent in `~/.config/a2a-bridge-for-mcp-agents/credentials/<agent>.json` (mode 0600). They are bound to the agent's issuer, token endpoint and A2A endpoint, refreshed automatically, and retried once after a 401.
+5. **Credentials.** Keeps credentials per agent in `~/.config/a2a-bridge-for-mcp-clients/credentials/<agent>.json` (mode 0600). They are bound to the agent's issuer, token endpoint and A2A endpoint, refreshed automatically, and retried once after a 401.
 
 The bridge logs only to stderr; stdout carries the MCP protocol.
 
@@ -152,8 +152,8 @@ Agents may create, edit and delete content with your permissions, and their answ
 
 | Variable | Default |
 | --- | --- |
-| `A2A_BRIDGE_PROFILES` | `$XDG_CONFIG_HOME/a2a-bridge-for-mcp-agents/agents.json` (missing file = Rovo only) |
-| `A2A_BRIDGE_CREDENTIALS_DIR` | `$XDG_CONFIG_HOME/a2a-bridge-for-mcp-agents/credentials` |
+| `A2A_BRIDGE_PROFILES` | `$XDG_CONFIG_HOME/a2a-bridge-for-mcp-clients/agents.json` (missing file = Rovo only) |
+| `A2A_BRIDGE_CREDENTIALS_DIR` | `$XDG_CONFIG_HOME/a2a-bridge-for-mcp-clients/credentials` |
 | `A2A_BRIDGE_CALLBACK_PORT` | `33418` (changing it re-registers dynamically registered clients) |
 | `A2A_BRIDGE_ASK_TIMEOUT_MS` | `180000` |
 | `A2A_BRIDGE_REQUEST_TIMEOUT_MS` | `120000` |
@@ -183,7 +183,7 @@ GitHub Actions (`.github/workflows/ci.yml`) runs the typecheck, the unit tests, 
 
 It skips any step whose result already exists, so a failed run can be re-run.
 
-One-time setup: on npmjs.com, add a trusted publisher for this package (GitHub Actions, repository `kmarcee/a2a-bridge-for-mcp-agents`, workflow `release.yml`, environment `release`), and then disallow token-based publishing. If npm only allows that for an existing package, publish the first version from your machine with `npm publish --access public`. The tag run then skips npm and completes the other steps.
+One-time setup: on npmjs.com, add a trusted publisher for this package (GitHub Actions, repository `kmarcee/a2a-bridge-for-mcp-clients`, workflow `release.yml`, environment `release`), and then disallow token-based publishing. If npm only allows that for an existing package, publish the first version from your machine with `npm publish --access public`. The tag run then skips npm and completes the other steps.
 
 ## Trademarks
 

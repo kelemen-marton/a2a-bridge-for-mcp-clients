@@ -5,10 +5,10 @@ import { APP_DIR_NAME } from './config.ts';
 /** Machine name: package, MCP server `name`, config directory. */
 export const APP_NAME = APP_DIR_NAME;
 /** Human-readable name shown by MCP clients and on OAuth consent screens. */
-export const DISPLAY_NAME = 'A2A Bridge for MCP Agents';
+export const DISPLAY_NAME = 'A2A Bridge for MCP Clients';
 /** Short command alias installed next to the full name. */
 export const CLI_NAME = 'a2a-bridge';
 /** From package.json (one level above both `src/` and `dist/`), so a release bumps it in one place. */
 export const VERSION: string = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 export const DESCRIPTION = 'Talk to A2A agents (Atlassian Rovo and others) from any MCP client.';
-export const REPOSITORY_URL = 'https://github.com/kmarcee/a2a-bridge-for-mcp-agents';
+export const REPOSITORY_URL = 'https://github.com/kmarcee/a2a-bridge-for-mcp-clients';

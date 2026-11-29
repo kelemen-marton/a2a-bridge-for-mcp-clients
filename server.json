@@ -1,10 +1,10 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.kmarcee/a2a-bridge-for-mcp-agents",
-  "title": "A2A Bridge for MCP Agents",
+  "name": "io.github.kmarcee/a2a-bridge-for-mcp-clients",
+  "title": "A2A Bridge for MCP Clients",
   "description": "Talk to A2A agents (Atlassian Rovo and others) from any MCP client.",
   "repository": {
-    "url": "https://github.com/kmarcee/a2a-bridge-for-mcp-agents",
+    "url": "https://github.com/kmarcee/a2a-bridge-for-mcp-clients",
     "source": "github"
   },
   "version": "0.2.0",
@@ -12,14 +12,14 @@
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
-      "identifier": "a2a-bridge-for-mcp-agents",
+      "identifier": "a2a-bridge-for-mcp-clients",
       "version": "0.2.0",
       "runtimeHint": "npx",
       "transport": { "type": "stdio" },
       "environmentVariables": [
         {
           "name": "A2A_BRIDGE_PROFILES",
-          "description": "Agent profiles JSON file. Default ~/.config/a2a-bridge-for-mcp-agents/agents.json; without it, Atlassian Rovo is the only agent.",
+          "description": "Agent profiles JSON file. Default ~/.config/a2a-bridge-for-mcp-clients/agents.json; without it, Atlassian Rovo is the only agent.",
           "format": "filepath",
           "isRequired": false
         },

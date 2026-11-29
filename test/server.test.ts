@@ -18,8 +18,8 @@ describe('MCP server', () => {
   it('identifies itself with a machine name and a display title', async () => {
     const client = await connectClient();
     const info = client.getServerVersion();
-    assert.equal(info?.name, 'a2a-bridge-for-mcp-agents');
-    assert.equal(info?.title, 'A2A Bridge for MCP Agents');
+    assert.equal(info?.name, 'a2a-bridge-for-mcp-clients');
+    assert.equal(info?.title, 'A2A Bridge for MCP Clients');
     assert.match(info?.version ?? '', /^\d+\.\d+\.\d+$/);
     assert.match(client.getInstructions() ?? '', /Available agents:\n- rovo \(default\)/);
     await client.close();

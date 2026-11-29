@@ -1,6 +1,6 @@
-# a2a-bridge-for-mcp-agents
+# A2A Bridge for MCP Agents
 
-A local stdio [MCP](https://modelcontextprotocol.io) server that lets MCP clients (Claude Code, Claude Desktop,
+`a2a-bridge-for-mcp-agents` is a local stdio [MCP](https://modelcontextprotocol.io) server that lets MCP clients (Claude Code, Claude Desktop,
 Codex, Cursor, VS Code, Windsurf and others) talk to [A2A](https://a2a-protocol.org) agents through one tool.
 [Atlassian Rovo](https://a2a.atlassian.com/.well-known/agent.json) works out of the box. You can add any other A2A agent in a
 profile file.

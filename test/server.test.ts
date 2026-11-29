@@ -1,0 +1,50 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { loadConfig } from '../src/config.ts';
+import { parseProfiles } from '../src/profiles.ts';
+import { createServer } from '../src/server.ts';
+
+async function connectClient(profiles = parseProfiles({ agents: { rovo: { preset: 'rovo' } } })) {
+  const server = createServer(loadConfig({ XDG_CONFIG_HOME: '/nonexistent' }), profiles);
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: 'test', version: '0' });
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  return client;
+}
+
+describe('MCP server', () => {
+  it('identifies itself with a machine name and a display title', async () => {
+    const client = await connectClient();
+    const info = client.getServerVersion();
+    assert.equal(info?.name, 'a2a-bridge-for-mcp-agents');
+    assert.equal(info?.title, 'A2A Bridge for MCP Agents');
+    assert.match(info?.version ?? '', /^\d+\.\d+\.\d+$/);
+    assert.match(client.getInstructions() ?? '', /Available agents:\n- rovo \(default\)/);
+    await client.close();
+  });
+
+  it('exposes one ask tool plus get/cancel, each listing the configured agents', async () => {
+    const client = await connectClient(
+      parseProfiles({ default: 'helper', agents: { rovo: { preset: 'rovo' }, helper: { cardUrl: 'https://helper.example/card', auth: { type: 'none' } } } }),
+    );
+    const { tools } = await client.listTools();
+    assert.deepEqual(tools.map((t) => t.name), ['ask_agent', 'get_agent_task', 'cancel_agent_task']);
+    for (const tool of tools) {
+      const agent = (tool.inputSchema.properties as Record<string, { enum?: string[] }>)['agent'];
+      assert.deepEqual(agent?.enum, ['rovo', 'helper']);
+    }
+    const ask = tools.find((t) => t.name === 'ask_agent')!;
+    assert.equal(ask.annotations?.destructiveHint, true);
+    assert.match(ask.description ?? '', /- helper \(default\)/);
+    await client.close();
+  });
+
+  it('rejects agents that are not configured', async () => {
+    const client = await connectClient();
+    const result = await client.callTool({ name: 'ask_agent', arguments: { agent: 'evil', message: 'hi' } });
+    assert.equal(result.isError, true);
+    await client.close();
+  });
+});

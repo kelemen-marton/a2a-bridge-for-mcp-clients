@@ -10,9 +10,11 @@ import type { AddressInfo } from 'node:net';
 import type { CardOAuthHints } from './card.ts';
 import { assertSecureUrl, errorMessage, getJson, postForm, postJson, type FetchFn } from './http.ts';
 import { log } from './log.ts';
+import { DISPLAY_NAME } from './meta.ts';
 import type { AuthStore, ClientRegistration, StoredAuth, TokenSet } from './store.ts';
 
-const CLIENT_NAME = 'A2A Bridge for MCP Agents';
+/** Shown on authorization consent screens. */
+const CLIENT_NAME = DISPLAY_NAME;
 
 // ---------------------------------------------------------------- PKCE (RFC 7636)
 

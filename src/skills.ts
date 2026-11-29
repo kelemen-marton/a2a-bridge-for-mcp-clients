@@ -114,7 +114,8 @@ export function skillCatalog(card: AgentCard): SkillInfo[] {
   const usedInputModes = new Set<string>();
   return (card.skills ?? []).flatMap((skill) => {
     const id = str(skill.id);
-    if (!id) return [];
+    // Ids are shown in metadata and lists: no control characters, bounded length.
+    if (!id || id.length > 200 || /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(id)) return [];
     const info: SkillInfo = {
       id,
       ...(str(skill.name) ? { name: skill.name! } : {}),

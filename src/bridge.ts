@@ -4,11 +4,11 @@ import { join } from 'node:path';
 import { A2AClient, type Quirks } from './a2a.ts';
 import { fetchAgentCard, oauthHints, selectEndpoint, type AgentCard, type Endpoint } from './card.ts';
 import { credentialsFile, type Config } from './config.ts';
-import { assertSecureUrl, errorMessage, type FetchFn } from './http.ts';
+import { assertNoDowngrade, assertSecureUrl, errorMessage, type FetchFn } from './http.ts';
 import { log } from './log.ts';
 import { configuredAuthServer, discoverAuthServer, OAuthSession } from './oauth.ts';
 import { readSecret, ROVO_HOST, type AgentProfile, type Profiles } from './profiles.ts';
-import { atlassianTokenSites, identifySite, lookupCloudId, normaliseSite, SiteMismatchError, type SiteIdentity } from './sites.ts';
+import { atlassianTokenSites, identifySite, isAtlassianIssuer, lookupCloudId, normaliseSite, SiteMismatchError, type SiteIdentity } from './sites.ts';
 import { AuthStore } from './store.ts';
 
 export interface Bridge {
@@ -152,9 +152,15 @@ async function adoptSavedCredentials(config: Config, profile: AgentProfile, site
               ...(saved.site?.accountId && saved.site.accountId === claims?.accountId ? { accountId: saved.site.accountId } : {}),
               ...(saved.site?.accountName && saved.site.accountId === claims?.accountId ? { accountName: saved.site.accountName } : {}),
             };
-      await target.save({ ...saved, site: confirmed });
-      await store.clear();
-      log(`${profile.name}: reusing the saved sign-in from ${file} for ${site}`);
+      // Under the source's lock, so a concurrent refresh's rotated token is not lost.
+      const moved = await store.withLock(async () => {
+        const current = await store.load();
+        if (!current?.tokens) return false;
+        await target.save({ ...current, site: confirmed });
+        await store.clear();
+        return true;
+      });
+      if (moved) log(`${profile.name}: reusing the saved sign-in from ${file} for ${site}`);
       return;
     } catch (err) {
       log(`${profile.name}: could not reuse ${file} for ${site}: ${errorMessage(err)}`);
@@ -182,6 +188,8 @@ export async function connect(
   const card: AgentCard = profile.cardUrl ? await fetchAgentCard(profile.cardUrl, fetchFn) : {};
   const endpoint = profile.endpoint ?? selectEndpoint(card);
   assertSecureUrl(endpoint.url, `A2A endpoint of "${profile.name}"`);
+  // An endpoint from an HTTPS card must be HTTPS too (no cleartext loopback).
+  if (!profile.endpoint && profile.cardUrl) assertNoDowngrade(endpoint.url, profile.cardUrl, `A2A endpoint of "${profile.name}"`);
   const streaming = profile.streaming ?? card.capabilities?.streaming === true;
   const quirks = resolveQuirks(profile, endpoint);
 
@@ -239,7 +247,8 @@ export async function connect(
 
   const session = oauth;
   const identify = async (): Promise<SiteIdentity | undefined> => {
-    if (!session) return site ? { host: site } : undefined;
+    // Token claims are only read for Atlassian's authorization server (and only then is /me called).
+    if (!session || !isAtlassianIssuer(session.as.issuer)) return site ? { host: site } : undefined;
     try {
       return await identifySite(session, { ...(site ? { host: site } : {}), fetchFn });
     } catch (err) {

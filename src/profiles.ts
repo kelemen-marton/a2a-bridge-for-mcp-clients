@@ -68,6 +68,10 @@ const OAuthAuth = z
   })
   .strict()
   .refine((a) => !a.clientSecretEnv || a.clientId, { message: 'clientSecretEnv requires clientId' })
+  // A client secret only goes to a token endpoint the profile names, never to a discovered one.
+  .refine((a) => !a.clientSecretEnv || (a.authorizationEndpoint && a.tokenEndpoint), {
+    message: 'clientSecretEnv requires authorizationEndpoint and tokenEndpoint',
+  })
   .refine((a) => !a.authorizationEndpoint === !a.tokenEndpoint, {
     message: 'set both authorizationEndpoint and tokenEndpoint, or neither',
   });

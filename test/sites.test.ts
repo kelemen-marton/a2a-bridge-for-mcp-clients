@@ -191,14 +191,14 @@ describe('per-site sign-ins', () => {
       agents: {
         rovo: {
           endpoint: { url: 'https://a2a.example/v1/rovo', version: '0.3' },
-          auth: { type: 'oauth', authorizationEndpoint: 'https://auth.example/authorize', tokenEndpoint: 'https://auth.example/oauth/token' },
+          auth: { type: 'oauth', authorizationEndpoint: 'https://auth.atlassian.com/authorize', tokenEndpoint: 'https://auth.atlassian.com/oauth/token' },
           sites: ['abc.atlassian.net', 'xyz.atlassian.net'],
         },
       },
     }).agents.get('rovo')!;
     const record = (token: string) => ({
-      issuer: 'https://auth.example',
-      tokenEndpoint: 'https://auth.example/oauth/token',
+      issuer: 'https://auth.atlassian.com',
+      tokenEndpoint: 'https://auth.atlassian.com/oauth/token',
       endpoint: 'https://a2a.example/v1/rovo',
       client: { clientId: 'c', redirectUri: 'http://127.0.0.1:33418/callback' },
       tokens: { accessToken: token, expiresAt: Date.now() + 3_600_000 },

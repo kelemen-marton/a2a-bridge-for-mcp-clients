@@ -2,6 +2,7 @@
 import { answerText, type AskResult, type NormalisedTask } from './a2a.ts';
 import { HttpError } from './http.ts';
 import { SiteMismatchError } from './sites.ts';
+import { oneLine } from './text.ts';
 
 /** Two text blocks: the (untrusted) answer and the bridge's own metadata, kept apart so answers cannot forge it. */
 export interface ToolOutput {
@@ -26,10 +27,14 @@ export function wrapUntrusted(text: string, note: string = UNTRUSTED_NOTE): stri
   return `${note}\n<agent-answer>\n${escaped}\n</agent-answer>`;
 }
 
+/**
+ * The bridge's own metadata block. Values can include agent-chosen ids and
+ * names, so each is kept to one line: agent text cannot add lines to it.
+ */
 function meta(fields: Record<string, string | undefined>): string {
   return Object.entries(fields)
     .filter(([, value]) => value)
-    .map(([key, value]) => `${key}: ${value}`)
+    .map(([key, value]) => `${key}: ${oneLine(value!, 300)}`)
     .join('\n');
 }
 

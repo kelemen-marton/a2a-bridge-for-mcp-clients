@@ -13,6 +13,7 @@
  */
 import type { Routing } from './a2a.ts';
 import { declaredExtensions, isV1, tenantEndpoint, type AgentCard, type Endpoint } from './card.ts';
+import { sameOrigin } from './http.ts';
 import type { AgentProfile, Profiles, Target } from './profiles.ts';
 
 export interface Addressed {
@@ -139,9 +140,13 @@ export function planRoute(
   if (isV1(endpoint.version)) {
     const wanted = target.tenant ?? target.name;
     const declared = card ? tenantEndpoint(card, wanted) : undefined;
-    if (declared) return finish({ route: 'tenant', routing: { tenant: wanted, url: declared.url }, text });
+    // Credentials are bound to the endpoint, so only an interface on its origin is used.
+    if (declared && sameOrigin(declared.url, endpoint.url)) {
+      return finish({ route: 'tenant', routing: { tenant: wanted, url: declared.url }, text });
+    }
+    if (declared) notes.push(`tenant "${wanted}" is served from ${declared.url}, not from the agent's own origin`);
     if (!card && target.tenant) return finish({ route: 'tenant', routing: { tenant: target.tenant }, text });
-    if (target.tenant) notes.push(`tenant "${target.tenant}" is not declared on the agent card`);
+    if (target.tenant && !declared) notes.push(`tenant "${target.tenant}" is not declared on the agent card`);
   } else if (target.tenant) {
     notes.push(`tenant routing needs A2A v1.0 or later, but the agent speaks v${endpoint.version}`);
   }

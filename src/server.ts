@@ -12,7 +12,8 @@ import { errorMessage } from './http.ts';
 import { log } from './log.ts';
 import { APP_NAME, CLI_NAME, DESCRIPTION, DISPLAY_NAME, REPOSITORY_URL, VERSION } from './meta.ts';
 import type { AgentProfile, Profiles } from './profiles.ts';
-import { describeAccount, lookupCloudId, matchSite, normaliseSite, sitesMentioned, type SiteIdentity } from './sites.ts';
+import { describeAccount, isAtlassianNetSite, lookupCloudId, matchSite, normaliseSite, sitesMentioned, type SiteIdentity } from './sites.ts';
+import { cleanText, oneLine } from './text.ts';
 import { describeSkills, MEDIA_TYPE_SCHEMAS, planSkill, skillCatalog, type SkillPlan } from './skills.ts';
 
 const MAX_MESSAGE_CHARS = 20_000;
@@ -75,10 +76,10 @@ async function skillLine(profile: AgentProfile, cards: CardSource | undefined): 
   try {
     const card = await cards(profile);
     if (!card) return '  skills: (no agent card)';
-    const ids = skillCatalog(card).map((s) => s.id);
-    return `  skills: ${ids.length ? ids.join(', ') : '(none listed)'}`;
+    const ids = skillCatalog(card).map((s) => oneLine(s.id, 80));
+    return `  skills: ${ids.length ? oneLine(ids.join(', '), 1_000) : '(none listed)'}`;
   } catch (err) {
-    return `  skills: unavailable (${errorMessage(err)})`;
+    return `  skills: unavailable (${oneLine(errorMessage(err), 200)})`;
   }
 }
 
@@ -170,7 +171,11 @@ export function createServer(config: Config, profiles: Profiles): McpServer {
     return card;
   };
 
-  const errorResult = (text: string): CallToolResult => ({ content: [{ type: 'text', text }], isError: true });
+  /** Error text can quote the agent (JSON-RPC messages, HTTP bodies): bounded and without control characters. */
+  const errorResult = (text: string): CallToolResult => {
+    const clean = cleanText(text);
+    return { content: [{ type: 'text', text: clean.length > 2_000 ? `${clean.slice(0, 2_000)}…` : clean }], isError: true };
+  };
 
   const run = async (agent: string | undefined, fn: (b: Bridge) => Promise<ToolOutput>, site?: string): Promise<CallToolResult> => {
     const profile = profiles.agents.get(agent ?? profiles.defaultAgent);
@@ -185,7 +190,7 @@ export function createServer(config: Config, profiles: Profiles): McpServer {
         ],
       };
     } catch (err) {
-      log(`${profile.name}${site ? `@${site}` : ''}: ${errorMessage(err)}`);
+      log(`${profile.name}${site ? `@${site}` : ''}: ${oneLine(errorMessage(err), 1_000)}`);
       return errorResult(
         formatError(err, {
           agent: profile.name,
@@ -264,7 +269,8 @@ export function createServer(config: Config, profiles: Profiles): McpServer {
     if (identity?.host) {
       if (identity.host !== host) fail(identity.host);
     } else if (identity?.cloudId) {
-      if ((await lookupCloudId(host!)) !== identity.cloudId) fail(`cloud id ${identity.cloudId}`);
+      // Only Atlassian Cloud names are looked up: the site comes from a tool argument.
+      if (!isAtlassianNetSite(host!) || (await lookupCloudId(host!)) !== identity.cloudId) fail(`cloud id ${identity.cloudId}`);
     } else {
       fail('an unknown site');
     }

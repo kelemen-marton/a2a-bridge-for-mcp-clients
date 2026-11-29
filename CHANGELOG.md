@@ -28,6 +28,10 @@ First public release.
 
 - HTTPS-only endpoints (loopback excepted). Credential-bearing POSTs never follow redirects. Response and stream sizes are bounded.
 - Agent answers are wrapped as untrusted content, and their IDs come back in a separate block.
-- Profile secrets are read only from `A2A_BRIDGE_SECRET_*` environment variables and never written to disk.
+- Profile secrets are read only from `A2A_BRIDGE_SECRET_*` environment variables and never written to disk. A client secret requires the profile to name the authorization and token endpoints.
+- Tokens go only to the endpoint's origin (tenant interfaces elsewhere are skipped). URLs learned from HTTPS sources cannot downgrade to cleartext loopback. Authorization-server metadata must state its issuer.
+- Site lookups follow no redirects, quote no responses and refuse IP literals and local names. Token claims are read only for Atlassian sign-ins.
+- Metadata values are single lines, agent error messages are cut to one line, error results to 2,000 characters, and remote text is stripped of control characters before logging.
+- Lock files carry an owner token and stale locks are broken atomically; moving a sign-in to a site runs under the lock.
 
 [0.2.0]: https://github.com/kelemen-marton/a2a-bridge-for-mcp-clients/releases/tag/v0.2.0

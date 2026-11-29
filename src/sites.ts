@@ -52,8 +52,13 @@ export function normaliseSite(input: string): string | undefined {
   }
   host = host.replace(/\.$/, '');
   if (/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(host)) host += ATLASSIAN_SUFFIX;
+  // Sites are public names: no IP literals or local-only names (lookups must not reach the local network).
+  if (/\.\d+$/.test(host) || /(^|\.)(localhost|local|internal|localdomain|home\.arpa)$/.test(host)) return undefined;
   return HOSTNAME.test(host) ? host : undefined;
 }
+
+/** Atlassian Cloud's own site domain; other hosts are custom domains or not Atlassian. */
+export const isAtlassianNetSite = (host: string): boolean => host.endsWith(ATLASSIAN_SUFFIX);
 
 /** The configured site an input refers to, if any. */
 export function matchSite(input: string, sites: readonly string[]): string | undefined {
@@ -114,14 +119,19 @@ export async function fetchAtlassianName(token: string, accountId: string, fetch
   return me.name.trim().slice(0, 200);
 }
 
-/** The cloud id of an Atlassian site, from its public tenant_info. */
+/**
+ * The cloud id of an Atlassian site, from its public tenant_info. No
+ * redirects, and errors never quote the response: the host can come from a
+ * tool argument, so this must not become a way to read other servers.
+ */
 export async function lookupCloudId(host: string, fetchFn: FetchFn = fetch): Promise<string> {
+  if (normaliseSite(host) !== host) throw new Error(`${host} is not a site hostname`);
   let info: { cloudId?: unknown };
   try {
-    info = await getJson<{ cloudId?: unknown }>(`https://${host}/_edge/tenant_info`, fetchFn);
+    info = await getJson<{ cloudId?: unknown }>(`https://${host}/_edge/tenant_info`, fetchFn, { redirect: 'error' });
   } catch (err) {
     if (err instanceof HttpError && err.status === 404) throw new Error(`${host} is not an Atlassian Cloud site`);
-    throw err;
+    throw new Error(`Could not look up the Atlassian site ${host}${err instanceof HttpError ? ` (HTTP ${err.status})` : ''}`);
   }
   if (typeof info.cloudId !== 'string' || !info.cloudId) throw new Error(`${host} did not report a cloud id`);
   return info.cloudId;

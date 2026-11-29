@@ -121,10 +121,53 @@ describe('discoverAuthServer', () => {
         hints,
         fakeFetch({
           'https://a2a.example/.well-known/oauth-protected-resource/r': { authorization_servers: ['https://as.example'] },
-          'https://as.example/.well-known/oauth-authorization-server': { code_challenge_methods_supported: ['plain'] },
+          'https://as.example/.well-known/oauth-authorization-server': { issuer: 'https://as.example', code_challenge_methods_supported: ['plain'] },
         }),
       ),
       /S256/,
+    );
+  });
+
+  it('refuses metadata that does not state its issuer (RFC 8414 mix-up defence)', async () => {
+    await assert.rejects(
+      discoverAuthServer(
+        'https://a2a.example/r',
+        hints,
+        fakeFetch({
+          'https://a2a.example/.well-known/oauth-protected-resource/r': { authorization_servers: ['https://as.example'] },
+          'https://as.example/.well-known/oauth-authorization-server': {
+            authorization_endpoint: 'https://as.example/authorize',
+            token_endpoint: 'https://as.example/token',
+          },
+        }),
+      ),
+      /does not state its issuer/,
+    );
+  });
+
+  it('refuses discovered cleartext loopback endpoints for an HTTPS agent', async () => {
+    await assert.rejects(
+      discoverAuthServer(
+        'https://a2a.example/r',
+        hints,
+        fakeFetch({
+          'https://a2a.example/.well-known/oauth-protected-resource/r': { authorization_servers: ['https://as.example'] },
+          'https://as.example/.well-known/oauth-authorization-server': {
+            issuer: 'https://as.example',
+            authorization_endpoint: 'https://as.example/authorize',
+            token_endpoint: 'http://127.0.0.1:9999/token',
+          },
+        }),
+      ),
+      /Token endpoint must use https/,
+    );
+    await assert.rejects(
+      discoverAuthServer(
+        'https://a2a.example/r',
+        hints,
+        fakeFetch({ 'https://a2a.example/.well-known/oauth-protected-resource/r': { authorization_servers: ['http://127.0.0.1:9999'] } }),
+      ),
+      /Authorization server must use https/,
     );
   });
 });

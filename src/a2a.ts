@@ -4,7 +4,8 @@
  */
 import { randomUUID } from 'node:crypto';
 import { isV1, type Endpoint, type ProtocolVersion } from './card.ts';
-import { assertSecureUrl, HttpError, parseJson, readTextLimited, type FetchFn } from './http.ts';
+import { assertSecureUrl, HttpError, parseJson, readTextLimited, sameOrigin, type FetchFn } from './http.ts';
+import { oneLine } from './text.ts';
 import { log } from './log.ts';
 import { sseData } from './sse.ts';
 
@@ -308,7 +309,7 @@ export class StreamRejectedError extends Error {
   readonly referenceId: string | undefined;
 
   constructor(code: string, message: string | undefined, referenceId?: string) {
-    super(`A2A stream error ${code}${message ? `: ${message}` : ''}`);
+    super(`A2A stream error ${oneLine(code, 40)}${message ? `: ${oneLine(message, 300)}` : ''}`);
     this.name = 'StreamRejectedError';
     this.code = code;
     this.referenceId = referenceId;
@@ -529,7 +530,8 @@ export class JsonRpcError extends Error {
   readonly data: unknown;
 
   constructor(code: number, message: string, data?: unknown) {
-    super(`A2A error ${code}: ${message}`);
+    // The message is the agent's text: one short line.
+    super(`A2A error ${code}: ${oneLine(message, 300)}`);
     this.name = 'JsonRpcError';
     this.code = code;
     this.data = data;
@@ -649,8 +651,9 @@ export class A2AClient {
     return result;
   }
 
-  async getTask(id: string, routing: Routing = {}): Promise<NormalisedTask> {
-    return unwrapTask(await this.call(this.#methods.get, { id }, routing));
+  /** `timeoutMs` shortens the request timeout, e.g. to a poll's remaining time. */
+  async getTask(id: string, routing: Routing = {}, { timeoutMs }: { timeoutMs?: number } = {}): Promise<NormalisedTask> {
+    return unwrapTask(await this.call(this.#methods.get, { id }, routing, timeoutMs));
   }
 
   async cancelTask(id: string, routing: Routing = {}): Promise<NormalisedTask> {
@@ -658,8 +661,9 @@ export class A2AClient {
   }
 
   /** Sends one JSON-RPC request and returns its `result`. */
-  async call(method: string, params: Record<string, unknown>, routing: Routing = {}): Promise<unknown> {
-    const res = await this.#request(method, params, 'application/json', AbortSignal.timeout(this.#timeoutMs), routing);
+  async call(method: string, params: Record<string, unknown>, routing: Routing = {}, timeoutMs?: number): Promise<unknown> {
+    const signal = AbortSignal.timeout(Math.min(this.#timeoutMs, timeoutMs ?? Infinity));
+    const res = await this.#request(method, params, 'application/json', signal, routing);
     return this.#readResult(res);
   }
 
@@ -694,8 +698,13 @@ export class A2AClient {
   /** Resolves where a request goes and what routing travels with it. */
   #target(params: Record<string, unknown>, routing: Routing): { url: string; params: Record<string, unknown>; headers: Record<string, string> } {
     const url = routing.url ?? this.endpoint.url;
-    // Credentials are only ever sent to HTTPS (or loopback) URLs, including tenant interfaces.
-    if (routing.url) assertSecureUrl(routing.url, 'A2A tenant endpoint');
+    // Credentials are bound to the endpoint: a tenant interface must be on the same origin.
+    if (routing.url) {
+      assertSecureUrl(routing.url, 'A2A tenant endpoint');
+      if (!sameOrigin(routing.url, this.endpoint.url)) {
+        throw new Error(`Refusing to send credentials to ${routing.url}: not on the origin of ${this.endpoint.url}`);
+      }
+    }
     const v1 = isV1(this.endpoint.version);
     const tenant = v1 ? (routing.tenant ?? this.endpoint.tenant) : undefined;
     const extensions = [...new Set(routing.extensions ?? [])];
@@ -764,6 +773,9 @@ export interface WaitOptions {
 
 const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** How long the last poll may run past the ask deadline. */
+const POLL_GRACE_MS = 5_000;
+
 /** Identifies one status of a task, to tell a stale snapshot from a new one (v1.1 adds `generation`). */
 const statusSignature = (task: NormalisedTask): string =>
   JSON.stringify([task.state, task.statusTimestamp ?? '', task.statusText, task.generation ?? '']);
@@ -786,7 +798,13 @@ export async function pollTask(
     const remaining = deadline - now();
     if (remaining <= 0) return { kind: 'task', task, timedOut: true };
     await sleep(Math.min(interval, remaining));
-    task = await client.getTask(task.id, routing);
+    // One poll may run briefly past the deadline, never for a whole request timeout.
+    try {
+      task = await client.getTask(task.id, routing, { timeoutMs: Math.max(deadline - now(), POLL_GRACE_MS) });
+    } catch (err) {
+      if ((err as Error).name === 'TimeoutError' && deadline - now() <= 0) return { kind: 'task', task, timedOut: true };
+      throw err;
+    }
     interval = Math.min(interval * 1.5, maxPollIntervalMs);
   }
   return { kind: 'task', task, timedOut: false };

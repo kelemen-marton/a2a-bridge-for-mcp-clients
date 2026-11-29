@@ -1,4 +1,5 @@
 /** Small JSON-over-fetch helpers shared by the card, OAuth and A2A modules. */
+import { oneLine } from './text.ts';
 
 export type FetchFn = typeof fetch;
 
@@ -12,7 +13,8 @@ export class HttpError extends Error {
   readonly body: string;
 
   constructor(url: string, status: number, body: string) {
-    super(`HTTP ${status} from ${url}${body ? `: ${body.slice(0, 500)}` : ''}`);
+    // The body is remote text: one short line, without control characters.
+    super(`HTTP ${status} from ${url}${body ? `: ${oneLine(body, 300)}` : ''}`);
     this.name = 'HttpError';
     this.url = url;
     this.status = status;
@@ -45,7 +47,27 @@ export function parseJson<T>(text: string, url: string): T {
   try {
     return JSON.parse(text) as T;
   } catch {
-    throw new Error(`Invalid JSON from ${url}: ${text.slice(0, 200)}`);
+    throw new Error(`Invalid JSON from ${url}: ${oneLine(text, 120)}`);
+  }
+}
+
+/** Whether two URLs share scheme, host and port. */
+export function sameOrigin(a: string, b: string): boolean {
+  try {
+    return new URL(a).origin === new URL(b).origin;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Plain-HTTP loopback URLs exist for local test agents. A URL learned from
+ * remote data may use one only when the URL it was learned from does too, so
+ * an HTTPS agent cannot point credentials at a cleartext local port.
+ */
+export function assertNoDowngrade(url: string, source: string, what: string): void {
+  if (new URL(url).protocol === 'http:' && new URL(source).protocol === 'https:') {
+    throw new Error(`${what} must use https: ${url}`);
   }
 }
 
@@ -80,12 +102,13 @@ async function readJson<T>(res: Response, url: string): Promise<T> {
   return parseJson<T>(text, url);
 }
 
-/** GET for public metadata. Redirects are followed, but only to HTTPS. */
-export async function getJson<T>(url: string, fetchFn: FetchFn = fetch): Promise<T> {
+/** GET for public metadata. Redirects are followed (only to HTTPS) unless `redirect: 'error'`. */
+export async function getJson<T>(url: string, fetchFn: FetchFn = fetch, { redirect }: { redirect?: 'error' } = {}): Promise<T> {
   assertSecureUrl(url, 'Metadata URL');
   const res = await fetchFn(url, {
     headers: { accept: 'application/json' },
     signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
+    ...(redirect ? { redirect } : {}),
   });
   if (res.redirected && res.url) assertSecureUrl(res.url, 'Redirected metadata URL');
   return readJson<T>(res, url);

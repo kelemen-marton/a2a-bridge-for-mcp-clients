@@ -8,7 +8,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { CardOAuthHints } from './card.ts';
-import { assertSecureUrl, errorMessage, getJson, postForm, postJson, type FetchFn } from './http.ts';
+import { assertNoDowngrade, assertSecureUrl, errorMessage, getJson, postForm, postJson, type FetchFn } from './http.ts';
 import { log } from './log.ts';
 import { DISPLAY_NAME } from './meta.ts';
 import type { SiteIdentity } from './sites.ts';
@@ -133,11 +133,16 @@ export async function discoverAuthServer(
     throw new Error(`Protected-resource metadata is for ${prm.resource}, not ${endpointUrl}`);
   }
   const issuer = prm?.authorization_servers?.[0];
+  if (issuer) {
+    assertSecureUrl(issuer, 'Authorization server');
+    assertNoDowngrade(issuer, endpointUrl, 'Authorization server');
+  }
   const meta = issuer ? await firstJson<AuthServerMetadata>(authServerMetadataUrls(issuer), fetchFn) : undefined;
 
+  // RFC 8414 §3.3: the metadata must name the issuer it was fetched for (mix-up defence).
   if (issuer && meta) {
-    if (!meta.issuer) log(`Authorization server metadata for ${issuer} does not state its issuer`);
-    else if (!sameIssuer(meta.issuer, issuer)) {
+    if (!meta.issuer) throw new Error(`Authorization server metadata for ${issuer} does not state its issuer`);
+    if (!sameIssuer(meta.issuer, issuer)) {
       throw new Error(`Authorization server metadata names issuer ${meta.issuer}, expected ${issuer}`);
     }
   }
@@ -154,6 +159,10 @@ export async function discoverAuthServer(
   assertSecureUrl(authorizationEndpoint, 'Authorization endpoint');
   assertSecureUrl(tokenEndpoint, 'Token endpoint');
   if (registrationEndpoint) assertSecureUrl(registrationEndpoint, 'Registration endpoint');
+  // Discovered endpoints come from remote data: no cleartext loopback for an HTTPS agent.
+  assertNoDowngrade(authorizationEndpoint, endpointUrl, 'Authorization endpoint');
+  assertNoDowngrade(tokenEndpoint, endpointUrl, 'Token endpoint');
+  if (registrationEndpoint) assertNoDowngrade(registrationEndpoint, endpointUrl, 'Registration endpoint');
 
   const scopes = scopeOverride?.length
     ? scopeOverride

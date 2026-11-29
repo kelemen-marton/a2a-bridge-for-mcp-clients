@@ -524,6 +524,11 @@ export class OAuthSession {
     return this.#opts.store.save(site ? { ...auth, site } : auth);
   }
 
+  /** Whether there are stored tokens (possibly expired but refreshable). */
+  async hasTokens(): Promise<boolean> {
+    return (await this.#load())?.tokens !== undefined;
+  }
+
   /** The site recorded for these credentials, if any. */
   async storedSite(): Promise<SiteIdentity | undefined> {
     return (await this.#load())?.site;

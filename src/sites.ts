@@ -98,6 +98,15 @@ export async function lookupCloudId(host: string, fetchFn: FetchFn = fetch): Pro
   return info.cloudId;
 }
 
+/** Whether an authorization server is Atlassian's, whose sign-ins are bound to one site. */
+export function isAtlassianIssuer(issuer: string): boolean {
+  try {
+    return new URL(issuer).hostname === new URL(ATLASSIAN_ISSUER).hostname;
+  } catch {
+    return false;
+  }
+}
+
 export class SiteMismatchError extends Error {
   constructor(expected: string, actual: SiteIdentity) {
     super(

@@ -103,7 +103,7 @@ a2a-bridge login rovo --site abc.atlassian.net
 a2a-bridge login rovo --site xyz.atlassian.net
 ```
 
-Choose that site on Atlassian's consent screen: the bridge checks the token against it and drops a sign-in for another site. You can also list sites in the profile (`"sites": ["abc.atlassian.net", "xyz.atlassian.net"]`), for example to have them offered before you sign in; such a site signs in on first use. A sign-in made before sites existed counts as its site once the site is known (configured, or confirmed at `login`).
+Choose that site on Atlassian's consent screen. `login` checks that the site exists before opening the browser, then checks the token against it and drops a sign-in for another site. If a saved sign-in of the agent already belongs to the site (for example one made under a mistyped name), `login` reuses it instead of opening the browser. You can also list sites in the profile (`"sites": ["abc.atlassian.net", "xyz.atlassian.net"]`), for example to have them offered before you sign in; such a site signs in on first use. A sign-in made before sites existed counts as its site once the site is known (configured, or confirmed at `login`).
 
 `ask_agent` then picks the site from, in order: the `site` parameter (`abc`, `abc.atlassian.net` or a URL), the conversation's site for follow-ups (`contextId`/`taskId`), the only site, or the one configured site named in the message ("Ask Rovo on abc.atlassian.net …"). Otherwise the user is asked: through an MCP elicitation prompt where the client supports it, else the tool returns the list of sites and the model asks. A `site` that only one agent lists also picks that agent.
 

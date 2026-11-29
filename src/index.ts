@@ -17,7 +17,7 @@ import { log } from './log.ts';
 import { APP_NAME, CLI_NAME, VERSION } from './meta.ts';
 import { AGENT_NAME, loadProfiles, type AgentProfile, type Profiles } from './profiles.ts';
 import { createServer, describeAgents } from './server.ts';
-import { confirmSite, describeSite, matchSite, normaliseSite, type SiteIdentity } from './sites.ts';
+import { confirmSite, describeSite, isAtlassianIssuer, lookupCloudId, matchSite, normaliseSite, type SiteIdentity } from './sites.ts';
 import { AuthStore } from './store.ts';
 
 function pickProfile(profiles: Profiles, name: string | undefined): AgentProfile {
@@ -104,10 +104,30 @@ async function main(argv: string[]): Promise<void> {
       // A new site is added by signing in to it; the token check below keeps it honest.
       if (site && !profile.sites.includes(site)) profile.sites.push(site);
       const bridge = await connect(profile, config, undefined, undefined, site);
-      if (!bridge.oauth) throw new Error(`Agent "${profile.name}" does not use OAuth; nothing to sign in to`);
-      await bridge.oauth.login();
+      const { oauth } = bridge;
+      if (!oauth) throw new Error(`Agent "${profile.name}" does not use OAuth; nothing to sign in to`);
+      // Check an Atlassian site exists before sending the user to the browser.
+      if (site && isAtlassianIssuer(oauth.as.issuer)) await lookupCloudId(site);
+      if (site && (await oauth.hasTokens())) {
+        const existing = await bridge.identify().catch(() => undefined);
+        if (existing) {
+          log(
+            `Already signed in to ${profile.name} on ${describeSite(existing)}. ` +
+              `To sign in again, run \`${CLI_NAME} logout ${profile.name} --site ${site}\` first.`,
+          );
+          return;
+        }
+      }
+      await oauth.login();
+      let identity: SiteIdentity | undefined;
+      try {
+        identity = await bridge.identify();
+      } catch (err) {
+        // Keep no sign-in that failed the site check: it would count as a site.
+        await oauth.forgetTokens();
+        throw err;
+      }
       log(`Credentials saved to ${credentialsFile(config, profile.name, site)}`);
-      let identity = await bridge.identify();
       if (identity) identity = await askSiteHost(bridge, identity);
       if (identity) {
         log(`Signed in to ${profile.name} on ${describeSite(identity)}${identity.orgId ? ` (organization ${identity.orgId})` : ''}.`);

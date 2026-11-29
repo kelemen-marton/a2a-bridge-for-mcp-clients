@@ -1,5 +1,5 @@
 /** Wires one agent profile (and site) to card discovery, authentication and an A2A client. */
-import { readdir, rename } from 'node:fs/promises';
+import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { A2AClient, type Quirks } from './a2a.ts';
 import { fetchAgentCard, oauthHints, selectEndpoint, type AgentCard, type Endpoint } from './card.ts';
@@ -49,7 +49,10 @@ export async function savedSites(config: Config, agent: string): Promise<string[
     const host = file.slice(agent.length + 1, -'.json'.length);
     if (normaliseSite(host) !== host) continue;
     const saved = await new AuthStore(join(config.credentialsDir, file)).load().catch(() => undefined);
-    if (saved?.tokens) hosts.push(host);
+    if (!saved?.tokens) continue;
+    // An Atlassian sign-in counts only once it was confirmed for this site.
+    if (atlassianTokenSites(saved.tokens.accessToken)?.cloudIds.length && saved.site?.host !== host) continue;
+    hosts.push(host);
   }
   const single = await new AuthStore(credentialsFile(config, agent)).load().catch(() => undefined);
   const host = single?.tokens ? single.site?.host : undefined;
@@ -68,25 +71,48 @@ export async function addSavedSites(config: Config, profiles: Profiles | Iterabl
 }
 
 /**
- * Adding `sites` to a profile moves its sign-in to a per-site file. Reuse the
- * old single-site credentials when they belong to that site, instead of
- * asking the user to sign in again.
+ * Before signing in to a site, reuse a saved sign-in of the same agent that
+ * belongs to it: the single sign-in from before sites existed, or one saved
+ * under a site name its token was never confirmed for (a mistyped
+ * `login --site`). Sign-ins confirmed for their own site are left alone.
  */
-async function adoptSingleSiteCredentials(config: Config, profile: AgentProfile, site: string, fetchFn: FetchFn): Promise<void> {
+async function adoptSavedCredentials(config: Config, profile: AgentProfile, site: string, fetchFn: FetchFn): Promise<void> {
   const target = new AuthStore(credentialsFile(config, profile.name, site));
-  if (await target.load()) return;
-  const legacy = new AuthStore(credentialsFile(config, profile.name));
-  const saved = await legacy.load();
-  if (!saved?.tokens) return;
+  if ((await target.load())?.tokens) return;
+  let files: string[];
   try {
-    const belongs =
-      saved.site?.host === site ||
-      (atlassianTokenSites(saved.tokens.accessToken)?.cloudIds.includes(await lookupCloudId(site, fetchFn)) ?? false);
-    if (!belongs) return;
-    await rename(legacy.file, target.file);
-    log(`${profile.name}: moved the existing sign-in to ${target.file}`);
-  } catch (err) {
-    log(`${profile.name}: could not reuse the existing sign-in for ${site}: ${errorMessage(err)}`);
+    files = await readdir(config.credentialsDir);
+  } catch {
+    return;
+  }
+  const candidates = files
+    .filter((f) => f === `${profile.name}.json` || (f.startsWith(`${profile.name}@`) && f.endsWith('.json')))
+    .filter((f) => f !== `${profile.name}@${site}.json`);
+  let cloudId: string | undefined;
+  for (const file of candidates) {
+    const store = new AuthStore(join(config.credentialsDir, file));
+    const saved = await store.load().catch(() => undefined);
+    if (!saved?.tokens) continue;
+    const named = file === `${profile.name}.json` ? undefined : file.slice(profile.name.length + 1, -'.json'.length);
+    if (named && saved.site?.host === named) continue;
+    const claims = atlassianTokenSites(saved.tokens.accessToken);
+    let belongs = saved.site?.host === site;
+    if (!belongs && claims?.cloudIds.length) {
+      // An unknown site fails here; login reports that itself.
+      cloudId ??= await lookupCloudId(site, fetchFn).catch(() => '');
+      belongs = cloudId !== '' && claims.cloudIds.includes(cloudId);
+    }
+    if (!belongs) continue;
+    try {
+      const { site: _old, ...rest } = saved;
+      await target.save(rest);
+      await store.clear();
+      log(`${profile.name}: reusing the saved sign-in from ${file} for ${site}`);
+      return;
+    } catch (err) {
+      log(`${profile.name}: could not reuse ${file} for ${site}: ${errorMessage(err)}`);
+      return;
+    }
   }
 }
 
@@ -130,7 +156,7 @@ export async function connect(
             hints,
           )
         : await discoverAuthServer(endpoint.url, hints, fetchFn, auth.scopes);
-    if (site) await adoptSingleSiteCredentials(config, profile, site, fetchFn);
+    if (site) await adoptSavedCredentials(config, profile, site, fetchFn);
     oauth = new OAuthSession(as, {
       store: new AuthStore(credentialsFile(config, profile.name, site)),
       ...(site ? { site } : {}),

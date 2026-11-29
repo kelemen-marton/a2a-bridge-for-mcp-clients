@@ -219,6 +219,18 @@ describe('per-site sign-ins', () => {
     assert.equal(abc.site, 'abc.atlassian.net');
   });
 
+  it('reuses a sign-in saved under a site name it was never confirmed for', async () => {
+    const { dir, config, profile, record } = await setup();
+    // A mistyped `login --site typo` that actually signed in to xyz, and a confirmed abc sign-in.
+    await new AuthStore(credentialsFile(config, 'rovo', 'typo.atlassian.net')).save(record(atlassianToken(XYZ)));
+    await new AuthStore(credentialsFile(config, 'rovo', 'abc.atlassian.net')).save({
+      ...record(atlassianToken(XYZ)),
+      site: { host: 'abc.atlassian.net', cloudId: XYZ },
+    });
+    await connect(profile, config, tenantFetch().fetchFn, {}, 'xyz.atlassian.net');
+    assert.deepEqual((await readdir(dir)).sort(), ['rovo@abc.atlassian.net.json', 'rovo@xyz.atlassian.net.json']);
+  });
+
   it('drops the tokens of a sign-in for the wrong site', async () => {
     const { config, profile, record } = await setup();
     const file = credentialsFile(config, 'rovo', 'abc.atlassian.net');
@@ -233,7 +245,9 @@ describe('per-site sign-ins', () => {
   it('counts saved sign-ins as sites, so login --site is all it takes to add one', async () => {
     const { config, profile, record } = await setup();
     const save = (file: string, auth: object) => new AuthStore(file).save(auth as Parameters<AuthStore['save']>[0]);
-    await save(credentialsFile(config, 'rovo', 'new.atlassian.net'), record(atlassianToken(ABC)));
+    await save(credentialsFile(config, 'rovo', 'new.atlassian.net'), { ...record(atlassianToken(ABC)), site: { host: 'new.atlassian.net', cloudId: ABC } });
+    // An Atlassian sign-in never confirmed for its name (a mistyped site) is not a site.
+    await save(credentialsFile(config, 'rovo', 'typo.atlassian.net'), record(atlassianToken(ABC)));
     // A sign-in that was dropped (wrong site) keeps only its client: not a site.
     const { tokens: _, ...noTokens } = record(atlassianToken(ABC));
     await save(credentialsFile(config, 'rovo', 'dropped.atlassian.net'), noTokens);

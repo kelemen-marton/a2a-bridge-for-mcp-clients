@@ -21,7 +21,7 @@ First public release.
 - Skills: `get_agent_skills` lists an agent's skills and their input schemas, and `ask_agent` takes `skill` and `input`. Structured input is sent as a typed `data` part when the agent declares the proposed Media Type Schemas extension (a2aproject/A2A#2396) and speaks v1.0 or later; otherwise the skill and input go into the message text.
 - A2A 1.1 (release candidate) support: `1.1` interfaces and `A2A-Version: 1.1`, the task `timeline` and `generation`, `messageUpdate` and `StreamError` stream payloads; unknown stream payloads are skipped.
 - `list_agents` tool: the configured agents with their skill names (from public cards), sites, sign-in state and accounts.
-- Sites: every answer names the site and account it comes from (`site`, `organization`, `account`); the account name comes from Atlassian's `/me` once per sign-in. For Atlassian the site is read from the token and checked against the site's public `tenant_info`, once per sign-in. An agent can have several sites, each with its own sign-in: `login --site <host>` adds one (profiles can also list `sites`); `ask_agent`, `get_agent_task` and `cancel_agent_task` take `site`, and also find it in the conversation or the message, or ask the user through MCP elicitation.
+- Sites: every answer names the site and account it comes from (`site`, `organization`, `account`); the account name comes from Atlassian's `/me` once per sign-in. For Atlassian the site is read from the token and checked against the site's public `tenant_info`, once per sign-in. An agent can have several sites (custom domains included; a renamed site keeps its sign-in), each with its own sign-in: `login --site <host>` adds one (profiles can also list `sites`); `ask_agent`, `get_agent_task` and `cancel_agent_task` take `site`, and also find it in the conversation or the message, or ask the user through MCP elicitation.
 - `server.json` for the official MCP Registry.
 
 ### Security
@@ -30,7 +30,7 @@ First public release.
 - Agent answers are wrapped as untrusted content, and their IDs come back in a separate block.
 - Profile secrets are read only from `A2A_BRIDGE_SECRET_*` environment variables and never written to disk. A client secret requires the profile to name the authorization and token endpoints.
 - Tokens go only to the endpoint's origin (tenant interfaces elsewhere are skipped). URLs learned from HTTPS sources cannot downgrade to cleartext loopback. Authorization-server metadata must state its issuer.
-- Site lookups follow no redirects, quote no responses and refuse IP literals and local names. Token claims are read only for Atlassian sign-ins.
+- Site lookups follow no redirects, quote no responses and refuse IP literals and local names; an unregistered site name from a tool call is only looked up on `*.atlassian.net` (registered custom domains are unaffected). Token claims are read only for Atlassian sign-ins.
 - Metadata values are single lines, agent error messages are cut to one line, error results to 2,000 characters, and remote text is stripped of control characters before logging.
 - Lock files carry an owner token and stale locks are broken atomically; moving a sign-in to a site runs under the lock.
 

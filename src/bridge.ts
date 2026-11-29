@@ -109,9 +109,11 @@ export async function addSavedSites(config: Config, profiles: Profiles | Iterabl
 
 /**
  * Before signing in to a site, reuse a saved sign-in of the same agent that
- * belongs to it: the single sign-in from before sites existed, or one saved
+ * belongs to it: the single sign-in from before sites existed, one saved
  * under a site name its token was never confirmed for (a mistyped
- * `login --site`). Sign-ins confirmed for their own site are left alone.
+ * `login --site`), or one confirmed for another name of the same site (same
+ * cloud id: the site was renamed, or the new name is its custom domain). A
+ * site is identified by its cloud id, so the sign-in moves to the new name.
  */
 async function adoptSavedCredentials(config: Config, profile: AgentProfile, site: string, fetchFn: FetchFn): Promise<void> {
   const target = new AuthStore(credentialsFile(config, profile.name, site));
@@ -131,13 +133,13 @@ async function adoptSavedCredentials(config: Config, profile: AgentProfile, site
     const saved = await store.load().catch(() => undefined);
     if (!saved?.tokens) continue;
     const named = file === `${profile.name}.json` ? undefined : file.slice(profile.name.length + 1, -'.json'.length);
-    if (named && saved.site?.host === named) continue;
+    const confirmedElsewhere = named !== undefined && saved.site?.host === named;
     const claims = atlassianTokenSites(saved.tokens.accessToken);
     let belongs = saved.site?.host === site;
-    if (!belongs && claims?.cloudIds.length) {
+    if (!belongs && (confirmedElsewhere ? saved.site?.cloudId : claims?.cloudIds.length)) {
       // An unknown site fails here; login reports that itself.
       cloudId ??= await lookupCloudId(site, fetchFn).catch(() => '');
-      belongs = cloudId !== '' && claims.cloudIds.includes(cloudId);
+      belongs = cloudId !== '' && (confirmedElsewhere ? saved.site?.cloudId === cloudId : claims!.cloudIds.includes(cloudId));
     }
     if (!belongs) continue;
     try {
@@ -160,7 +162,8 @@ async function adoptSavedCredentials(config: Config, profile: AgentProfile, site
         await store.clear();
         return true;
       });
-      if (moved) log(`${profile.name}: reusing the saved sign-in from ${file} for ${site}`);
+      if (moved && confirmedElsewhere) log(`${profile.name}: ${named} is now ${site} (same site); moved its sign-in`);
+      else if (moved) log(`${profile.name}: reusing the saved sign-in from ${file} for ${site}`);
       return;
     } catch (err) {
       log(`${profile.name}: could not reuse ${file} for ${site}: ${errorMessage(err)}`);

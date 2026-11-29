@@ -43,7 +43,8 @@ function tenantFetch(): { fetchFn: typeof fetch; lookups: string[] } {
   const fetchFn = (async (url: string | URL | Request) => {
     const host = new URL(String(url)).hostname;
     lookups.push(host);
-    const cloudId = { 'abc.atlassian.net': ABC, 'xyz.atlassian.net': XYZ }[host];
+    // jira.acme.com is abc's custom domain: same cloud id.
+    const cloudId = { 'abc.atlassian.net': ABC, 'xyz.atlassian.net': XYZ, 'jira.acme.com': ABC }[host];
     return cloudId ? Response.json({ cloudId }) : new Response('not found', { status: 404 });
   }) as typeof fetch;
   return { fetchFn, lookups };
@@ -225,12 +226,39 @@ describe('per-site sign-ins', () => {
     // A mistyped `login --site typo` that actually signed in to xyz, and a confirmed abc sign-in.
     await new AuthStore(credentialsFile(config, 'rovo', 'typo.atlassian.net')).save(record(atlassianToken(XYZ)));
     await new AuthStore(credentialsFile(config, 'rovo', 'abc.atlassian.net')).save({
-      ...record(atlassianToken(XYZ)),
-      site: { host: 'abc.atlassian.net', cloudId: XYZ },
+      ...record(atlassianToken(ABC)),
+      site: { host: 'abc.atlassian.net', cloudId: ABC },
     });
     await connect(profile, config, tenantFetch().fetchFn, {}, 'xyz.atlassian.net');
     assert.deepEqual((await readdir(dir)).sort(), ['rovo@abc.atlassian.net.json', 'rovo@xyz.atlassian.net.json']);
     assert.deepEqual(await savedSites(config, 'rovo'), ['abc.atlassian.net', 'xyz.atlassian.net']);
+  });
+
+  it('accepts a custom domain as a site, checked against its own tenant_info', async () => {
+    const { config, profile, record } = await setup();
+    profile.sites = ['jira.acme.com'];
+    await new AuthStore(credentialsFile(config, 'rovo', 'jira.acme.com')).save(record(atlassianToken(ABC)));
+    const bridge = await connect(profile, config, tenantFetch().fetchFn, {}, 'jira.acme.com');
+    assert.deepEqual(await bridge.identify(), { host: 'jira.acme.com', cloudId: ABC, orgId: ORG });
+    assert.equal(matchSite('https://JIRA.acme.com/browse/X-1', profile.sites), 'jira.acme.com');
+  });
+
+  it('moves a sign-in to a new name of the same site (rename or custom domain)', async () => {
+    const { dir, config, profile, record } = await setup();
+    await new AuthStore(credentialsFile(config, 'rovo', 'abc.atlassian.net')).save({
+      ...record(atlassianToken(ABC)),
+      site: { host: 'abc.atlassian.net', cloudId: ABC, orgId: ORG },
+    });
+    // A confirmed sign-in for another site (xyz) stays where it is.
+    await new AuthStore(credentialsFile(config, 'rovo', 'xyz.atlassian.net')).save({
+      ...record(atlassianToken(XYZ)),
+      site: { host: 'xyz.atlassian.net', cloudId: XYZ },
+    });
+    profile.sites = ['jira.acme.com', 'xyz.atlassian.net'];
+    const bridge = await connect(profile, config, tenantFetch().fetchFn, {}, 'jira.acme.com');
+    assert.deepEqual((await readdir(dir)).sort(), ['rovo@jira.acme.com.json', 'rovo@xyz.atlassian.net.json']);
+    assert.deepEqual(await bridge.identify(), { host: 'jira.acme.com', cloudId: ABC, orgId: ORG });
+    assert.deepEqual(await savedSites(config, 'rovo'), ['jira.acme.com', 'xyz.atlassian.net']);
   });
 
   it('drops the tokens of a sign-in for the wrong site', async () => {

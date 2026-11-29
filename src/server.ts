@@ -4,7 +4,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { ask, type AskResult, type Routing } from './a2a.ts';
 import { planRoute, resolveAddressing, type Addressed, type RouteKind } from './addressing.ts';
-import { connect, type Bridge } from './bridge.ts';
+import { addSavedSites, connect, type Bridge } from './bridge.ts';
 import type { Config } from './config.ts';
 import { formatAskResult, formatError, formatTask, wrapUntrusted, type MetaFields, type ToolOutput } from './format.ts';
 import { errorMessage } from './http.ts';
@@ -163,6 +163,8 @@ export function createServer(config: Config, profiles: Profiles): McpServer {
     profile: AgentProfile,
     { site, text, known }: { site: string | undefined; text?: string; known?: Remembered },
   ): Promise<string | undefined> => {
+    // Sites signed in to (login --site) since the server started count too.
+    await addSavedSites(config, [profile]);
     if (!profile.sites.length) return undefined;
     if (site) {
       const match = matchSite(site, profile.sites);

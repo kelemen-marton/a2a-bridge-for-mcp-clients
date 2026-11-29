@@ -1,13 +1,14 @@
 /** Wires one agent profile (and site) to card discovery, authentication and an A2A client. */
-import { rename } from 'node:fs/promises';
+import { readdir, rename } from 'node:fs/promises';
+import { join } from 'node:path';
 import { A2AClient, type Quirks } from './a2a.ts';
 import { fetchAgentCard, oauthHints, selectEndpoint, type AgentCard, type Endpoint } from './card.ts';
 import { credentialsFile, type Config } from './config.ts';
 import { assertSecureUrl, errorMessage, type FetchFn } from './http.ts';
 import { log } from './log.ts';
 import { configuredAuthServer, discoverAuthServer, OAuthSession } from './oauth.ts';
-import { readSecret, ROVO_HOST, type AgentProfile } from './profiles.ts';
-import { atlassianTokenSites, identifySite, lookupCloudId, SiteMismatchError, type SiteIdentity } from './sites.ts';
+import { readSecret, ROVO_HOST, type AgentProfile, type Profiles } from './profiles.ts';
+import { atlassianTokenSites, identifySite, lookupCloudId, normaliseSite, SiteMismatchError, type SiteIdentity } from './sites.ts';
 import { AuthStore } from './store.ts';
 
 export interface Bridge {
@@ -27,6 +28,43 @@ export interface Bridge {
    * it is not the configured site, after dropping the wrong tokens.
    */
   identify(): Promise<SiteIdentity | undefined>;
+}
+
+/**
+ * Sites an agent has a saved sign-in for: `<agent>@<host>.json` files with
+ * tokens, plus the single sign-in's site once its host is known. Signing in
+ * with `login --site` is therefore all it takes to add a site.
+ */
+export async function savedSites(config: Config, agent: string): Promise<string[]> {
+  let files: string[];
+  try {
+    files = await readdir(config.credentialsDir);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw err;
+  }
+  const hosts: string[] = [];
+  for (const file of files) {
+    if (!file.startsWith(`${agent}@`) || !file.endsWith('.json')) continue;
+    const host = file.slice(agent.length + 1, -'.json'.length);
+    if (normaliseSite(host) !== host) continue;
+    const saved = await new AuthStore(join(config.credentialsDir, file)).load().catch(() => undefined);
+    if (saved?.tokens) hosts.push(host);
+  }
+  const single = await new AuthStore(credentialsFile(config, agent)).load().catch(() => undefined);
+  const host = single?.tokens ? single.site?.host : undefined;
+  if (host && !hosts.includes(host)) hosts.push(host);
+  return hosts.sort();
+}
+
+/** Adds each agent's saved sites to its configured ones (configured first). Sites are only ever added. */
+export async function addSavedSites(config: Config, profiles: Profiles | Iterable<AgentProfile>): Promise<void> {
+  const list = 'agents' in profiles ? profiles.agents.values() : profiles;
+  for (const profile of list) {
+    for (const host of await savedSites(config, profile.name)) {
+      if (!profile.sites.includes(host)) profile.sites.push(host);
+    }
+  }
 }
 
 /**

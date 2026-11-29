@@ -93,11 +93,7 @@ organization: 065fd618-…
 
 The bridge reads the site's cloud id and the organization id from the access token itself (the token is never sent anywhere else) and compares the cloud id with the site's public `https://<site>/_edge/tenant_info`. The result is stored next to the tokens, so this happens once per sign-in. Without a configured site, `login` asks which site you chose (in a terminal); otherwise answers show `site: cloud id …` until you add `sites` to the profile.
 
-**Several sites.** List them in the profile; each gets its own sign-in:
-
-```json
-{ "agents": { "rovo": { "preset": "rovo", "sites": ["abc.atlassian.net", "xyz.atlassian.net"] } } }
-```
+**Several sites.** Sign in to each one; each gets its own sign-in, and a site you've signed in to counts as one of the agent's sites (no profile change needed):
 
 ```bash
 a2a-bridge login rovo --site abc.atlassian.net
@@ -107,9 +103,11 @@ a2a-bridge login rovo --site abc.atlassian.net
 a2a-bridge login rovo --site xyz.atlassian.net
 ```
 
+Choose that site on Atlassian's consent screen: the bridge checks the token against it and drops a sign-in for another site. You can also list sites in the profile (`"sites": ["abc.atlassian.net", "xyz.atlassian.net"]`), for example to have them offered before you sign in; such a site signs in on first use. A sign-in made before sites existed counts as its site once the site is known (configured, or confirmed at `login`).
+
 `ask_agent` then picks the site from, in order: the `site` parameter (`abc`, `abc.atlassian.net` or a URL), the conversation's site for follow-ups (`contextId`/`taskId`), the only site, or the one configured site named in the message ("Ask Rovo on abc.atlassian.net …"). Otherwise the user is asked: through an MCP elicitation prompt where the client supports it, else the tool returns the list of sites and the model asks. A `site` that only one agent lists also picks that agent.
 
-If a sign-in turns out to be for another site than the configured one, the bridge refuses to send the message, drops those tokens, and the next call opens the sign-in page again. Adding `sites` to a profile that already has a sign-in moves it to the matching site, so you don't have to sign in again. Sites of non-Atlassian agents work the same way, as labels for separate sign-ins, without the check.
+If a sign-in turns out to be for another site than the configured one, the bridge refuses to send the message, drops those tokens, and the next call opens the sign-in page again. An earlier single sign-in is moved to the matching site's credentials on first use, so you don't have to sign in again. Sites of non-Atlassian agents work the same way, as labels for separate sign-ins, without the check.
 
 ### Skills and structured input
 
@@ -173,7 +171,7 @@ Profiles live in `~/.config/a2a-bridge-for-mcp-clients/agents.json`. Use `A2A_BR
 | `description` | Shown to the model in the tool description. |
 | `targets` | Agents or sub-agents behind this endpoint, each with optional `agent`, `tenant`, `extension`, `instruction`, `metadata`, `aliases`, `keepAlias` and `description`. See [Addressing agents behind an endpoint](#addressing-agents-behind-an-endpoint). |
 | `metadata` | Raw `message.metadata` added to every message to this agent (non-standard; see [Raw metadata](#raw-metadata)). |
-| `sites` | Sites (e.g. `abc.atlassian.net`) to sign in to separately. See [Sites](#sites-which-atlassian-site-answered). |
+| `sites` | Optional: sites (e.g. `abc.atlassian.net`) to sign in to separately; sites signed in to with `login --site` are added automatically. See [Sites](#sites-which-atlassian-site-answered). |
 
 Secrets never go in the profile file. `clientSecretEnv` and `valueEnv` name environment variables, and those names must start with `A2A_BRIDGE_SECRET_`. That way a hostile profile can't send arbitrary environment secrets to its endpoint.
 

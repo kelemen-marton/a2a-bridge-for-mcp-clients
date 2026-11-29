@@ -10,7 +10,7 @@
  */
 import { createInterface } from 'node:readline/promises';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { connect, type Bridge } from './bridge.ts';
+import { addSavedSites, connect, type Bridge } from './bridge.ts';
 import { credentialsFile, loadConfig } from './config.ts';
 import { formatError } from './format.ts';
 import { log } from './log.ts';
@@ -43,18 +43,20 @@ function parseArgs(args: string[]): { agent?: string; site?: string } {
   return out;
 }
 
-/** The configured site a login targets; agents with several sites need --site. */
-function pickSite(profile: AgentProfile, site: string | undefined): string | undefined {
-  if (!profile.sites.length) {
-    if (site) throw new Error(`Agent "${profile.name}" lists no sites; add "sites": ["${normaliseSite(site) ?? site}"] to its profile first`);
-    return undefined;
-  }
+/**
+ * The site a command targets. `--site` may name a new site (login adds it);
+ * without it, an agent with several sites is ambiguous.
+ */
+function pickSite(profile: AgentProfile, site: string | undefined, { allowNew = false } = {}): string | undefined {
   if (site) {
     const match = matchSite(site, profile.sites);
-    if (!match) throw new Error(`Agent "${profile.name}" has no site "${site}". Its sites: ${profile.sites.join(', ')}`);
-    return match;
+    if (match) return match;
+    const host = normaliseSite(site);
+    if (!host) throw new Error(`"${site}" is not a site hostname`);
+    if (allowNew) return host;
+    throw new Error(`Agent "${profile.name}" has no site "${site}"${profile.sites.length ? `. Its sites: ${profile.sites.join(', ')}` : ''}`);
   }
-  if (profile.sites.length === 1) return profile.sites[0];
+  if (profile.sites.length <= 1) return profile.sites[0];
   throw new Error(`Agent "${profile.name}" has several sites; pass --site with one of: ${profile.sites.join(', ')}`);
 }
 
@@ -82,6 +84,7 @@ async function askSiteHost(bridge: Bridge, identity: SiteIdentity): Promise<Site
 async function main(argv: string[]): Promise<void> {
   const config = loadConfig();
   const profiles = await loadProfiles(config.profilesFile);
+  await addSavedSites(config, profiles);
   const [command = 'serve', ...rest] = argv;
   const { agent: agentArg, site: siteArg } = command === 'serve' || command === 'agents' ? {} : parseArgs(rest);
 
@@ -97,7 +100,9 @@ async function main(argv: string[]): Promise<void> {
     }
     case 'login': {
       const profile = pickProfile(profiles, agentArg);
-      const site = pickSite(profile, siteArg);
+      const site = pickSite(profile, siteArg, { allowNew: true });
+      // A new site is added by signing in to it; the token check below keeps it honest.
+      if (site && !profile.sites.includes(site)) profile.sites.push(site);
       const bridge = await connect(profile, config, undefined, undefined, site);
       if (!bridge.oauth) throw new Error(`Agent "${profile.name}" does not use OAuth; nothing to sign in to`);
       await bridge.oauth.login();

@@ -3,7 +3,7 @@ import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
-import { connect } from '../src/bridge.ts';
+import { addSavedSites, connect, savedSites } from '../src/bridge.ts';
 import { credentialsFile, loadConfig } from '../src/config.ts';
 import { formatError } from '../src/format.ts';
 import { parseProfiles } from '../src/profiles.ts';
@@ -228,6 +228,25 @@ describe('per-site sign-ins', () => {
     const saved = await new AuthStore(file).load();
     assert.equal(saved?.tokens, undefined);
     assert.equal(saved?.client.clientId, 'c', 'the client registration is kept');
+  });
+
+  it('counts saved sign-ins as sites, so login --site is all it takes to add one', async () => {
+    const { config, profile, record } = await setup();
+    const save = (file: string, auth: object) => new AuthStore(file).save(auth as Parameters<AuthStore['save']>[0]);
+    await save(credentialsFile(config, 'rovo', 'new.atlassian.net'), record(atlassianToken(ABC)));
+    // A sign-in that was dropped (wrong site) keeps only its client: not a site.
+    const { tokens: _, ...noTokens } = record(atlassianToken(ABC));
+    await save(credentialsFile(config, 'rovo', 'dropped.atlassian.net'), noTokens);
+    // The single sign-in counts once its host is known.
+    await save(credentialsFile(config, 'rovo'), { ...record(atlassianToken(XYZ)), site: { host: 'old.atlassian.net', cloudId: XYZ } });
+    // Other agents' files and lock files are ignored.
+    await save(credentialsFile(config, 'other', 'x.atlassian.net'), record('t'));
+    assert.deepEqual(await savedSites(config, 'rovo'), ['new.atlassian.net', 'old.atlassian.net']);
+
+    profile.sites = ['abc.atlassian.net'];
+    await addSavedSites(config, [profile]);
+    assert.deepEqual(profile.sites, ['abc.atlassian.net', 'new.atlassian.net', 'old.atlassian.net']);
+    assert.deepEqual(await savedSites(loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: '/nonexistent/creds' }), 'rovo'), []);
   });
 
   it('refuses sites the profile does not list', async () => {

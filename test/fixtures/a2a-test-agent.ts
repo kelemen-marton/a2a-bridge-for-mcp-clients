@@ -34,6 +34,8 @@ export interface TestAgent {
   keyedUrl: string;
   /** JSON-RPC endpoint requiring a bearer token from the `oauth` option's authorization server. */
   oauthUrl: string;
+  /** `traceparent` headers of the JSON-RPC requests received, in order. */
+  traceparents: string[];
   close(): Promise<void>;
 }
 
@@ -261,6 +263,12 @@ export async function startTestAgent({ slowMs = 1_500, oauth }: { slowMs?: numbe
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
   });
   const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const traceparents: string[] = [];
+  app.use((req, _res, next) => {
+    const header = req.get('traceparent');
+    if (req.method === 'POST' && header) traceparents.push(header);
+    next();
+  });
 
   if (oauth) {
     app.get('/.well-known/oauth-protected-resource/oauth', (_req, res) => {
@@ -297,6 +305,7 @@ export async function startTestAgent({ slowMs = 1_500, oauth }: { slowMs?: numbe
     openUrl: `${baseUrl}/a2a`,
     keyedUrl: `${baseUrl}/keyed`,
     oauthUrl: `${baseUrl}/oauth`,
+    traceparents,
     close: () =>
       new Promise<void>((resolve, reject) => {
         server.closeAllConnections();

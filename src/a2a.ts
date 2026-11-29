@@ -7,6 +7,7 @@ import { isV1, type Endpoint, type ProtocolVersion } from './card.ts';
 import { assertSecureUrl, HttpError, parseJson, readTextLimited, sameOrigin, type FetchFn } from './http.ts';
 import { DEFAULT_RETRY, withRetries, type RetryPolicy } from './retry.ts';
 import { oneLine } from './text.ts';
+import { currentTrace, traceparent } from './trace.ts';
 import { log } from './log.ts';
 import { sseData } from './sse.ts';
 
@@ -747,10 +748,12 @@ export class A2AClient {
     signal: AbortSignal,
     credentials: Record<string, string>,
   ): Promise<Response> {
+    const trace = currentTrace();
     return this.#fetch(target.url, {
       method: 'POST',
       headers: {
         ...target.headers,
+        ...(trace ? { traceparent: traceparent(trace) } : {}),
         ...credentials,
         'content-type': 'application/json',
         accept,

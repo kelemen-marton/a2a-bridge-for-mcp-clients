@@ -384,6 +384,33 @@ describe('sites (one agent, several sign-ins)', () => {
   });
 });
 
+describe('W3C trace context', () => {
+  const traceIdOf = (header: string): string => header.split('-')[1]!;
+
+  it('sends one trace per tool call, with a new span per request, and shows it', async () => {
+    agent.traceparents.length = 0;
+    const reply = await ask('spec', 'trace me');
+    const trace = reply.meta('trace')!;
+    assert.match(trace, /^[0-9a-f]{32}$/);
+    assert.ok(agent.traceparents.length >= 1);
+    for (const header of agent.traceparents) assert.match(header, new RegExp(`^00-${trace}-[0-9a-f]{16}-01$`));
+    const next = await ask('spec', 'another call');
+    assert.notEqual(next.meta('trace'), trace);
+  });
+
+  it("continues the MCP client's traceparent", async () => {
+    agent.traceparents.length = 0;
+    const parent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00';
+    const result = (await client.callTool({ name: 'ask_agent', arguments: { agent: 'poll', message: 'traced poll' }, _meta: { traceparent: parent } })) as CallToolResult;
+    const meta = result.content.map((c) => (c.type === 'text' ? c.text : '')).at(-1)!;
+    assert.match(meta, /^trace: 4bf92f3577b34da6a3ce929d0e0e4736$/m);
+    // The send and every poll share the trace; span ids are new.
+    assert.ok(agent.traceparents.length >= 2);
+    assert.ok(agent.traceparents.every((h) => traceIdOf(h) === '4bf92f3577b34da6a3ce929d0e0e4736' && h.endsWith('-00')));
+    assert.ok(!agent.traceparents.some((h) => h.includes('00f067aa0ba902b7')));
+  });
+});
+
 describe('API-key auth', () => {
   it('sends the header secret', async () => {
     assert.equal((await ask('keyed', 'hello keyed')).answer, 'Echo: hello keyed [agentId=keyed-default]');

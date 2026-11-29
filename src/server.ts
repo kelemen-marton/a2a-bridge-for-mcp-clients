@@ -14,6 +14,7 @@ import { APP_NAME, CLI_NAME, DESCRIPTION, DISPLAY_NAME, REPOSITORY_URL, VERSION 
 import type { AgentProfile, Profiles } from './profiles.ts';
 import { describeAccount, isAtlassianNetSite, lookupCloudId, matchSite, normaliseSite, sitesMentioned, type SiteIdentity } from './sites.ts';
 import { cleanText, oneLine } from './text.ts';
+import { currentTrace, inTrace } from './trace.ts';
 import { describeSkills, MEDIA_TYPE_SCHEMAS, planSkill, skillCatalog, type SkillPlan } from './skills.ts';
 
 const MAX_MESSAGE_CHARS = 20_000;
@@ -104,6 +105,11 @@ export async function describeSignIns(config: Config, profiles: Profiles, cards?
   return lines.join('\n');
 }
 
+/** Runs a tool handler in a W3C trace: the client's `_meta.traceparent`, or a new one. */
+function traced<A, R>(handler: (args: A) => R): (args: A, extra: { _meta?: Record<string, unknown> }) => R {
+  return (args, extra) => inTrace(extra?._meta, () => handler(args));
+}
+
 /** A tool call that cannot go ahead until the user picks a site. */
 class SiteChoiceNeeded extends Error {}
 
@@ -180,26 +186,27 @@ export function createServer(config: Config, profiles: Profiles): McpServer {
   const run = async (agent: string | undefined, fn: (b: Bridge) => Promise<ToolOutput>, site?: string): Promise<CallToolResult> => {
     const profile = profiles.agents.get(agent ?? profiles.defaultAgent);
     if (!profile) return errorResult(`Unknown agent "${agent}".`);
+    const trace = currentTrace();
     try {
       const { answer, meta } = await fn(await getBridge(profile, site));
+      const metaBlock = [meta, trace ? `trace: ${trace.traceId}` : ''].filter(Boolean).join('\n');
       // Metadata is its own block so text inside an agent's answer cannot pose as it.
       return {
         content: [
           { type: 'text', text: answer },
-          ...(meta ? [{ type: 'text' as const, text: meta }] : []),
+          ...(metaBlock ? [{ type: 'text' as const, text: metaBlock }] : []),
         ],
       };
     } catch (err) {
       log(`${profile.name}${site ? `@${site}` : ''}: ${oneLine(errorMessage(err), 1_000)}`);
-      return errorResult(
-        formatError(err, {
-          agent: profile.name,
-          ...(site ? { site } : {}),
-          forbiddenHint: profile.forbiddenHint,
-          command: CLI_NAME,
-          authType: profile.auth.type,
-        }),
-      );
+      const text = formatError(err, {
+        agent: profile.name,
+        ...(site ? { site } : {}),
+        forbiddenHint: profile.forbiddenHint,
+        command: CLI_NAME,
+        authType: profile.auth.type,
+      });
+      return errorResult(`${text}${trace ? `\n\ntrace: ${trace.traceId}` : ''}`);
     }
   };
 
@@ -377,7 +384,7 @@ export function createServer(config: Config, profiles: Profiles): McpServer {
       },
       annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
     },
-    async ({ agent, target, message, contextId, taskId, skill, input, site }) => {
+    traced(async ({ agent, target, message, contextId, taskId, skill, input, site }) => {
       let addressed: Addressed;
       let chosen: string | undefined;
       try {
@@ -436,7 +443,7 @@ export function createServer(config: Config, profiles: Profiles): McpServer {
           ...siteMeta(identity),
         });
       }, chosen);
-    },
+    }),
   );
 
   server.registerTool(
@@ -504,7 +511,7 @@ export function createServer(config: Config, profiles: Profiles): McpServer {
       inputSchema: { agent: agentParam, target: targetParam, site: siteParam, taskId: ID.describe('taskId returned by ask_agent') },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    ({ agent, target, site, taskId }) => taskCall(agent, target, site, taskId, (client, routing) => client.getTask(taskId, routing)),
+    traced(({ agent, target, site, taskId }) => taskCall(agent, target, site, taskId, (client, routing) => client.getTask(taskId, routing))),
   );
 
   server.registerTool(
@@ -515,7 +522,7 @@ export function createServer(config: Config, profiles: Profiles): McpServer {
       inputSchema: { agent: agentParam, target: targetParam, site: siteParam, taskId: ID.describe('taskId returned by ask_agent') },
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     },
-    ({ agent, target, site, taskId }) => taskCall(agent, target, site, taskId, (client, routing) => client.cancelTask(taskId, routing)),
+    traced(({ agent, target, site, taskId }) => taskCall(agent, target, site, taskId, (client, routing) => client.cancelTask(taskId, routing))),
   );
 
   return server;

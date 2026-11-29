@@ -47,7 +47,7 @@ const STATE_NOTES: Partial<Record<NormalisedTask['state'], string>> = {
 };
 
 /** Routing details shown in the metadata block: target, route and skill. */
-export type MetaFields = Partial<Record<'target' | 'route' | 'skill' | 'site' | 'organization' | 'account', string>>;
+export type MetaFields = Partial<Record<'target' | 'route' | 'skill' | 'site' | 'organization' | 'account' | 'trace', string>>;
 
 export function formatTask(agent: string, task: NormalisedTask, timedOut = false, extra: MetaFields = {}): ToolOutput {
   const note = timedOut

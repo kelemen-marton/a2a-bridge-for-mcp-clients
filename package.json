@@ -3,23 +3,45 @@
   "version": "0.2.0",
   "description": "Local stdio MCP server that lets MCP clients talk to A2A agents, with an Atlassian Rovo preset",
   "mcpName": "io.github.kmarcee/a2a-bridge-for-mcp-agents",
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "a2a",
+    "agent2agent",
+    "agents",
+    "oauth",
+    "atlassian",
+    "rovo"
+  ],
+  "homepage": "https://github.com/kmarcee/a2a-bridge-for-mcp-agents#readme",
+  "bugs": {
+    "url": "https://github.com/kmarcee/a2a-bridge-for-mcp-agents/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kmarcee/a2a-bridge-for-mcp-agents.git"
+  },
   "license": "MIT",
-  "private": true,
+  "author": "Márton Kelemen",
   "type": "module",
   "bin": {
     "a2a-bridge-for-mcp-agents": "dist/index.js",
     "a2a-bridge": "dist/index.js"
   },
   "files": [
-    "dist"
+    "dist/*.js"
   ],
   "engines": {
     "node": ">=22"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
+    "build": "npm run clean && tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.test.json",
     "test": "npm run typecheck && node --test \"test/**/*.test.ts\"",
+    "prepack": "npm run build",
+    "prepublishOnly": "npm test",
     "start": "node dist/index.js"
   },
   "dependencies": {

@@ -1,0 +1,27 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/).
+
+## [0.2.0] - Unreleased
+
+First public release.
+
+### Added
+
+- `ask_agent`, `get_agent_task` and `cancel_agent_task` MCP tools. Each takes an `agent` parameter listing the configured agents.
+- Agent profiles (`agents.json`). Each agent is reached through its card or an explicit endpoint, and authenticates with OAuth (discovery and dynamic client registration, or a pre-registered client), a header secret, or nothing. A built-in Atlassian Rovo preset makes Rovo the only agent when there is no profile file.
+- The A2A client: v0.3 and v1.0, JSON-RPC, SSE streaming with a polling fallback, and follow-ups through `contextId` and `taskId`.
+- OAuth: RFC 9728/8414 discovery, RFC 7591 dynamic client registration, PKCE (S256), loopback redirect, refresh under a cross-process lock, and credentials per agent bound to their issuer, token endpoint and endpoint.
+- An opt-in `streamDeltasWithoutAppend` quirk for agents (such as Rovo) that stream deltas with `append: false`, plus a logged hint when another agent's stream looks like that.
+- CLI commands: `agents`, `login [agent]`, `logout [agent]`. They are available as `a2a-bridge-for-mcp-agents` and the shorter `a2a-bridge`.
+- `server.json` for the official MCP Registry.
+
+### Security
+
+- HTTPS-only endpoints (loopback excepted). Credential-bearing POSTs never follow redirects. Response and stream sizes are bounded.
+- Agent answers are wrapped as untrusted content, and their IDs come back in a separate block.
+- Profile secrets are read only from `A2A_BRIDGE_SECRET_*` environment variables and never written to disk.
+
+[0.2.0]: https://github.com/kmarcee/a2a-bridge-for-mcp-agents/releases/tag/v0.2.0

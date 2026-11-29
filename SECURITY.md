@@ -11,7 +11,7 @@ Agents act with the permissions you grant them. Signing in to Rovo, for example,
 - **Don't auto-approve `ask_agent`** in your MCP client. It is annotated `destructiveHint: true`, and its answers can quote content written by other people.
 - **Prompt injection:** a Jira issue, Confluence page or any document an agent reads can contain instructions aimed at AI agents. The bridge wraps every answer in `<agent-answer>` tags with a note to treat it as data. It also returns `agent`/`contextId`/`taskId` in a separate content block, so an answer can't forge them. These measures reduce the risk but can't eliminate it. Be careful when the same agent also has tools that can send data elsewhere (web requests, email, other connectors).
 - **Only add agents you trust** to the profile file, and keep the file under your control. An MCP config that points `A2A_BRIDGE_PROFILES` at someone else's file lets that file choose where your messages go.
-- **Revoke access** with each provider (for Atlassian: <https://id.atlassian.com/manage-profile/apps>), then run `node dist/index.js logout <agent>`.
+- **Revoke access** with each provider (for Atlassian: <https://id.atlassian.com/manage-profile/apps>), then run `a2a-bridge logout <agent>`.
 
 ## How credentials are protected
 

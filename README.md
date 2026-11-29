@@ -84,6 +84,10 @@ To keep a conversation going, pass `contextId`. To answer a task in the `input-r
 
 The bridge logs only to stderr; stdout carries the MCP protocol.
 
+## Security
+
+`ask_rovo` can create, edit and delete Jira and Confluence content with your permissions, and its answers can quote text written by other people. Don't auto-approve it. Read [SECURITY.md](SECURITY.md) for the threat model, how credentials are protected, and how to report vulnerabilities.
+
 ## Configuration (env)
 
 | Variable | Default |
@@ -104,4 +108,4 @@ The bridge logs only to stderr; stdout carries the MCP protocol.
 npm test   # tsc --noEmit + node:test (runs the .ts sources directly; needs Node >= 22.18)
 ```
 
-GitHub Actions (`.github/workflows/ci.yml`) runs the typecheck, the unit tests, the build and an MCP stdio smoke test on Node 22, 24 and 26. It runs on every push to `main` and on every pull request.
+GitHub Actions (`.github/workflows/ci.yml`) runs the typecheck, the unit tests, the build and an MCP stdio smoke test on Node 22, 24 and 26. It runs on every push to `main` and on every pull request. Renovate (`renovate.json`) keeps dependencies and pinned actions up to date and raises vulnerability fixes immediately.

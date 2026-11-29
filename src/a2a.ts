@@ -4,7 +4,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import type { Endpoint, ProtocolVersion } from './card.ts';
-import { HttpError, parseJson, type FetchFn } from './http.ts';
+import { assertSecureUrl, HttpError, parseJson, readTextLimited, type FetchFn } from './http.ts';
 import { sseData } from './sse.ts';
 
 // ---------------------------------------------------------------- Version-specific wire format
@@ -266,7 +266,9 @@ export function isContinuation(
 ): previous is string {
   if (previous === undefined) return false;
   if (event['append'] === true) return true;
-  return open && !text.startsWith(previous);
+  // A snapshot is at least as long as what it replaces; checking length first
+  // keeps short deltas O(1) instead of rescanning the whole answer.
+  return open && !(text.length >= previous.length && text.startsWith(previous));
 }
 
 interface TaskDraft {
@@ -368,8 +370,8 @@ export class StreamAccumulator {
 
 export interface TokenProvider {
   accessToken(): Promise<string>;
-  /** Called after a 401; must return fresh credentials or throw. */
-  renew(): Promise<{ accessToken: string }>;
+  /** Called after a 401 with the rejected token; must return fresh credentials or throw. */
+  renew(rejectedToken?: string): Promise<{ accessToken: string }>;
 }
 
 export class JsonRpcError extends Error {
@@ -393,6 +395,9 @@ function rpcError(body: JsonRpcResponse): JsonRpcError | undefined {
   return body.error ? new JsonRpcError(body.error.code ?? 0, body.error.message ?? 'Unknown error', body.error.data) : undefined;
 }
 
+/** Bounds on one streamed answer, so a misbehaving server cannot exhaust memory. */
+const STREAM_LIMITS = { maxEventBytes: 1024 * 1024, maxTotalBytes: 8 * 1024 * 1024 };
+
 export interface A2AClientOptions {
   fetchFn?: FetchFn;
   requestTimeoutMs?: number;
@@ -407,6 +412,8 @@ export class A2AClient {
   #nextId = 1;
 
   constructor(endpoint: Endpoint, auth: TokenProvider, opts: A2AClientOptions = {}) {
+    // The bearer token is only ever sent to this URL.
+    assertSecureUrl(endpoint.url, 'A2A endpoint');
     this.endpoint = endpoint;
     this.#auth = auth;
     this.#fetch = opts.fetchFn ?? fetch;
@@ -435,7 +442,7 @@ export class A2AClient {
         // Server answered with a plain JSON-RPC response instead of a stream.
         acc.apply(await this.#readResult(res));
       } else {
-        for await (const data of sseData(res.body)) {
+        for await (const data of sseData(res.body, STREAM_LIMITS)) {
           const body = tryParse(data, this.endpoint.url);
           if (!body) continue;
           const error = rpcError(body);
@@ -474,14 +481,15 @@ export class A2AClient {
 
   /** POSTs a JSON-RPC request; on 401 renews the token and retries once. */
   async #request(method: string, params: unknown, accept: string, signal: AbortSignal): Promise<Response> {
-    const res = await this.#post(method, params, accept, signal, await this.#auth.accessToken());
+    const token = await this.#auth.accessToken();
+    const res = await this.#post(method, params, accept, signal, token);
     if (res.status !== 401) return res;
     await res.body?.cancel();
-    return this.#post(method, params, accept, signal, (await this.#auth.renew()).accessToken);
+    return this.#post(method, params, accept, signal, (await this.#auth.renew(token)).accessToken);
   }
 
   async #readResult(res: Response): Promise<unknown> {
-    const text = await res.text();
+    const text = await readTextLimited(res);
     const body = text ? tryParse(text, this.endpoint.url) : undefined;
     const error = body && rpcError(body);
     if (error) throw error;
@@ -500,6 +508,8 @@ export class A2AClient {
         ...versionHeaders(this.endpoint.version),
       },
       body: JSON.stringify({ jsonrpc: '2.0', id: this.#nextId++, method, params }),
+      // A redirect must never carry the bearer token or replay the request elsewhere.
+      redirect: 'error',
       signal,
     });
   }

@@ -3,6 +3,8 @@
 export type FetchFn = typeof fetch;
 
 const DEFAULT_TIMEOUT_MS = 30_000;
+/** Upper bound for any single JSON response body (cards, metadata, tokens, JSON-RPC). */
+export const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 
 export class HttpError extends Error {
   readonly url: string;
@@ -18,6 +20,27 @@ export class HttpError extends Error {
   }
 }
 
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/**
+ * Only HTTPS may carry credentials or OAuth metadata. Plain HTTP is accepted
+ * for loopback hosts so local test agents keep working.
+ */
+export function assertSecureUrl(raw: string, what: string): URL {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error(`${what} is not a valid URL: ${raw}`);
+  }
+  const loopback = url.protocol === 'http:' && LOOPBACK_HOSTS.has(url.hostname);
+  if (url.protocol !== 'https:' && !loopback) {
+    throw new Error(`${what} must use https: ${raw}`);
+  }
+  if (url.username || url.password) throw new Error(`${what} must not embed credentials: ${raw}`);
+  return url;
+}
+
 export function parseJson<T>(text: string, url: string): T {
   try {
     return JSON.parse(text) as T;
@@ -26,35 +49,71 @@ export function parseJson<T>(text: string, url: string): T {
   }
 }
 
+/** Reads a response body as text, refusing to buffer more than `maxBytes`. */
+export async function readTextLimited(res: Response, maxBytes = MAX_RESPONSE_BYTES): Promise<string> {
+  const declared = Number(res.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await res.body?.cancel();
+    throw new Error(`Response from ${res.url || 'server'} is too large (${declared} bytes)`);
+  }
+  if (!res.body) return '';
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let size = 0;
+  let text = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return text + decoder.decode();
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel();
+      throw new Error(`Response from ${res.url || 'server'} exceeded ${maxBytes} bytes`);
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+}
+
 async function readJson<T>(res: Response, url: string): Promise<T> {
-  const text = await res.text();
+  const text = await readTextLimited(res);
   if (!res.ok) throw new HttpError(url, res.status, text);
   return parseJson<T>(text, url);
 }
 
+/** GET for public metadata. Redirects are followed, but only to HTTPS. */
 export async function getJson<T>(url: string, fetchFn: FetchFn = fetch): Promise<T> {
+  assertSecureUrl(url, 'Metadata URL');
   const res = await fetchFn(url, {
     headers: { accept: 'application/json' },
     signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
   });
+  if (res.redirected && res.url) assertSecureUrl(res.url, 'Redirected metadata URL');
   return readJson<T>(res, url);
 }
 
+/**
+ * POSTs never follow redirects: a 307/308 would replay the body (authorization
+ * codes, refresh tokens) to wherever the redirect points.
+ */
 export async function postJson<T>(url: string, body: unknown, fetchFn: FetchFn = fetch): Promise<T> {
+  assertSecureUrl(url, 'Endpoint');
   const res = await fetchFn(url, {
     method: 'POST',
     headers: { accept: 'application/json', 'content-type': 'application/json' },
     body: JSON.stringify(body),
+    redirect: 'error',
     signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
   });
   return readJson<T>(res, url);
 }
 
 export async function postForm<T>(url: string, body: URLSearchParams, fetchFn: FetchFn = fetch): Promise<T> {
+  assertSecureUrl(url, 'Endpoint');
   const res = await fetchFn(url, {
     method: 'POST',
     headers: { accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded' },
     body,
+    redirect: 'error',
     signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
   });
   return readJson<T>(res, url);

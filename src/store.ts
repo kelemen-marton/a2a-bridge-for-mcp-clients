@@ -1,5 +1,6 @@
 /** Persists the dynamically registered client and its tokens, readable by the current user only. */
-import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { chmod, mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { log } from './log.ts';
@@ -22,6 +23,10 @@ export interface TokenSet {
 export interface StoredAuth {
   /** Authorization server the client was registered with. */
   issuer: string;
+  /** Token endpoint the refresh token may be sent to. */
+  tokenEndpoint?: string;
+  /** A2A endpoint the access token may be sent to. */
+  endpoint?: string;
   client: ClientRegistration;
   tokens?: TokenSet;
 }
@@ -30,6 +35,10 @@ export function defaultStorePath(env: NodeJS.ProcessEnv = process.env): string {
   const base = env['XDG_CONFIG_HOME'] || join(homedir(), '.config');
   return join(base, 'atlassian-rovo-a2a-bridge', 'auth.json');
 }
+
+const PRIVATE_FILE = 0o600;
+const PRIVATE_DIR = 0o700;
+const isPosix = process.platform !== 'win32';
 
 export class AuthStore {
   readonly file: string;
@@ -46,6 +55,7 @@ export class AuthStore {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
       throw err;
     }
+    await this.#tightenMode();
     try {
       return JSON.parse(text) as StoredAuth;
     } catch (err) {
@@ -54,15 +64,67 @@ export class AuthStore {
     }
   }
 
+  /** Atomic write: a fresh private temp file renamed over the old one. */
   async save(auth: StoredAuth): Promise<void> {
-    await mkdir(dirname(this.file), { recursive: true, mode: 0o700 });
-    const tmp = `${this.file}.${process.pid}.tmp`;
-    await writeFile(tmp, `${JSON.stringify(auth, null, 2)}\n`, { mode: 0o600 });
-    await chmod(tmp, 0o600);
-    await rename(tmp, this.file);
+    const dir = dirname(this.file);
+    await mkdir(dir, { recursive: true, mode: PRIVATE_DIR });
+    // mkdir's mode only applies to directories it creates; fix a pre-existing one too.
+    if (isPosix) await chmod(dir, PRIVATE_DIR);
+    const tmp = `${this.file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+    try {
+      await writeFile(tmp, `${JSON.stringify(auth, null, 2)}\n`, { mode: PRIVATE_FILE, flag: 'wx' });
+      await rename(tmp, this.file);
+    } catch (err) {
+      await rm(tmp, { force: true });
+      throw err;
+    }
   }
 
   async clear(): Promise<void> {
     await rm(this.file, { force: true });
+  }
+
+  /**
+   * Runs `fn` while holding an exclusive lock file next to the store, so
+   * several bridge processes never refresh with the same refresh token.
+   * A lock older than `staleMs` (a crashed holder) is broken.
+   */
+  async withLock<T>(fn: () => Promise<T>, { timeoutMs = 30_000, staleMs = 60_000 } = {}): Promise<T> {
+    const lock = `${this.file}.lock`;
+    await mkdir(dirname(this.file), { recursive: true, mode: PRIVATE_DIR });
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      try {
+        await (await open(lock, 'wx', PRIVATE_FILE)).close();
+        break;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+        const age = await stat(lock).then((s) => Date.now() - s.mtimeMs, () => 0);
+        if (age > staleMs) {
+          await rm(lock, { force: true });
+          continue;
+        }
+        if (Date.now() > deadline) throw new Error(`Timed out waiting for ${lock}`);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    }
+    try {
+      return await fn();
+    } finally {
+      await rm(lock, { force: true });
+    }
+  }
+
+  /** Refuses files owned by someone else; makes group/other-readable files private again. */
+  async #tightenMode(): Promise<void> {
+    if (!isPosix) return;
+    const { mode, uid } = await stat(this.file);
+    if (typeof process.getuid === 'function' && uid !== process.getuid()) {
+      throw new Error(`${this.file} is owned by another user; refusing to use it`);
+    }
+    if ((mode & 0o077) !== 0) {
+      log(`${this.file} was readable by other users; restricting it to mode 600`);
+      await chmod(this.file, PRIVATE_FILE);
+    }
   }
 }

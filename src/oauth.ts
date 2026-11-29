@@ -4,11 +4,11 @@
  * loopback redirect, and refresh-token renewal.
  */
 import { spawn } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { CardOAuthHints } from './card.ts';
-import { errorMessage, getJson, postForm, postJson, type FetchFn } from './http.ts';
+import { assertSecureUrl, errorMessage, getJson, postForm, postJson, type FetchFn } from './http.ts';
 import { log } from './log.ts';
 import type { AuthStore, ClientRegistration, StoredAuth, TokenSet } from './store.ts';
 
@@ -61,6 +61,27 @@ export function authServerMetadataUrls(issuer: string): string[] {
   return [...new Set(urls)];
 }
 
+/**
+ * RFC 9728 §3.3: the protected-resource metadata must describe the resource we
+ * are calling. Atlassian names the origin, so a path prefix match is accepted.
+ */
+export function resourceCovers(resource: string, endpoint: string): boolean {
+  let r: URL;
+  let e: URL;
+  try {
+    r = new URL(resource);
+    e = new URL(endpoint);
+  } catch {
+    return false;
+  }
+  if (r.origin !== e.origin) return false;
+  const base = trimPath(r);
+  return base === '' || e.pathname === base || e.pathname.startsWith(`${base}/`);
+}
+
+/** RFC 8414 §3.3: metadata must name the issuer it was fetched for (mix-up protection). */
+export const sameIssuer = (a: string, b: string): boolean => a.replace(/\/+$/, '') === b.replace(/\/+$/, '');
+
 interface ProtectedResourceMetadata {
   resource?: string;
   authorization_servers?: string[];
@@ -108,9 +129,18 @@ export async function discoverAuthServer(
   scopeOverride?: string[],
 ): Promise<AuthServer> {
   const prm = await firstJson<ProtectedResourceMetadata>([protectedResourceMetadataUrl(endpointUrl)], fetchFn);
+  if (prm?.resource && !resourceCovers(prm.resource, endpointUrl)) {
+    throw new Error(`Protected-resource metadata is for ${prm.resource}, not ${endpointUrl}`);
+  }
   const issuer = prm?.authorization_servers?.[0];
   const meta = issuer ? await firstJson<AuthServerMetadata>(authServerMetadataUrls(issuer), fetchFn) : undefined;
 
+  if (issuer && meta) {
+    if (!meta.issuer) log(`Authorization server metadata for ${issuer} does not state its issuer`);
+    else if (!sameIssuer(meta.issuer, issuer)) {
+      throw new Error(`Authorization server metadata names issuer ${meta.issuer}, expected ${issuer}`);
+    }
+  }
   if (meta?.code_challenge_methods_supported && !meta.code_challenge_methods_supported.includes('S256')) {
     throw new Error('Authorization server does not support PKCE S256');
   }
@@ -120,6 +150,10 @@ export async function discoverAuthServer(
   if (!authorizationEndpoint || !tokenEndpoint) {
     throw new Error('Could not discover OAuth endpoints from protected-resource metadata or the agent card');
   }
+  const registrationEndpoint = meta?.registration_endpoint ?? hints.registrationEndpoint;
+  assertSecureUrl(authorizationEndpoint, 'Authorization endpoint');
+  assertSecureUrl(tokenEndpoint, 'Token endpoint');
+  if (registrationEndpoint) assertSecureUrl(registrationEndpoint, 'Registration endpoint');
 
   const scopes = scopeOverride?.length
     ? scopeOverride
@@ -133,7 +167,7 @@ export async function discoverAuthServer(
     issuer: meta?.issuer ?? issuer ?? new URL(authorizationEndpoint).origin,
     authorizationEndpoint,
     tokenEndpoint,
-    registrationEndpoint: meta?.registration_endpoint ?? hints.registrationEndpoint,
+    registrationEndpoint,
     resource: prm?.resource,
     scopes,
   };
@@ -169,6 +203,7 @@ export function buildAuthorizeUrl(
 
 interface TokenResponse {
   access_token?: string;
+  token_type?: string;
   refresh_token?: string;
   expires_in?: number;
   scope?: string;
@@ -180,6 +215,9 @@ interface TokenResponse {
 export function toTokenSet(resp: TokenResponse, now = Date.now(), previousRefreshToken?: string): TokenSet {
   if (!resp.access_token) {
     throw new Error(`Token endpoint returned no access_token${resp.error ? ` (${resp.error})` : ''}`);
+  }
+  if (resp.token_type && resp.token_type.toLowerCase() !== 'bearer') {
+    throw new Error(`Unsupported token type "${resp.token_type}"`);
   }
   return {
     accessToken: resp.access_token,
@@ -206,8 +244,16 @@ const callbackPage = (title: string, detail: string): string =>
   `<!doctype html><meta charset="utf-8"><title>${title}</title>` +
   `<body style="font-family:system-ui;margin:3rem"><h1>${title}</h1><p>${detail}</p></body>`;
 
-/** Listens on 127.0.0.1 for the authorization redirect carrying `expectedState`. */
-export async function startCallbackServer(port: number, expectedState: string, timeoutMs: number): Promise<Callback> {
+/**
+ * Listens on 127.0.0.1 for the authorization redirect carrying `expectedState`.
+ * When the redirect names its issuer (RFC 9207 `iss`), it must be `expectedIssuer`.
+ */
+export async function startCallbackServer(
+  port: number,
+  expectedState: string,
+  timeoutMs: number,
+  expectedIssuer?: string,
+): Promise<Callback> {
   const server = createServer();
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
@@ -237,11 +283,13 @@ export async function startCallbackServer(port: number, expectedState: string, t
 
   server.on('request', (req, res) => {
     const url = new URL(req.url ?? '/', redirectUri);
-    if (url.pathname !== '/callback' || url.searchParams.get('state') !== expectedState) {
+    if (req.method !== 'GET' || url.pathname !== '/callback' || !safeEqual(url.searchParams.get('state'), expectedState)) {
       res.writeHead(404).end();
       return;
     }
-    const error = url.searchParams.get('error');
+    const iss = url.searchParams.get('iss');
+    const wrongIssuer = iss !== null && expectedIssuer !== undefined && !sameIssuer(iss, expectedIssuer);
+    const error = wrongIssuer ? `issuer mismatch (${iss})` : url.searchParams.get('error');
     const authCode = url.searchParams.get('code');
     const ok = !error && authCode;
     res
@@ -258,7 +306,16 @@ export async function startCallbackServer(port: number, expectedState: string, t
   return { redirectUri, code, close: () => settle(new Error('Sign-in aborted')) };
 }
 
+function safeEqual(actual: string | null, expected: string): boolean {
+  if (actual === null) return false;
+  const a = Buffer.from(actual);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
 export function openBrowser(url: string): void {
+  // Only ever hand http(s) URLs to the OS opener, never file: or custom schemes.
+  assertSecureUrl(url, 'Sign-in URL');
   const [command, args]: [string, string[]] =
     process.platform === 'darwin'
       ? ['open', [url]]
@@ -278,6 +335,8 @@ export function openBrowser(url: string): void {
 
 export interface OAuthSessionOptions {
   store: AuthStore;
+  /** The A2A endpoint the tokens are sent to; stored credentials are bound to it. */
+  endpoint: string;
   callbackPort: number;
   loginTimeoutMs: number;
   fetchFn?: FetchFn;
@@ -298,12 +357,16 @@ export class OAuthSession {
   async accessToken(): Promise<string> {
     const tokens = (await this.#load())?.tokens;
     if (tokens && !isExpired(tokens)) return tokens.accessToken;
-    return (await this.renew()).accessToken;
+    return (await this.renew(tokens?.accessToken)).accessToken;
   }
 
-  /** Refreshes the token (or signs in again); concurrent callers share one renewal. */
-  renew(): Promise<TokenSet> {
-    this.#renewal ??= this.#refreshOrLogin().finally(() => {
+  /**
+   * Refreshes the token (or signs in again). `rejectedToken` is the token that
+   * just expired or got a 401; if another process already replaced it, the
+   * replacement is used instead. Concurrent callers share one renewal.
+   */
+  renew(rejectedToken?: string): Promise<TokenSet> {
+    this.#renewal ??= this.#refreshOrLogin(rejectedToken).finally(() => {
       this.#renewal = undefined;
     });
     return this.#renewal;
@@ -312,14 +375,14 @@ export class OAuthSession {
   /** Interactive sign-in: registers a client if needed, then runs the PKCE browser flow. */
   async login(): Promise<TokenSet> {
     const state = randomState();
-    const callback = await startCallbackServer(this.#opts.callbackPort, state, this.#opts.loginTimeoutMs);
+    const callback = await startCallbackServer(this.#opts.callbackPort, state, this.#opts.loginTimeoutMs, this.as.issuer);
     try {
       const saved = await this.#load();
       const client =
         saved?.client.redirectUri === callback.redirectUri
           ? saved.client
           : await this.#register(callback.redirectUri);
-      if (client !== saved?.client) await this.#save({ issuer: this.as.issuer, client });
+      if (client !== saved?.client) await this.#save(this.#record(client));
 
       const pkce = createPkce();
       const url = buildAuthorizeUrl(this.as, client, pkce, state);
@@ -333,7 +396,7 @@ export class OAuthSession {
         redirect_uri: client.redirectUri,
         code_verifier: pkce.verifier,
       });
-      await this.#save({ issuer: this.as.issuer, client, tokens });
+      await this.#save(this.#record(client, tokens));
       log('Signed in.');
       return tokens;
     } finally {
@@ -341,19 +404,28 @@ export class OAuthSession {
     }
   }
 
-  async #refreshOrLogin(): Promise<TokenSet> {
-    const saved = await this.#load();
-    const refreshToken = saved?.tokens?.refreshToken;
-    if (saved && refreshToken) {
+  async #refreshOrLogin(rejectedToken: string | undefined): Promise<TokenSet> {
+    // Every MCP client starts its own bridge process, and Atlassian rotates
+    // refresh tokens: refresh under a file lock so only one process uses each.
+    const refreshed = await this.#opts.store.withLock(async () => {
+      const saved = await this.#load();
+      const current = saved?.tokens;
+      if (current && current.accessToken !== rejectedToken && !isExpired(current)) return current;
+      if (!saved || !current?.refreshToken) return undefined;
       try {
-        const tokens = await this.#token(saved.client, { grant_type: 'refresh_token', refresh_token: refreshToken }, refreshToken);
-        await this.#save({ ...saved, tokens });
+        const tokens = await this.#token(
+          saved.client,
+          { grant_type: 'refresh_token', refresh_token: current.refreshToken },
+          current.refreshToken,
+        );
+        await this.#save(this.#record(saved.client, tokens));
         return tokens;
       } catch (err) {
         log(`Token refresh failed, signing in again: ${errorMessage(err)}`);
+        return undefined;
       }
-    }
-    return this.login();
+    });
+    return refreshed ?? this.login();
   }
 
   async #register(redirectUri: string): Promise<ClientRegistration> {
@@ -384,9 +456,28 @@ export class OAuthSession {
     return toTokenSet(resp, Date.now(), previousRefreshToken);
   }
 
+  #record(client: ClientRegistration, tokens?: TokenSet): StoredAuth {
+    return {
+      issuer: this.as.issuer,
+      tokenEndpoint: this.as.tokenEndpoint,
+      endpoint: this.#opts.endpoint,
+      client,
+      ...(tokens ? { tokens } : {}),
+    };
+  }
+
+  /**
+   * Stored credentials are only reused for the exact issuer, token endpoint and
+   * A2A endpoint they were obtained for, so a different (possibly malicious)
+   * agent card can never receive or refresh them.
+   */
   async #load(): Promise<StoredAuth | undefined> {
     const saved = await this.#opts.store.load();
-    return saved?.issuer === this.as.issuer ? saved : undefined;
+    const matches =
+      saved?.issuer === this.as.issuer &&
+      saved.tokenEndpoint === this.as.tokenEndpoint &&
+      saved.endpoint === this.#opts.endpoint;
+    return matches ? saved : undefined;
   }
 
   #save(auth: StoredAuth): Promise<void> {

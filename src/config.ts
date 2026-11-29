@@ -1,4 +1,5 @@
 /** Runtime configuration from environment variables; every value has a working default. */
+import { assertSecureUrl } from './http.ts';
 import { defaultStorePath } from './store.ts';
 
 export interface Config {
@@ -28,7 +29,7 @@ function positiveInt(env: NodeJS.ProcessEnv, name: string, fallback: number, max
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const scopes = env['ROVO_A2A_SCOPES']?.split(/[\s,]+/).filter(Boolean);
   return {
-    cardUrl: env['ROVO_A2A_CARD_URL'] || DEFAULT_CARD_URL,
+    cardUrl: assertSecureUrl(env['ROVO_A2A_CARD_URL'] || DEFAULT_CARD_URL, 'ROVO_A2A_CARD_URL').toString(),
     callbackPort: positiveInt(env, 'ROVO_A2A_CALLBACK_PORT', 33418, 65535),
     askTimeoutMs: positiveInt(env, 'ROVO_A2A_ASK_TIMEOUT_MS', 180_000),
     requestTimeoutMs: positiveInt(env, 'ROVO_A2A_REQUEST_TIMEOUT_MS', 120_000),

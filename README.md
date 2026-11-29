@@ -74,12 +74,42 @@ Each tool takes an optional `agent` parameter. It lists the configured agents an
 
 | Tool | Purpose |
 | --- | --- |
-| `ask_agent(agent?, target?, message, contextId?, taskId?, skill?, input?)` | Sends a message and waits until the task finishes, needs input, or `A2A_BRIDGE_ASK_TIMEOUT_MS` elapses. Returns the answer plus `agent`/`target`/`route`/`skill`/`contextId`/`taskId`. |
+| `ask_agent(agent?, target?, message, contextId?, taskId?, skill?, input?, site?)` | Sends a message and waits until the task finishes, needs input, or `A2A_BRIDGE_ASK_TIMEOUT_MS` elapses. Returns the answer plus `agent`/`target`/`route`/`skill`/`site`/`organization`/`contextId`/`taskId`. |
 | `get_agent_skills(agent?, target?)` | Lists the agent's skills from its card, with the input schema of skills that take structured input. |
-| `get_agent_task(agent?, target?, taskId)` | Checks a task that was still running. |
-| `cancel_agent_task(agent?, target?, taskId)` | Cancels a running task. |
+| `get_agent_task(agent?, target?, site?, taskId)` | Checks a task that was still running. |
+| `cancel_agent_task(agent?, target?, site?, taskId)` | Cancels a running task. |
 
 To continue a conversation, pass the same `agent` and `contextId`. To answer a task in the `input-required` state, also pass `taskId`.
+
+### Sites: which Atlassian site answered
+
+A Rovo sign-in is bound to the Atlassian site you pick on the consent screen. Every answer therefore names its site in the metadata block, for example:
+
+```
+agent: rovo
+site: https://abc.atlassian.net
+organization: 065fd618-…
+```
+
+The bridge reads the site's cloud id and the organization id from the access token itself (the token is never sent anywhere else) and compares the cloud id with the site's public `https://<site>/_edge/tenant_info`. The result is stored next to the tokens, so this happens once per sign-in. Without a configured site, `login` asks which site you chose (in a terminal); otherwise answers show `site: cloud id …` until you add `sites` to the profile.
+
+**Several sites.** List them in the profile; each gets its own sign-in:
+
+```json
+{ "agents": { "rovo": { "preset": "rovo", "sites": ["abc.atlassian.net", "xyz.atlassian.net"] } } }
+```
+
+```bash
+a2a-bridge login rovo --site abc.atlassian.net
+```
+
+```bash
+a2a-bridge login rovo --site xyz.atlassian.net
+```
+
+`ask_agent` then picks the site from, in order: the `site` parameter (`abc`, `abc.atlassian.net` or a URL), the conversation's site for follow-ups (`contextId`/`taskId`), the only site, or the one configured site named in the message ("Ask Rovo on abc.atlassian.net …"). Otherwise the user is asked: through an MCP elicitation prompt where the client supports it, else the tool returns the list of sites and the model asks. A `site` that only one agent lists also picks that agent.
+
+If a sign-in turns out to be for another site than the configured one, the bridge refuses to send the message, drops those tokens, and the next call opens the sign-in page again. Adding `sites` to a profile that already has a sign-in moves it to the matching site, so you don't have to sign in again. Sites of non-Atlassian agents work the same way, as labels for separate sign-ins, without the check.
 
 ### Skills and structured input
 
@@ -143,6 +173,7 @@ Profiles live in `~/.config/a2a-bridge-for-mcp-clients/agents.json`. Use `A2A_BR
 | `description` | Shown to the model in the tool description. |
 | `targets` | Agents or sub-agents behind this endpoint, each with optional `agent`, `tenant`, `extension`, `instruction`, `metadata`, `aliases`, `keepAlias` and `description`. See [Addressing agents behind an endpoint](#addressing-agents-behind-an-endpoint). |
 | `metadata` | Raw `message.metadata` added to every message to this agent (non-standard; see [Raw metadata](#raw-metadata)). |
+| `sites` | Sites (e.g. `abc.atlassian.net`) to sign in to separately. See [Sites](#sites-which-atlassian-site-answered). |
 
 Secrets never go in the profile file. `clientSecretEnv` and `valueEnv` name environment variables, and those names must start with `A2A_BRIDGE_SECRET_`. That way a hostile profile can't send arbitrary environment secrets to its endpoint.
 
@@ -221,7 +252,7 @@ Agents may create, edit and delete content with your permissions, and their answ
 | `A2A_BRIDGE_LOGIN_TIMEOUT_MS` | `300000` |
 | `A2A_BRIDGE_SECRET_*` | Secrets referenced by profiles |
 
-Commands: `a2a-bridge [serve]`, `agents`, `login [agent]`, `logout [agent]`.
+Commands: `a2a-bridge [serve]`, `agents`, `login [agent] [--site <host>]`, `logout [agent] [--site <host>]` (without `--site`, `logout` forgets all of the agent's sign-ins).
 
 ## Development
 

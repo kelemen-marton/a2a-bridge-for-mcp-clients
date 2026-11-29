@@ -43,7 +43,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   };
 }
 
-/** Credentials file for one agent; agent names are validated, so they are safe as file names. */
-export function credentialsFile(config: Config, agent: string): string {
-  return join(config.credentialsDir, `${agent}.json`);
+/**
+ * Credentials file for one agent, or for one of its sites. Agent names and
+ * site hostnames are validated, so they are safe as file names.
+ */
+export function credentialsFile(config: Config, agent: string, site?: string): string {
+  return join(config.credentialsDir, site ? `${agent}@${site}.json` : `${agent}.json`);
 }

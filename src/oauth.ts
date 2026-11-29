@@ -11,6 +11,7 @@ import type { CardOAuthHints } from './card.ts';
 import { assertSecureUrl, errorMessage, getJson, postForm, postJson, type FetchFn } from './http.ts';
 import { log } from './log.ts';
 import { DISPLAY_NAME } from './meta.ts';
+import type { SiteIdentity } from './sites.ts';
 import type { AuthStore, ClientRegistration, StoredAuth, TokenSet } from './store.ts';
 
 /** Shown on authorization consent screens. */
@@ -363,6 +364,8 @@ export interface OAuthSessionOptions {
   staticClient?: { clientId: string; clientSecret?: string };
   /** Extra authorization request parameters (e.g. `prompt`). */
   authorizeParams?: Record<string, string>;
+  /** The site to choose on the consent screen, mentioned in the sign-in prompt. */
+  site?: string;
   fetchFn?: FetchFn;
   openBrowser?: (url: string) => void;
 }
@@ -370,7 +373,7 @@ export interface OAuthSessionOptions {
 /** Hands out access tokens, refreshing or running the browser sign-in as needed. */
 export class OAuthSession {
   readonly as: AuthServer;
-  readonly #opts: Required<Omit<OAuthSessionOptions, 'staticClient'>> & Pick<OAuthSessionOptions, 'staticClient'>;
+  readonly #opts: Required<Omit<OAuthSessionOptions, 'staticClient' | 'site'>> & Pick<OAuthSessionOptions, 'staticClient' | 'site'>;
   #renewal: Promise<TokenSet> | undefined;
 
   constructor(as: AuthServer, opts: OAuthSessionOptions) {
@@ -412,7 +415,8 @@ export class OAuthSession {
 
       const pkce = createPkce();
       const url = buildAuthorizeUrl(this.as, client, pkce, state, this.#opts.authorizeParams);
-      log(`Sign in to Atlassian to allow Rovo access (opening your browser):\n  ${url}`);
+      const site = this.#opts.site ? ` Choose the site ${this.#opts.site} if asked.` : '';
+      log(`Sign in to allow the bridge access (opening your browser).${site}\n  ${url}`);
       this.#opts.openBrowser(url);
 
       const code = await callback.code;
@@ -514,7 +518,29 @@ export class OAuthSession {
     return matches ? saved : undefined;
   }
 
-  #save(auth: StoredAuth): Promise<void> {
-    return this.#opts.store.save(auth);
+  /** Saves credentials, keeping the recorded site: it is re-checked against each new token. */
+  async #save(auth: StoredAuth): Promise<void> {
+    const site = auth.site ?? (await this.#load())?.site;
+    return this.#opts.store.save(site ? { ...auth, site } : auth);
+  }
+
+  /** The site recorded for these credentials, if any. */
+  async storedSite(): Promise<SiteIdentity | undefined> {
+    return (await this.#load())?.site;
+  }
+
+  async saveSite(site: SiteIdentity): Promise<void> {
+    await this.#opts.store.withLock(async () => {
+      const saved = await this.#load();
+      if (saved) await this.#opts.store.save({ ...saved, site });
+    });
+  }
+
+  /** Drops the tokens (keeping the client registration), so the next use signs in again. */
+  async forgetTokens(): Promise<void> {
+    await this.#opts.store.withLock(async () => {
+      const saved = await this.#load();
+      if (saved) await this.#opts.store.save({ issuer: saved.issuer, tokenEndpoint: saved.tokenEndpoint, endpoint: saved.endpoint, client: saved.client });
+    });
   }
 }

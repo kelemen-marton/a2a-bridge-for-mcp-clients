@@ -9,9 +9,9 @@ import { join } from 'node:path';
 import { after, before, describe, it, mock } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import { loadConfig } from '../src/config.ts';
-import { parseProfiles } from '../src/profiles.ts';
+import { ElicitRequestSchema, type CallToolResult, type ElicitResult } from '@modelcontextprotocol/sdk/types.js';
+import { loadConfig, type Config } from '../src/config.ts';
+import { parseProfiles, type Profiles } from '../src/profiles.ts';
 import { createServer } from '../src/server.ts';
 import { QUOTE_TYPE, ROUTING_EXTENSION, startTestAgent, TEST_API_KEY, type TestAgent } from './fixtures/a2a-test-agent.ts';
 
@@ -20,6 +20,8 @@ const ASK_TIMEOUT_MS = 700;
 
 let agent: TestAgent;
 let client: Client;
+let profiles: Profiles;
+let config: Config;
 let credentialsDir: string;
 let logged = '';
 const savedEnv = { ...process.env };
@@ -34,7 +36,7 @@ before(async () => {
     logged += `${args.join(' ')}\n`;
   });
 
-  const profiles = parseProfiles({
+  profiles = parseProfiles({
     default: 'spec',
     agents: {
       spec: {
@@ -74,6 +76,13 @@ before(async () => {
         // Raw metadata for every message to this agent.
         metadata: { agentId: 'keyed-default' },
       },
+      // One agent signed in to two sites (labels only: not Atlassian, so nothing to verify).
+      multi: {
+        endpoint: { url: agent.openUrl, version: '1.0' },
+        streaming: true,
+        auth: { type: 'none' },
+        sites: ['alpha.example.com', 'beta.example.com'],
+      },
       badkey: {
         endpoint: { url: agent.keyedUrl, version: '1.0' },
         streaming: true,
@@ -81,7 +90,7 @@ before(async () => {
       },
     },
   });
-  const config = loadConfig({
+  config = loadConfig({
     A2A_BRIDGE_CREDENTIALS_DIR: credentialsDir,
     A2A_BRIDGE_ASK_TIMEOUT_MS: String(ASK_TIMEOUT_MS),
   });
@@ -105,8 +114,8 @@ interface Reply {
   meta: (key: string) => string | undefined;
 }
 
-async function call(name: string, args: Record<string, unknown>): Promise<Reply> {
-  const result = (await client.callTool({ name, arguments: args })) as CallToolResult;
+async function call(name: string, args: Record<string, unknown>, via: Client = client): Promise<Reply> {
+  const result = (await via.callTool({ name, arguments: args })) as CallToolResult;
   const blocks = result.content.map((c) => (c.type === 'text' ? c.text : ''));
   const metaBlock = blocks.length > 1 ? blocks.at(-1)! : '';
   return {
@@ -303,6 +312,75 @@ describe('skills (Media Type Schemas extension)', () => {
     const unknown = await call('ask_agent', { agent: 'spec', message: 'x', skill: 'nope' });
     assert.equal(unknown.isError, true);
     assert.match(unknown.text, /no skill "nope". Its skills: quote, echo/);
+  });
+});
+
+describe('sites (one agent, several sign-ins)', () => {
+  /** A second MCP client that supports elicitation and answers with `reply`. */
+  async function elicitingClient(reply: ElicitResult): Promise<{ client: Client; asked: string[] }> {
+    const asked: string[] = [];
+    const c = new Client({ name: 'eliciting', version: '0' }, { capabilities: { elicitation: { form: {} } } });
+    c.setRequestHandler(ElicitRequestSchema, async (req) => {
+      asked.push(req.params.message);
+      return reply;
+    });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([createServer(config, profiles).connect(serverTransport), c.connect(clientTransport)]);
+    return { client: c, asked };
+  }
+
+  it('uses the site parameter and shows the site with the answer', async () => {
+    const reply = await ask('multi', 'hello there', { site: 'https://BETA.example.com/x' });
+    assert.equal(reply.answer, 'Echo: hello there');
+    assert.equal(reply.meta('site'), 'https://beta.example.com');
+  });
+
+  it('picks the site named in the message', async () => {
+    const reply = await ask('multi', 'On alpha.example.com: what changed?');
+    assert.equal(reply.meta('site'), 'https://alpha.example.com');
+  });
+
+  it('keeps the site for follow-ups in the same conversation', async () => {
+    const first = await ask('multi', 'first', { site: 'beta.example.com' });
+    const second = await ask('multi', 'second', { contextId: first.meta('contextId')! });
+    assert.equal(second.meta('site'), 'https://beta.example.com');
+    const task = await call('get_agent_task', { agent: 'multi', taskId: first.meta('taskId')! });
+    assert.equal(task.meta('site'), 'https://beta.example.com');
+  });
+
+  it('lets the site parameter pick the agent', async () => {
+    const reply = await call('ask_agent', { message: 'which agent?', site: 'alpha.example.com' });
+    assert.equal(reply.meta('agent'), 'multi');
+    assert.equal(reply.meta('site'), 'https://alpha.example.com');
+  });
+
+  it('asks the model to ask the user when the client cannot elicit', async () => {
+    const reply = await ask('multi', 'no site here');
+    assert.equal(reply.isError, true);
+    assert.match(reply.text, /signed in to several sites \(alpha\.example\.com, beta\.example\.com\).*Ask the user which site/s);
+    const unknown = await ask('multi', 'x', { site: 'gamma.example.com' });
+    assert.match(unknown.text, /has no site "gamma\.example\.com"\. Its sites: alpha\.example\.com, beta\.example\.com/);
+  });
+
+  it('asks the user through elicitation when the client supports it', async () => {
+    const { client: c, asked } = await elicitingClient({ action: 'accept', content: { site: 'beta.example.com' } });
+    const reply = await call('ask_agent', { agent: 'multi', message: 'pick for me' }, c);
+    assert.deepEqual(asked, ['Which site should multi use?']);
+    assert.equal(reply.answer, 'Echo: pick for me');
+    assert.equal(reply.meta('site'), 'https://beta.example.com');
+    await c.close();
+
+    const declined = await elicitingClient({ action: 'decline' });
+    const none = await call('ask_agent', { agent: 'multi', message: 'pick for me' }, declined.client);
+    assert.equal(none.isError, true);
+    assert.match(none.text, /No site was chosen, so nothing was sent to multi/);
+    await declined.client.close();
+  });
+
+  it('refuses a site parameter that an agent without sites cannot check', async () => {
+    const reply = await ask('spec', 'hello', { site: 'abc.atlassian.net' });
+    assert.equal(reply.isError, true);
+    assert.match(reply.text, /signed in to an unknown site, not abc\.atlassian\.net.*"sites" field/s);
   });
 });
 

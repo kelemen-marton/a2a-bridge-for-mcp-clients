@@ -3,19 +3,21 @@
  * A stdio MCP server that lets MCP clients talk to A2A agents: Atlassian
  * Rovo out of the box, plus any agents defined in the profile file.
  *
- *   <command>                 run the MCP server (default)
- *   <command> agents          list the configured agents
- *   <command> login [agent]   sign in to an OAuth agent ahead of time
- *   <command> logout [agent]  forget an agent's stored credentials
+ *   <command>                                run the MCP server (default)
+ *   <command> agents                         list the configured agents
+ *   <command> login [agent] [--site <host>]  sign in to an OAuth agent ahead of time
+ *   <command> logout [agent] [--site <host>] forget an agent's stored credentials (all its sites without --site)
  */
+import { createInterface } from 'node:readline/promises';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { connect } from './bridge.ts';
+import { connect, type Bridge } from './bridge.ts';
 import { credentialsFile, loadConfig } from './config.ts';
 import { formatError } from './format.ts';
 import { log } from './log.ts';
 import { APP_NAME, CLI_NAME, VERSION } from './meta.ts';
 import { AGENT_NAME, loadProfiles, type AgentProfile, type Profiles } from './profiles.ts';
 import { createServer, describeAgents } from './server.ts';
+import { confirmSite, describeSite, matchSite, normaliseSite, type SiteIdentity } from './sites.ts';
 import { AuthStore } from './store.ts';
 
 function pickProfile(profiles: Profiles, name: string | undefined): AgentProfile {
@@ -26,10 +28,62 @@ function pickProfile(profiles: Profiles, name: string | undefined): AgentProfile
   return profile;
 }
 
+/** Splits `[agent] [--site <host>]` (or `--site=<host>`) arguments. */
+function parseArgs(args: string[]): { agent?: string; site?: string } {
+  const out: { agent?: string; site?: string } = {};
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === '--site') out.site = args[++i];
+    else if (arg.startsWith('--site=')) out.site = arg.slice('--site='.length);
+    else if (arg.startsWith('-')) throw new Error(`Unknown option ${arg}`);
+    else if (out.agent === undefined) out.agent = arg;
+    else throw new Error(`Unexpected argument "${arg}"`);
+  }
+  if (out.site !== undefined && !out.site) throw new Error('--site needs a hostname');
+  return out;
+}
+
+/** The configured site a login targets; agents with several sites need --site. */
+function pickSite(profile: AgentProfile, site: string | undefined): string | undefined {
+  if (!profile.sites.length) {
+    if (site) throw new Error(`Agent "${profile.name}" lists no sites; add "sites": ["${normaliseSite(site) ?? site}"] to its profile first`);
+    return undefined;
+  }
+  if (site) {
+    const match = matchSite(site, profile.sites);
+    if (!match) throw new Error(`Agent "${profile.name}" has no site "${site}". Its sites: ${profile.sites.join(', ')}`);
+    return match;
+  }
+  if (profile.sites.length === 1) return profile.sites[0];
+  throw new Error(`Agent "${profile.name}" has several sites; pass --site with one of: ${profile.sites.join(', ')}`);
+}
+
+/**
+ * Without a configured site the sign-in only names a cloud id. On a terminal,
+ * ask once which site was chosen, check it against the token, and remember it.
+ */
+async function askSiteHost(bridge: Bridge, identity: SiteIdentity): Promise<SiteIdentity> {
+  if (identity.host || !bridge.oauth || !process.stdin.isTTY) return identity;
+  const rl = createInterface({ input: process.stdin, output: process.stderr });
+  try {
+    const answer = (await rl.question('Which Atlassian site did you choose (e.g. abc.atlassian.net)? Press Enter to skip: ')).trim();
+    if (!answer) return identity;
+    const host = normaliseSite(answer);
+    if (!host) throw new Error(`"${answer}" is not a site hostname`);
+    return await confirmSite(bridge.oauth, host);
+  } catch (err) {
+    log(`Site not recorded: ${err instanceof Error ? err.message : String(err)}`);
+    return identity;
+  } finally {
+    rl.close();
+  }
+}
+
 async function main(argv: string[]): Promise<void> {
   const config = loadConfig();
   const profiles = await loadProfiles(config.profilesFile);
-  const [command = 'serve', agentArg] = argv;
+  const [command = 'serve', ...rest] = argv;
+  const { agent: agentArg, site: siteArg } = command === 'serve' || command === 'agents' ? {} : parseArgs(rest);
 
   switch (command) {
     case 'serve': {
@@ -43,21 +97,31 @@ async function main(argv: string[]): Promise<void> {
     }
     case 'login': {
       const profile = pickProfile(profiles, agentArg);
-      const { oauth } = await connect(profile, config);
-      if (!oauth) throw new Error(`Agent "${profile.name}" does not use OAuth; nothing to sign in to`);
-      await oauth.login();
-      log(`Credentials saved to ${credentialsFile(config, profile.name)}`);
+      const site = pickSite(profile, siteArg);
+      const bridge = await connect(profile, config, undefined, undefined, site);
+      if (!bridge.oauth) throw new Error(`Agent "${profile.name}" does not use OAuth; nothing to sign in to`);
+      await bridge.oauth.login();
+      log(`Credentials saved to ${credentialsFile(config, profile.name, site)}`);
+      let identity = await bridge.identify();
+      if (identity) identity = await askSiteHost(bridge, identity);
+      if (identity) {
+        log(`Signed in to ${profile.name} on ${describeSite(identity)}${identity.orgId ? ` (organization ${identity.orgId})` : ''}.`);
+      }
       return;
     }
     case 'logout': {
       const profile = pickProfile(profiles, agentArg);
-      const file = credentialsFile(config, profile.name);
-      await new AuthStore(file).clear();
-      log(`Removed ${file}`);
+      // Without --site, forget every sign-in of the agent.
+      const sites = siteArg ? [pickSite(profile, siteArg)] : [undefined, ...profile.sites];
+      for (const site of sites) {
+        const file = credentialsFile(config, profile.name, site);
+        await new AuthStore(file).clear();
+        log(`Removed ${file}`);
+      }
       return;
     }
     default:
-      throw new Error(`Unknown command "${command}". Use serve, agents, login [agent] or logout [agent].`);
+      throw new Error(`Unknown command "${command}". Use serve, agents, login [agent] [--site <host>] or logout [agent] [--site <host>].`);
   }
 }
 

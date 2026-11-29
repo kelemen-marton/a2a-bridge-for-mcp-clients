@@ -1,6 +1,7 @@
 /** Turns normalised A2A results into the content blocks returned by the MCP tools. */
 import { answerText, type AskResult, type NormalisedTask } from './a2a.ts';
 import { HttpError } from './http.ts';
+import { SiteMismatchError } from './sites.ts';
 
 /** Two text blocks: the (untrusted) answer and the bridge's own metadata, kept apart so answers cannot forge it. */
 export interface ToolOutput {
@@ -41,7 +42,7 @@ const STATE_NOTES: Partial<Record<NormalisedTask['state'], string>> = {
 };
 
 /** Routing details shown in the metadata block: target, route and skill. */
-export type MetaFields = Partial<Record<'target' | 'route' | 'skill', string>>;
+export type MetaFields = Partial<Record<'target' | 'route' | 'skill' | 'site' | 'organization', string>>;
 
 export function formatTask(agent: string, task: NormalisedTask, timedOut = false, extra: MetaFields = {}): ToolOutput {
   const note = timedOut
@@ -66,6 +67,8 @@ export function formatAskResult(agent: string, result: AskResult, extra: MetaFie
 
 export interface ErrorContext {
   agent?: string;
+  /** The site of the agent, for "--site" in CLI advice. */
+  site?: string;
   /** Profile-specific advice for 403 responses. */
   forbiddenHint?: string;
   /** The CLI command name, for "run … login" advice. */
@@ -79,6 +82,11 @@ export function formatError(err: unknown, ctx: ErrorContext = {}): string {
   const message = err instanceof Error ? err.message : String(err);
   const who = ctx.agent ? `agent "${ctx.agent}"` : 'the agent';
   const Who = who[0]!.toUpperCase() + who.slice(1);
+  const cmd = ctx.command ?? 'a2a-bridge';
+  const target = `${ctx.agent ? ` ${ctx.agent}` : ''}${ctx.site ? ` --site ${ctx.site}` : ''}`;
+  if (err instanceof SiteMismatchError) {
+    return `${message}\n\nThe wrong sign-in was removed. The next call opens the sign-in page again, or run \`${cmd} login${target}\`.`;
+  }
   if (err instanceof HttpError && err.status === 403) {
     return `${message}\n\nAccess denied by ${who}.${ctx.forbiddenHint ? ` ${ctx.forbiddenHint}` : ''}`;
   }
@@ -89,8 +97,6 @@ export function formatError(err: unknown, ctx: ErrorContext = {}): string {
     if (ctx.authType === 'none') {
       return `${message}\n\n${Who} requires authentication; add an \`auth\` section to its profile.`;
     }
-    const cmd = ctx.command ?? 'a2a-bridge';
-    const target = ctx.agent ? ` ${ctx.agent}` : '';
     return `${message}\n\nAuthentication to ${who} failed even after renewing the token. Run \`${cmd} logout${target}\` and then \`${cmd} login${target}\`.`;
   }
   return message;

@@ -4,6 +4,7 @@ import { chmod, mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:
 import { dirname } from 'node:path';
 import { log } from './log.ts';
 import { errorMessage } from './http.ts';
+import type { SiteIdentity } from './sites.ts';
 
 export interface ClientRegistration {
   clientId: string;
@@ -28,6 +29,8 @@ export interface StoredAuth {
   endpoint?: string;
   client: ClientRegistration;
   tokens?: TokenSet;
+  /** The site these tokens are for (Atlassian), checked against the token on use. */
+  site?: SiteIdentity;
 }
 
 const PRIVATE_FILE = 0o600;

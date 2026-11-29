@@ -7,6 +7,7 @@
 import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
 import { assertSecureUrl } from './http.ts';
+import { normaliseSite } from './sites.ts';
 
 export const DEFAULT_AGENT = 'rovo';
 
@@ -174,6 +175,15 @@ const ProfileSchema = z
     targets: z.record(z.string(), TargetSchema).optional(),
     /** Raw, non-standard `message.metadata` added to every message for this agent. */
     metadata: RawMetadata.optional(),
+    /**
+     * Sites (e.g. Atlassian Cloud sites) to sign in to separately, each with its
+     * own credentials. Hostnames; `abc` is short for `abc.atlassian.net`.
+     */
+    sites: z
+      .array(z.string().max(253).refine((s) => normaliseSite(s) !== undefined, 'must be a hostname such as abc.atlassian.net'))
+      .min(1)
+      .max(20)
+      .optional(),
   })
   .strict();
 
@@ -214,6 +224,8 @@ export interface AgentProfile {
   targets: Target[];
   /** Raw metadata added to every message for this agent. */
   metadata?: Record<string, unknown>;
+  /** Normalised hostnames of the sites signed in to separately; empty for one sign-in. */
+  sites: string[];
 }
 
 export interface Profiles {
@@ -258,6 +270,7 @@ export function resolveProfile(name: string, input: ProfileInput): AgentProfile 
     quirks: merged.quirks ?? {},
     forbiddenHint: merged.forbiddenHint,
     ...(merged.metadata ? { metadata: merged.metadata } : {}),
+    sites: uniqueSites(name, merged.sites ?? []),
     targets: Object.entries(merged.targets ?? {}).map(([targetName, t]) => {
       if (!AGENT_NAME.test(targetName)) {
         throw new Error(`Agent "${name}": target names must be lowercase letters, digits, - and _ (got "${targetName}")`);
@@ -275,6 +288,13 @@ export function resolveProfile(name: string, input: ProfileInput): AgentProfile 
       };
     }),
   };
+}
+
+function uniqueSites(agent: string, sites: string[]): string[] {
+  const hosts = sites.map((s) => normaliseSite(s)!);
+  const duplicate = hosts.find((h, i) => hosts.indexOf(h) !== i);
+  if (duplicate) throw new Error(`Agent "${agent}": site ${duplicate} is listed twice`);
+  return hosts;
 }
 
 function formatIssues(error: z.ZodError): string {

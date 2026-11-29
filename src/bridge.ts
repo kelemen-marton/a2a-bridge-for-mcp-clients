@@ -84,7 +84,9 @@ export async function signIns(config: Config, profile: AgentProfile, now = Date.
     // Prefer the identity confirmed at sign-in; else what the token itself says.
     const identity: SiteIdentity | undefined =
       saved?.site ??
-      (claims?.cloudIds.length ? { cloudId: claims.cloudIds[0]!, ...(claims.orgId ? { orgId: claims.orgId } : {}) } : undefined);
+      (claims?.cloudIds.length
+        ? { cloudId: claims.cloudIds[0]!, ...(claims.orgId ? { orgId: claims.orgId } : {}), ...(claims.accountId ? { accountId: claims.accountId } : {}) }
+        : undefined);
     return {
       ...(site ? { site } : {}),
       state: !tokens ? 'not-signed-in' : expired ? 'expired' : 'signed-in',
@@ -139,8 +141,18 @@ async function adoptSavedCredentials(config: Config, profile: AgentProfile, site
     }
     if (!belongs) continue;
     try {
-      const { site: _old, ...rest } = saved;
-      await target.save(rest);
+      // Record the site it was matched to, so the moved sign-in counts as that site.
+      const confirmed: SiteIdentity =
+        saved.site?.host === site
+          ? saved.site
+          : {
+              host: site,
+              cloudId: cloudId!,
+              ...(claims?.orgId ? { orgId: claims.orgId } : {}),
+              ...(saved.site?.accountId && saved.site.accountId === claims?.accountId ? { accountId: saved.site.accountId } : {}),
+              ...(saved.site?.accountName && saved.site.accountId === claims?.accountId ? { accountName: saved.site.accountName } : {}),
+            };
+      await target.save({ ...saved, site: confirmed });
       await store.clear();
       log(`${profile.name}: reusing the saved sign-in from ${file} for ${site}`);
       return;

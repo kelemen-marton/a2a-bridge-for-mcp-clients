@@ -5,13 +5,14 @@ import { z } from 'zod';
 import { ask, type AskResult, type Routing } from './a2a.ts';
 import { planRoute, resolveAddressing, type Addressed, type RouteKind } from './addressing.ts';
 import { addSavedSites, connect, signIns, type Bridge, type SignIn } from './bridge.ts';
+import { fetchAgentCard, type AgentCard } from './card.ts';
 import type { Config } from './config.ts';
 import { formatAskResult, formatError, formatTask, wrapUntrusted, type MetaFields, type ToolOutput } from './format.ts';
 import { errorMessage } from './http.ts';
 import { log } from './log.ts';
 import { APP_NAME, CLI_NAME, DESCRIPTION, DISPLAY_NAME, REPOSITORY_URL, VERSION } from './meta.ts';
 import type { AgentProfile, Profiles } from './profiles.ts';
-import { lookupCloudId, matchSite, normaliseSite, sitesMentioned, type SiteIdentity } from './sites.ts';
+import { describeAccount, lookupCloudId, matchSite, normaliseSite, sitesMentioned, type SiteIdentity } from './sites.ts';
 import { describeSkills, MEDIA_TYPE_SCHEMAS, planSkill, skillCatalog, type SkillPlan } from './skills.ts';
 
 const MAX_MESSAGE_CHARS = 20_000;
@@ -44,7 +45,8 @@ export function describeAgents(profiles: Profiles): string {
 export function siteMeta(site: SiteIdentity | undefined): MetaFields {
   if (!site) return {};
   const where = site.host ? `https://${site.host}` : site.cloudId ? `cloud id ${site.cloudId}` : undefined;
-  return { ...(where ? { site: where } : {}), ...(site.orgId ? { organization: site.orgId } : {}) };
+  const account = describeAccount(site);
+  return { ...(where ? { site: where } : {}), ...(site.orgId ? { organization: site.orgId } : {}), ...(account ? { account } : {}) };
 }
 
 const STATE_TEXT: Record<SignIn['state'], string> = {
@@ -59,17 +61,37 @@ function describeSignIn(entry: SignIn): string {
     !entry.site && id?.host ? `https://${id.host}` : undefined,
     id?.cloudId ? `cloud id ${id.cloudId}` : undefined,
     id?.orgId ? `organization ${id.orgId}` : undefined,
+    describeAccount(id) ? `account ${describeAccount(id)}` : undefined,
   ].filter(Boolean);
   const where = entry.site ? `https://${entry.site}: ` : '';
   return `${where}${STATE_TEXT[entry.state]}${details.length ? ` (${details.join(', ')})` : ''}`;
 }
 
-/** The agents, their sites and sign-ins, for list_agents. */
-export async function describeSignIns(config: Config, profiles: Profiles): Promise<string> {
+/** Fetches an agent's public card (no credentials), or undefined for agents without one. */
+export type CardSource = (profile: AgentProfile) => Promise<AgentCard | undefined>;
+
+async function skillLine(profile: AgentProfile, cards: CardSource | undefined): Promise<string | undefined> {
+  if (!cards) return undefined;
+  try {
+    const card = await cards(profile);
+    if (!card) return '  skills: (no agent card)';
+    const ids = skillCatalog(card).map((s) => s.id);
+    return `  skills: ${ids.length ? ids.join(', ') : '(none listed)'}`;
+  } catch (err) {
+    return `  skills: unavailable (${errorMessage(err)})`;
+  }
+}
+
+/** The agents, their skills, sites and sign-ins, for list_agents. */
+export async function describeSignIns(config: Config, profiles: Profiles, cards?: CardSource): Promise<string> {
   await addSavedSites(config, profiles);
+  const agents = [...profiles.agents.values()];
+  // Cards are fetched in parallel; they only name the skills.
+  const skills = await Promise.all(agents.map((p) => skillLine(p, cards)));
   const lines: string[] = [];
-  for (const p of profiles.agents.values()) {
+  for (const [i, p] of agents.entries()) {
     lines.push(`- ${p.name}${p.name === profiles.defaultAgent ? ' (default)' : ''}: ${p.description ?? 'A2A agent'}`);
+    if (skills[i]) lines.push(skills[i]!);
     if (p.auth.type !== 'oauth') {
       lines.push(`  auth: ${p.auth.type === 'header' ? 'API key' : 'none'}; no sign-in needed${p.sites.length ? `; sites: ${p.sites.join(', ')}` : ''}`);
       continue;
@@ -130,6 +152,22 @@ export function createServer(config: Config, profiles: Profiles): McpServer {
       if (entry) return entry;
     }
     return undefined;
+  };
+
+  // Public agent cards for list_agents, fetched once per process; a failed fetch is retried next time.
+  const cardCache = new Map<string, Promise<AgentCard>>();
+  const publicCard: CardSource = (profile) => {
+    if (!profile.cardUrl) return Promise.resolve(undefined);
+    const url = profile.cardUrl;
+    let card = cardCache.get(url);
+    if (!card) {
+      card = fetchAgentCard(url).catch((err: unknown) => {
+        cardCache.delete(url);
+        throw err;
+      });
+      cardCache.set(url, card);
+    }
+    return card;
   };
 
   const errorResult = (text: string): CallToolResult => ({ content: [{ type: 'text', text }], isError: true });
@@ -400,14 +438,15 @@ export function createServer(config: Config, profiles: Profiles): McpServer {
     {
       title: 'List agents and sign-ins',
       description:
-        'List the configured A2A agents with their sites and sign-in state (site URL, Atlassian cloud id and ' +
-        'organization). Reads saved sign-ins only: it never signs in or contacts an agent.',
+        'List the configured A2A agents with their skill names, sites and sign-in state (site URL, Atlassian cloud ' +
+        'id, organization and account). It reads saved sign-ins and fetches public agent cards; it never signs in ' +
+        'or sends credentials. Use get_agent_skills for skill details.',
       inputSchema: {},
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     async () => {
       try {
-        return { content: [{ type: 'text' as const, text: await describeSignIns(config, profiles) }] };
+        return { content: [{ type: 'text' as const, text: await describeSignIns(config, profiles, publicCard) }] };
       } catch (err) {
         return errorResult(errorMessage(err));
       }

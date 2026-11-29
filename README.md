@@ -75,7 +75,7 @@ Each tool except `list_agents` takes an optional `agent` parameter. It lists the
 | Tool | Purpose |
 | --- | --- |
 | `ask_agent(agent?, target?, message, contextId?, taskId?, skill?, input?, site?)` | Sends a message and waits until the task finishes, needs input, or `A2A_BRIDGE_ASK_TIMEOUT_MS` elapses. Returns the answer plus `agent`/`target`/`route`/`skill`/`site`/`organization`/`contextId`/`taskId`. |
-| `list_agents()` | Lists the configured agents with their sites and sign-in state (site URL, Atlassian cloud id and organization). Reads saved sign-ins only: it never signs in or contacts an agent. |
+| `list_agents()` | Lists the configured agents with their skill names, sites and sign-in state (site URL, Atlassian cloud id, organization and account). Reads saved sign-ins and fetches public agent cards; it never signs in or sends credentials. |
 | `get_agent_skills(agent?, target?)` | Lists the agent's skills from its card, with the input schema of skills that take structured input. |
 | `get_agent_task(agent?, target?, site?, taskId)` | Checks a task that was still running. |
 | `cancel_agent_task(agent?, target?, site?, taskId)` | Cancels a running task. |
@@ -90,9 +90,10 @@ A Rovo sign-in is bound to the Atlassian site you pick on the consent screen. Ev
 agent: rovo
 site: https://abc.atlassian.net
 organization: 065fd618-…
+account: Ada Lovelace (5eaf95b4…)
 ```
 
-The bridge reads the site's cloud id and the organization id from the access token itself (the token is never sent anywhere else) and compares the cloud id with the site's public `https://<site>/_edge/tenant_info`. The result is stored next to the tokens, so this happens once per sign-in. Without a configured site, `login` asks which site you chose (in a terminal); otherwise answers show `site: cloud id …` until you add `sites` to the profile.
+The bridge reads the site's cloud id, the organization id and the account id (`sub`) from the access token itself, and compares the cloud id with the site's public `https://<site>/_edge/tenant_info`. The account's display name comes from Atlassian's `https://api.atlassian.com/me` (the `read:me` scope Rovo sign-ins include); that is the only call besides the agent that carries the token, and only the id and name are kept. The result is stored next to the tokens, so this happens once per sign-in. Without a configured site, `login` asks which site you chose (in a terminal); otherwise answers show `site: cloud id …` until you add `sites` to the profile.
 
 **Several sites.** Sign in to each one; each gets its own sign-in, and a site you've signed in to counts as one of the agent's sites (no profile change needed):
 

@@ -215,6 +215,7 @@ describe('per-site sign-ins', () => {
     assert.deepEqual(await readdir(dir), ['rovo.json'], 'not the sign-in for abc');
     const xyz = await connect(profile, config, fetchFn, {}, 'xyz.atlassian.net');
     assert.deepEqual(await readdir(dir), ['rovo@xyz.atlassian.net.json']);
+    assert.deepEqual(await savedSites(config, 'rovo'), ['xyz.atlassian.net'], 'the moved sign-in counts as its site');
     assert.deepEqual(await xyz.identify(), { host: 'xyz.atlassian.net', cloudId: XYZ, orgId: ORG });
     assert.equal(abc.site, 'abc.atlassian.net');
   });
@@ -229,6 +230,7 @@ describe('per-site sign-ins', () => {
     });
     await connect(profile, config, tenantFetch().fetchFn, {}, 'xyz.atlassian.net');
     assert.deepEqual((await readdir(dir)).sort(), ['rovo@abc.atlassian.net.json', 'rovo@xyz.atlassian.net.json']);
+    assert.deepEqual(await savedSites(config, 'rovo'), ['abc.atlassian.net', 'xyz.atlassian.net']);
   });
 
   it('drops the tokens of a sign-in for the wrong site', async () => {
@@ -270,12 +272,10 @@ describe('per-site sign-ins', () => {
 });
 
 describe('list_agents', () => {
-  it('lists agents with their sites and sign-ins, from disk only', async () => {
+  it('lists agents with their skills, sites, sign-ins and accounts', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'a2a-list-'));
     try {
-      const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
-      const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
-      const { createServer } = await import('../src/server.ts');
+      const { describeSignIns } = await import('../src/server.ts');
       const config = loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: dir });
       const profiles = parseProfiles({
         default: 'rovo',
@@ -291,33 +291,79 @@ describe('list_agents', () => {
         tokens: { accessToken: token, refreshToken: 'r', expiresAt: 1 },
         ...extra,
       });
-      // A single sign-in confirmed for abc (from before sites), and a confirmed second site.
+      // A single sign-in confirmed for abc (from before sites), and a confirmed second site with its account.
       await new AuthStore(credentialsFile(config, 'rovo')).save(record(atlassianToken(ABC), { site: { host: 'abc.atlassian.net', cloudId: ABC, orgId: ORG } }));
-      await new AuthStore(credentialsFile(config, 'rovo', 'new.atlassian.net')).save(record(atlassianToken(XYZ), { site: { host: 'new.atlassian.net', cloudId: XYZ, orgId: ORG } }));
-
-      const server = createServer(config, profiles);
-      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-      const client = new Client({ name: 'test', version: '0' });
-      await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
-      const result = await client.callTool({ name: 'list_agents', arguments: {} });
-      const text = (result.content as Array<{ text: string }>)[0]!.text;
-      await client.close();
+      await new AuthStore(credentialsFile(config, 'rovo', 'new.atlassian.net')).save(
+        record(atlassianToken(XYZ), { site: { host: 'new.atlassian.net', cloudId: XYZ, orgId: ORG, accountId: 'acc-1', accountName: 'Ada Lovelace' } }),
+      );
+      const cards = async (p: { name: string }) => {
+        if (p.name === 'rovo') return { skills: [{ id: 'work-in-jira' }, { id: 'work-in-confluence' }] };
+        if (p.name === 'solo') throw new Error('HTTP 503');
+        return undefined;
+      };
 
       assert.equal(
-        text,
+        await describeSignIns(config, profiles, cards),
         [
           '- rovo (default): Atlassian Rovo: searches, summarises, creates and edits Jira work items and Confluence pages.',
+          '  skills: work-in-jira, work-in-confluence',
           '  site https://xyz.atlassian.net: not signed in (signs in on the next call)',
           `  site https://abc.atlassian.net: signed in (cloud id ${ABC}, organization ${ORG})`,
-          `  site https://new.atlassian.net: signed in (cloud id ${XYZ}, organization ${ORG})`,
+          `  site https://new.atlassian.net: signed in (cloud id ${XYZ}, organization ${ORG}, account Ada Lovelace (acc-1))`,
           '- solo: A2A agent',
+          '  skills: unavailable (HTTP 503)',
           '  sign-in: not signed in (signs in on the next call)',
           '- keyed: A2A agent',
+          '  skills: (no agent card)',
           '  auth: API key; no sign-in needed',
         ].join('\n'),
       );
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('account', () => {
+  const ME = 'https://api.atlassian.com/me';
+  function meFetch(body: object, status = 200) {
+    const calls: Array<{ url: string; auth: string | null; redirect: RequestInit['redirect'] }> = [];
+    const tenants = tenantFetch().fetchFn;
+    const fetchFn = (async (url: string | URL | Request, init?: RequestInit) => {
+      if (String(url) !== ME) return tenants(url, init);
+      calls.push({ url: String(url), auth: new Headers(init?.headers).get('authorization'), redirect: init?.redirect });
+      return Response.json(body, { status });
+    }) as typeof fetch;
+    return { fetchFn, calls };
+  }
+
+  it('records the account id from the token and its name from /me, once', async () => {
+    const token = atlassianToken(ABC, { sub: 'acc-1' });
+    const { fetchFn, calls } = meFetch({ account_id: 'acc-1', name: 'Ada Lovelace', email: 'not-kept@example.com' });
+    const { sign, store } = memoryStore(token);
+    const site = await identifySite(sign, { host: 'abc.atlassian.net', fetchFn });
+    assert.deepEqual(site, { host: 'abc.atlassian.net', cloudId: ABC, orgId: ORG, accountId: 'acc-1', accountName: 'Ada Lovelace' });
+    await identifySite(sign, { host: 'abc.atlassian.net', fetchFn });
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0], { url: ME, auth: `Bearer ${token}`, redirect: 'error' });
+    assert.equal(store.saved.length, 1);
+    assert.deepEqual(siteMeta(site), { site: 'https://abc.atlassian.net', organization: ORG, account: 'Ada Lovelace (acc-1)' });
+  });
+
+  it('keeps just the id when /me fails or describes another account', async () => {
+    for (const fetchFn of [meFetch({}, 403).fetchFn, meFetch({ account_id: 'someone-else', name: 'Eve' }).fetchFn]) {
+      const { sign } = memoryStore(atlassianToken(ABC, { sub: 'acc-1' }));
+      const site = await identifySite(sign, { fetchFn });
+      assert.equal(site?.accountId, 'acc-1');
+      assert.equal(site?.accountName, undefined);
+      assert.deepEqual(siteMeta(site).account, 'acc-1');
+    }
+  });
+
+  it('asks again after the sign-in switches to another account', async () => {
+    const { fetchFn, calls } = meFetch({ account_id: 'acc-2', name: 'Grace Hopper' });
+    const { sign } = memoryStore(atlassianToken(ABC, { sub: 'acc-2' }), { cloudId: ABC, accountId: 'acc-1', accountName: 'Ada Lovelace' });
+    assert.equal((await identifySite(sign, { fetchFn }))?.accountName, 'Grace Hopper');
+    assert.equal(calls.length, 1);
   });
 });

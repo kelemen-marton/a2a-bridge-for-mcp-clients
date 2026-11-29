@@ -4,12 +4,16 @@
  * screen, so the bridge reads the site from the token, checks it against the
  * configured site, and shows it with every answer.
  *
- * Nothing here sends a token anywhere: the token's claims are read locally,
- * and a site's cloud id comes from Atlassian's public `/_edge/tenant_info`.
+ * The token's claims are read locally, and a site's cloud id comes from
+ * Atlassian's public `/_edge/tenant_info`. The only call that carries the
+ * token is Atlassian's own `/me` (scope `read:me`), once per sign-in, for the
+ * account's display name.
  */
-import { getJson, HttpError, type FetchFn } from './http.ts';
+import { getJson, HttpError, parseJson, readTextLimited, type FetchFn } from './http.ts';
 
 const ATLASSIAN_ISSUER = 'https://auth.atlassian.com';
+/** Atlassian's profile endpoint for the signed-in user (scope `read:me`). */
+const ATLASSIAN_ME = 'https://api.atlassian.com/me';
 const ATLASSIAN_SUFFIX = '.atlassian.net';
 /** `ari:cloud:jira::site/<cloudId>` and the same for confluence, rovo, ... */
 const SITE_ARI = /^ari:cloud:[a-z-]+::site\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
@@ -23,6 +27,10 @@ export interface SiteIdentity {
   cloudId?: string;
   /** Atlassian organization id. */
   orgId?: string;
+  /** The signed-in account (Atlassian account id, the token's `sub`). */
+  accountId?: string;
+  /** Its display name, from Atlassian's `/me`. */
+  accountName?: string;
 }
 
 /**
@@ -76,13 +84,34 @@ function jwtClaims(token: string): Record<string, unknown> | undefined {
  * claims (`aud` site ARIs and the `orgId` claim). Undefined for tokens that
  * are not Atlassian JWTs; access tokens are otherwise treated as opaque.
  */
-export function atlassianTokenSites(token: string): { cloudIds: string[]; orgId?: string } | undefined {
+export function atlassianTokenSites(token: string): { cloudIds: string[]; orgId?: string; accountId?: string } | undefined {
   const claims = jwtClaims(token);
   if (!claims || claims['iss'] !== ATLASSIAN_ISSUER) return undefined;
   const aud = Array.isArray(claims['aud']) ? claims['aud'] : [claims['aud']];
   const cloudIds = [...new Set(aud.flatMap((a) => (typeof a === 'string' ? (SITE_ARI.exec(a)?.[1] ?? []) : [])))];
   const orgId = claims['https://atlassian.com/orgId'];
-  return { cloudIds, ...(typeof orgId === 'string' && orgId ? { orgId } : {}) };
+  const sub = claims['sub'];
+  return {
+    cloudIds,
+    ...(typeof orgId === 'string' && orgId ? { orgId } : {}),
+    ...(typeof sub === 'string' && sub ? { accountId: sub } : {}),
+  };
+}
+
+/** The display name of the account an Atlassian token belongs to, from `/me`. */
+export async function fetchAtlassianName(token: string, accountId: string, fetchFn: FetchFn = fetch): Promise<string | undefined> {
+  const res = await fetchFn(ATLASSIAN_ME, {
+    headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
+    // The token must never follow a redirect to another host.
+    redirect: 'error',
+    signal: AbortSignal.timeout(15_000),
+  });
+  const text = await readTextLimited(res, 256 * 1024);
+  if (!res.ok) throw new HttpError(ATLASSIAN_ME, res.status, text);
+  const me = parseJson<{ account_id?: unknown; name?: unknown }>(text, ATLASSIAN_ME);
+  // Only trust a profile for the same account as the token.
+  if (me.account_id !== accountId || typeof me.name !== 'string' || !me.name.trim()) return undefined;
+  return me.name.trim().slice(0, 200);
 }
 
 /** The cloud id of an Atlassian site, from its public tenant_info. */
@@ -144,30 +173,54 @@ export async function identifySite(
 
   const stored = await sign.storedSite();
   const storedValid = stored?.cloudId !== undefined && claims.cloudIds.includes(stored.cloudId);
-  if (storedValid && (!host || stored.host === host)) return stored;
-
   let site: SiteIdentity;
-  if (host) {
+  let changed = false;
+  if (storedValid && (!host || stored.host === host)) {
+    site = stored;
+  } else if (host) {
     const cloudId = await lookupCloudId(host, fetchFn);
     if (!claims.cloudIds.includes(cloudId)) {
       throw new SiteMismatchError(host, { cloudId: claims.cloudIds[0]!, ...(claims.orgId ? { orgId: claims.orgId } : {}) });
     }
-    site = { host, cloudId };
+    site = { host, cloudId, ...(claims.orgId ? { orgId: claims.orgId } : {}) };
+    changed = true;
   } else {
-    site = { cloudId: claims.cloudIds[0]! };
+    site = { cloudId: claims.cloudIds[0]!, ...(claims.orgId ? { orgId: claims.orgId } : {}) };
+    changed = true;
   }
-  if (claims.orgId) site.orgId = claims.orgId;
-  await sign.saveSite(site);
-  return site;
+  const withAccount = await addAccount(site, token, claims.accountId, fetchFn);
+  if (changed || withAccount !== site) await sign.saveSite(withAccount);
+  return withAccount;
+}
+
+/** Records the account once per sign-in: its id from the token, its name from `/me` (best effort). */
+async function addAccount(site: SiteIdentity, token: string, accountId: string | undefined, fetchFn: FetchFn): Promise<SiteIdentity> {
+  if (!accountId || site.accountId === accountId) return site;
+  const { accountName: _old, ...rest } = site;
+  const name = await fetchAtlassianName(token, accountId, fetchFn).catch(() => undefined);
+  return { ...rest, accountId, ...(name ? { accountName: name } : {}) };
 }
 
 /** Records a site named at login (no configured site) after checking it against the token. */
 export async function confirmSite(sign: SiteStore, host: string, fetchFn: FetchFn = fetch): Promise<SiteIdentity> {
-  const claims = atlassianTokenSites(await sign.accessToken());
+  const token = await sign.accessToken();
+  const claims = atlassianTokenSites(token);
   if (!claims?.cloudIds.length) throw new Error('This sign-in does not name an Atlassian site');
   const cloudId = await lookupCloudId(host, fetchFn);
   if (!claims.cloudIds.includes(cloudId)) throw new SiteMismatchError(host, { cloudId: claims.cloudIds[0]! });
-  const site: SiteIdentity = { host, cloudId, ...(claims.orgId ? { orgId: claims.orgId } : {}) };
+  const stored = await sign.storedSite();
+  // Keep an account already recorded for this token; addAccount fills it in otherwise.
+  const known =
+    stored?.accountId && stored.accountId === claims.accountId
+      ? { accountId: stored.accountId, ...(stored.accountName ? { accountName: stored.accountName } : {}) }
+      : {};
+  const site = await addAccount({ host, cloudId, ...(claims.orgId ? { orgId: claims.orgId } : {}), ...known }, token, claims.accountId, fetchFn);
   await sign.saveSite(site);
   return site;
+}
+
+/** "Name (account id)" or the id alone. */
+export function describeAccount(site: SiteIdentity | undefined): string | undefined {
+  if (!site?.accountId) return undefined;
+  return site.accountName ? `${site.accountName} (${site.accountId})` : site.accountId;
 }

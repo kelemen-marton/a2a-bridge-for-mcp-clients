@@ -1,4 +1,5 @@
 /** Small JSON-over-fetch helpers shared by the card, OAuth and A2A modules. */
+import { DEFAULT_RETRY, withRetries, type RetryPolicy } from './retry.ts';
 import { oneLine } from './text.ts';
 
 export type FetchFn = typeof fetch;
@@ -103,13 +104,18 @@ async function readJson<T>(res: Response, url: string): Promise<T> {
 }
 
 /** GET for public metadata. Redirects are followed (only to HTTPS) unless `redirect: 'error'`. */
-export async function getJson<T>(url: string, fetchFn: FetchFn = fetch, { redirect }: { redirect?: 'error' } = {}): Promise<T> {
+export async function getJson<T>(
+  url: string,
+  fetchFn: FetchFn = fetch,
+  { redirect, retry = DEFAULT_RETRY }: { redirect?: 'error'; retry?: RetryPolicy } = {},
+): Promise<T> {
   assertSecureUrl(url, 'Metadata URL');
-  const res = await fetchFn(url, {
-    headers: { accept: 'application/json' },
-    signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
-    ...(redirect ? { redirect } : {}),
-  });
+  const signal = AbortSignal.timeout(DEFAULT_TIMEOUT_MS);
+  // A GET is safe to repeat: retried on network errors, 429 and 502-504.
+  const res = await withRetries(
+    () => fetchFn(url, { headers: { accept: 'application/json' }, signal, ...(redirect ? { redirect } : {}) }),
+    { idempotent: true, signal, label: url, policy: retry },
+  );
   if (res.redirected && res.url) assertSecureUrl(res.url, 'Redirected metadata URL');
   return readJson<T>(res, url);
 }

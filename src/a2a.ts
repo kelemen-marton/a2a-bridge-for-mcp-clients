@@ -5,6 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { isV1, type Endpoint, type ProtocolVersion } from './card.ts';
 import { assertSecureUrl, HttpError, parseJson, readTextLimited, sameOrigin, type FetchFn } from './http.ts';
+import { DEFAULT_RETRY, withRetries, type RetryPolicy } from './retry.ts';
 import { oneLine } from './text.ts';
 import { log } from './log.ts';
 import { sseData } from './sse.ts';
@@ -573,6 +574,8 @@ export interface A2AClientOptions {
   quirks?: Quirks;
   /** Name used in log messages. */
   label?: string;
+  /** Retry behaviour (tests shorten the waits). */
+  retry?: Partial<RetryPolicy>;
 }
 
 export class A2AClient {
@@ -584,6 +587,7 @@ export class A2AClient {
   readonly #methods: Methods;
   readonly #quirks: Quirks;
   readonly #label: string;
+  readonly #retry: RetryPolicy;
   #nextId = 1;
   #hintedDeltas = false;
 
@@ -599,6 +603,7 @@ export class A2AClient {
     this.#methods = methodsFor(endpoint.version);
     this.#quirks = opts.quirks ?? {};
     this.#label = opts.label ?? endpoint.url;
+    this.#retry = { ...DEFAULT_RETRY, ...opts.retry };
   }
 
   async sendMessage(msg: OutgoingMessage, routing: Routing = {}): Promise<SendResult> {
@@ -686,13 +691,22 @@ export class A2AClient {
     routing: Routing,
   ): Promise<Response> {
     const target = this.#target(params, routing);
-    if (!this.#auth) return this.#post(method, target, accept, signal, this.#headers);
+    // Reading or cancelling a task is safe to repeat; sending a message is retried only on 429.
+    const idempotent = method === this.#methods.get || method === this.#methods.cancel;
+    const post = (credentials: Record<string, string>): Promise<Response> =>
+      withRetries(() => this.#post(method, target, accept, signal, credentials), {
+        idempotent,
+        signal,
+        label: `${this.#label} ${method}`,
+        policy: this.#retry,
+      });
+    if (!this.#auth) return post(this.#headers);
     const token = await this.#auth.accessToken();
-    const res = await this.#post(method, target, accept, signal, { authorization: `Bearer ${token}` });
+    const res = await post({ authorization: `Bearer ${token}` });
     if (res.status !== 401) return res;
     await res.body?.cancel();
     const renewed = (await this.#auth.renew(token)).accessToken;
-    return this.#post(method, target, accept, signal, { authorization: `Bearer ${renewed}` });
+    return post({ authorization: `Bearer ${renewed}` });
   }
 
   /** Resolves where a request goes and what routing travels with it. */

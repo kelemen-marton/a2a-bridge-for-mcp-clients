@@ -326,7 +326,7 @@ export async function startCallbackServer(
       .writeHead(ok ? 200 : 400, { 'content-type': 'text/html; charset=utf-8', connection: 'close' })
       .end(
         ok
-          ? callbackPage('Signed in to Rovo', 'You can close this tab and return to your MCP client.')
+          ? callbackPage('Signed in', 'You can close this tab and return to your MCP client.')
           : callbackPage('Sign-in failed', 'Check the terminal running the bridge for details.'),
       );
     if (ok) settle(undefined, authCode);
@@ -361,6 +361,12 @@ export function openBrowser(url: string): void {
   }
 }
 
+/**
+ * How sign-in URLs are opened. Replaceable so end-to-end tests can play the
+ * browser; the bridge itself always uses the system opener.
+ */
+export const browser = { open: openBrowser };
+
 // ---------------------------------------------------------------- Session
 
 export interface OAuthSessionOptions {
@@ -387,7 +393,7 @@ export class OAuthSession {
 
   constructor(as: AuthServer, opts: OAuthSessionOptions) {
     this.as = as;
-    this.#opts = { fetchFn: fetch, openBrowser, authorizeParams: {}, ...opts };
+    this.#opts = { fetchFn: fetch, openBrowser: (url) => browser.open(url), authorizeParams: {}, ...opts };
   }
 
   async accessToken(): Promise<string> {

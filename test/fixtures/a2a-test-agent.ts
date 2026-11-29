@@ -32,6 +32,8 @@ export interface TestAgent {
   openUrl: string;
   /** JSON-RPC endpoint requiring `X-Api-Key: TEST_API_KEY`. */
   keyedUrl: string;
+  /** JSON-RPC endpoint requiring a bearer token from the `oauth` option's authorization server. */
+  oauthUrl: string;
   close(): Promise<void>;
 }
 
@@ -247,14 +249,26 @@ function card(url: string): AgentCard {
 }
 
 /** Starts the agent on a free loopback port. `slowMs` sets how long the "slow" scenario takes. */
-export async function startTestAgent({ slowMs = 1_500 } = {}): Promise<TestAgent> {
+/** An OAuth-protected endpoint (`/oauth`): RFC 9728 metadata naming `issuer`, and a token check. */
+export interface TestAgentOAuth {
+  issuer: string;
+  isValid(token: string): boolean;
+}
+
+export async function startTestAgent({ slowMs = 1_500, oauth }: { slowMs?: number; oauth?: TestAgentOAuth } = {}): Promise<TestAgent> {
   const app = express();
   const server: Server = await new Promise((resolve) => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
   });
   const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
-  for (const path of ['/a2a', '/keyed']) {
+  if (oauth) {
+    app.get('/.well-known/oauth-protected-resource/oauth', (_req, res) => {
+      res.json({ resource: `${baseUrl}/oauth`, authorization_servers: [oauth.issuer], bearer_methods_supported: ['header'] });
+    });
+  }
+
+  for (const path of ['/a2a', '/keyed', '/oauth']) {
     const handler = new DefaultRequestHandler(card(`${baseUrl}${path}`), new InMemoryTaskStore(), new TestExecutor(slowMs));
     const rpc = jsonRpcHandler({ requestHandler: handler, userBuilder: UserBuilder.noAuthentication, legacyCompat: { enabled: true } });
     if (path === '/a2a') app.use(`/${AGENT_CARD_PATH}`, agentCardHandler({ agentCardProvider: handler }));
@@ -262,6 +276,16 @@ export async function startTestAgent({ slowMs = 1_500 } = {}): Promise<TestAgent
       if (path === '/keyed' && req.get('x-api-key') !== TEST_API_KEY) {
         res.status(401).json({ error: 'missing or wrong X-Api-Key' });
         return;
+      }
+      if (path === '/oauth') {
+        const token = /^Bearer (.+)$/.exec(req.get('authorization') ?? '')?.[1];
+        if (!oauth || !token || !oauth.isValid(token)) {
+          res
+            .status(401)
+            .set('www-authenticate', `Bearer resource_metadata="${baseUrl}/.well-known/oauth-protected-resource/oauth"`)
+            .json({ error: 'invalid_token' });
+          return;
+        }
       }
       void rpc(req, res, next);
     });
@@ -272,6 +296,7 @@ export async function startTestAgent({ slowMs = 1_500 } = {}): Promise<TestAgent
     cardUrl: `${baseUrl}/${AGENT_CARD_PATH}`,
     openUrl: `${baseUrl}/a2a`,
     keyedUrl: `${baseUrl}/keyed`,
+    oauthUrl: `${baseUrl}/oauth`,
     close: () =>
       new Promise<void>((resolve, reject) => {
         server.closeAllConnections();

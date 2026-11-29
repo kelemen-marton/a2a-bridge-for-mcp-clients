@@ -1,10 +1,10 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.kmarcee/a2a-bridge-for-mcp-clients",
+  "name": "io.github.kelemen-marton/a2a-bridge-for-mcp-clients",
   "title": "A2A Bridge for MCP Clients",
   "description": "Talk to A2A agents (Atlassian Rovo and others) from any MCP client.",
   "repository": {
-    "url": "https://github.com/kmarcee/a2a-bridge-for-mcp-clients",
+    "url": "https://github.com/kelemen-marton/a2a-bridge-for-mcp-clients",
     "source": "github"
   },
   "version": "0.2.0",

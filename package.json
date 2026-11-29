@@ -2,7 +2,7 @@
   "name": "a2a-bridge-for-mcp-clients",
   "version": "0.2.0",
   "description": "Local stdio MCP server that lets MCP clients talk to A2A agents, with an Atlassian Rovo preset",
-  "mcpName": "io.github.kmarcee/a2a-bridge-for-mcp-clients",
+  "mcpName": "io.github.kelemen-marton/a2a-bridge-for-mcp-clients",
   "keywords": [
     "mcp",
     "mcp-server",
@@ -14,13 +14,13 @@
     "atlassian",
     "rovo"
   ],
-  "homepage": "https://github.com/kmarcee/a2a-bridge-for-mcp-clients#readme",
+  "homepage": "https://github.com/kelemen-marton/a2a-bridge-for-mcp-clients#readme",
   "bugs": {
-    "url": "https://github.com/kmarcee/a2a-bridge-for-mcp-clients/issues"
+    "url": "https://github.com/kelemen-marton/a2a-bridge-for-mcp-clients/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/kmarcee/a2a-bridge-for-mcp-clients.git"
+    "url": "git+https://github.com/kelemen-marton/a2a-bridge-for-mcp-clients.git"
   },
   "license": "MIT",
   "author": "Márton Kelemen",

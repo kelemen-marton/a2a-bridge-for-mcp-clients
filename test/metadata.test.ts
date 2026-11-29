@@ -21,7 +21,7 @@ describe('release metadata', () => {
 
     // The registry verifies npm ownership through mcpName.
     assert.equal(pkg.mcpName, server.name);
-    assert.match(server.name, /^io\.github\.kmarcee\//);
+    assert.match(server.name, /^io\.github\.kelemen-marton\//);
 
     assert.equal(server.title, DISPLAY_NAME);
     assert.equal(server.description, DESCRIPTION);

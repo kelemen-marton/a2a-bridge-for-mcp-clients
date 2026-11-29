@@ -24,4 +24,4 @@ First public release.
 - Agent answers are wrapped as untrusted content, and their IDs come back in a separate block.
 - Profile secrets are read only from `A2A_BRIDGE_SECRET_*` environment variables and never written to disk.
 
-[0.2.0]: https://github.com/kmarcee/a2a-bridge-for-mcp-clients/releases/tag/v0.2.0
+[0.2.0]: https://github.com/kelemen-marton/a2a-bridge-for-mcp-clients/releases/tag/v0.2.0

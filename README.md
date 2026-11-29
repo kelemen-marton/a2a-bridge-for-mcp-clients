@@ -183,7 +183,7 @@ GitHub Actions (`.github/workflows/ci.yml`) runs the typecheck, the unit tests, 
 
 It skips any step whose result already exists, so a failed run can be re-run.
 
-One-time setup: on npmjs.com, add a trusted publisher for this package (GitHub Actions, repository `kmarcee/a2a-bridge-for-mcp-clients`, workflow `release.yml`, environment `release`), and then disallow token-based publishing. If npm only allows that for an existing package, publish the first version from your machine with `npm publish --access public`. The tag run then skips npm and completes the other steps.
+One-time setup: on npmjs.com, add a trusted publisher for this package (GitHub Actions, repository `kelemen-marton/a2a-bridge-for-mcp-clients`, workflow `release.yml`, environment `release`), and then disallow token-based publishing. If npm only allows that for an existing package, publish the first version from your machine with `npm publish --access public`. The tag run then skips npm and completes the other steps.
 
 ## Trademarks
 

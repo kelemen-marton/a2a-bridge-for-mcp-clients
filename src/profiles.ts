@@ -7,7 +7,7 @@
 import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
 import { assertSecureUrl } from './http.ts';
-import { normaliseSite } from './sites.ts';
+import { normaliseSite, sampleEndpoint } from './sites.ts';
 
 export const DEFAULT_AGENT = 'rovo';
 
@@ -166,7 +166,8 @@ const ProfileSchema = z
     cardUrl: secureUrl.optional(),
     /** For agents without a public card: the JSON-RPC endpoint and its protocol version. */
     endpoint: z
-      .object({ url: secureUrl, version: z.enum(['0.3', '1.0', '1.1']) })
+      // `{site}` and `{cloudId}` make it per site (filled for each of the agent's sites).
+      .object({ url: z.string().refine((u) => secureUrl.safeParse(sampleEndpoint(u)).success, 'must be an https URL (http only for loopback hosts); {site} and {cloudId} may be used'), version: z.enum(['0.3', '1.0', '1.1']) })
       .strict()
       .optional(),
     /** Overrides the card's `capabilities.streaming`. */

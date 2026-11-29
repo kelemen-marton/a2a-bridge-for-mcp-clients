@@ -23,12 +23,16 @@ describe('version selection', () => {
       stream: 'message/stream',
       get: 'tasks/get',
       cancel: 'tasks/cancel',
+      extendedCard: 'agent/getAuthenticatedExtendedCard',
+      subscribe: 'tasks/resubscribe',
     });
     assert.deepEqual(methodsFor('1.0'), {
       send: 'SendMessage',
       stream: 'SendStreamingMessage',
       get: 'GetTask',
       cancel: 'CancelTask',
+      extendedCard: 'GetExtendedAgentCard',
+      subscribe: 'SubscribeToTask',
     });
   });
 

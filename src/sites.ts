@@ -146,6 +146,32 @@ export function isAtlassianIssuer(issuer: string): boolean {
   }
 }
 
+/** Placeholders an endpoint URL may contain, filled per site (e.g. Forge `apiRoute` URLs). */
+const ENDPOINT_PLACEHOLDER = /\{(site|cloudId)\}/g;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+export const isEndpointTemplate = (url: string): boolean => /\{(site|cloudId)\}/.test(url);
+
+/**
+ * Fills `{site}` (the hostname) and `{cloudId}` (from the site's public
+ * tenant_info) into an endpoint URL, e.g. a Forge app REST API:
+ * `https://api.atlassian.com/svc/jira/{cloudId}/apps/<app-id>_<env-id>/a2a` or
+ * `https://{site}/gateway/api/svc/jira/apps/<app-id>_<env-id>/a2a`.
+ * Both values are validated, so they cannot change the URL's structure.
+ */
+export async function fillEndpoint(template: string, host: string | undefined, fetchFn: FetchFn = fetch): Promise<string> {
+  if (!isEndpointTemplate(template)) return template;
+  if (!host) throw new Error('This endpoint is per site ({site} or {cloudId}); choose a site');
+  if (normaliseSite(host) !== host) throw new Error(`${host} is not a site hostname`);
+  const cloudId = template.includes('{cloudId}') ? await lookupCloudId(host, fetchFn) : undefined;
+  if (cloudId !== undefined && !UUID.test(cloudId)) throw new Error(`${host} reported an unexpected cloud id`);
+  return template.replace(ENDPOINT_PLACEHOLDER, (_, key: string) => (key === 'site' ? host : cloudId!));
+}
+
+/** A template filled with sample values, to validate its shape when the profile is loaded. */
+export const sampleEndpoint = (template: string): string =>
+  template.replace(ENDPOINT_PLACEHOLDER, (_, key: string) => (key === 'site' ? 'example.atlassian.net' : '00000000-0000-4000-8000-000000000000'));
+
 export class SiteMismatchError extends Error {
   constructor(expected: string, actual: SiteIdentity) {
     super(

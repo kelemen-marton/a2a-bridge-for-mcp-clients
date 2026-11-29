@@ -395,3 +395,31 @@ describe('account', () => {
     assert.equal(calls.length, 1);
   });
 });
+
+describe('per-site endpoint templates (Forge apiRoute)', () => {
+  it('fills {cloudId} from tenant_info and {site} from the hostname', async () => {
+    const { fillEndpoint } = await import('../src/sites.ts');
+    const { fetchFn } = tenantFetch();
+    assert.equal(
+      await fillEndpoint('https://api.atlassian.com/svc/jira/{cloudId}/apps/app_env/a2a', 'abc.atlassian.net', fetchFn),
+      `https://api.atlassian.com/svc/jira/${ABC}/apps/app_env/a2a`,
+    );
+    assert.equal(await fillEndpoint('https://{site}/gateway/api/svc/jira/apps/app_env/a2a', 'xyz.atlassian.net', fetchFn), 'https://xyz.atlassian.net/gateway/api/svc/jira/apps/app_env/a2a');
+    assert.equal(await fillEndpoint('https://agent.example/a2a', undefined, fetchFn), 'https://agent.example/a2a');
+    await assert.rejects(fillEndpoint('https://{site}/a2a', undefined, fetchFn), /per site .*choose a site/);
+    await assert.rejects(fillEndpoint('https://{site}/a2a', '127.0.0.1', fetchFn), /not a site hostname/);
+  });
+
+  it('accepts templates in profiles and needs a site to connect', async () => {
+    const profiles = parseProfiles({
+      agents: { app: { endpoint: { url: 'https://api.atlassian.com/svc/jira/{cloudId}/apps/a_e/a2a', version: '1.0' }, auth: { type: 'none' } } },
+    });
+    assert.throws(() => parseProfiles({ agents: { app: { endpoint: { url: 'http://{site}/a2a', version: '1.0' }, auth: { type: 'none' } } } }), /https/);
+    const config = loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: '/nonexistent' });
+    const app = profiles.agents.get('app')!;
+    await assert.rejects(connect(app, config, tenantFetch().fetchFn, {}), /choose a site/);
+    app.sites.push('abc.atlassian.net');
+    const bridge = await connect(app, config, tenantFetch().fetchFn, {}, 'abc.atlassian.net');
+    assert.equal(bridge.endpoint.url, `https://api.atlassian.com/svc/jira/${ABC}/apps/a_e/a2a`);
+  });
+});

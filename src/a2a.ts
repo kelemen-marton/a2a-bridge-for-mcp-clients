@@ -18,12 +18,16 @@ export interface Methods {
   stream: string;
   get: string;
   cancel: string;
+  /** The authenticated (extended) agent card. */
+  extendedCard: string;
+  /** Re-attach to a running task's stream. */
+  subscribe: string;
 }
 
 export function methodsFor(version: ProtocolVersion): Methods {
   return isV1(version)
-    ? { send: 'SendMessage', stream: 'SendStreamingMessage', get: 'GetTask', cancel: 'CancelTask' }
-    : { send: 'message/send', stream: 'message/stream', get: 'tasks/get', cancel: 'tasks/cancel' };
+    ? { send: 'SendMessage', stream: 'SendStreamingMessage', get: 'GetTask', cancel: 'CancelTask', extendedCard: 'GetExtendedAgentCard', subscribe: 'SubscribeToTask' }
+    : { send: 'message/send', stream: 'message/stream', get: 'tasks/get', cancel: 'tasks/cancel', extendedCard: 'agent/getAuthenticatedExtendedCard', subscribe: 'tasks/resubscribe' };
 }
 
 /**
@@ -662,6 +666,11 @@ export class A2AClient {
     return unwrapTask(await this.call(this.#methods.get, { id }, routing, timeoutMs));
   }
 
+  /** The authenticated, extended agent card (A2A `GetExtendedAgentCard`). */
+  async getExtendedCard(routing: Routing = {}): Promise<unknown> {
+    return this.call(this.#methods.extendedCard, {}, routing);
+  }
+
   async cancelTask(id: string, routing: Routing = {}): Promise<NormalisedTask> {
     return unwrapTask(await this.call(this.#methods.cancel, { id }, routing));
   }
@@ -693,7 +702,7 @@ export class A2AClient {
   ): Promise<Response> {
     const target = this.#target(params, routing);
     // Reading or cancelling a task is safe to repeat; sending a message is retried only on 429.
-    const idempotent = method === this.#methods.get || method === this.#methods.cancel;
+    const idempotent = [this.#methods.get, this.#methods.cancel, this.#methods.extendedCard, this.#methods.subscribe].includes(method);
     const post = (credentials: Record<string, string>): Promise<Response> =>
       withRetries(() => this.#post(method, target, accept, signal, credentials), {
         idempotent,

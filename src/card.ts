@@ -47,6 +47,7 @@ export interface AgentCard {
   // v0.3
   url?: string;
   protocolVersion?: string;
+  supportsAuthenticatedExtendedCard?: boolean;
   preferredTransport?: string;
   additionalInterfaces?: Array<{ url?: string; transport?: string }>;
   // v1.0
@@ -55,6 +56,8 @@ export interface AgentCard {
   securitySchemes?: Record<string, SecurityScheme>;
   capabilities?: {
     streaming?: boolean;
+    /** v1.x: an authenticated caller can fetch a fuller card (GetExtendedAgentCard). */
+    extendedAgentCard?: boolean;
     extensions?: Array<{ uri?: string; params?: Record<string, unknown> }>;
   };
   skills?: Array<{
@@ -128,6 +131,27 @@ export function tenantEndpoint(card: AgentCard, tenant: string): Endpoint | unde
     if (endpoint?.tenant === tenant) return endpoint;
   }
   return undefined;
+}
+
+/** Whether a card says an authenticated, extended card is available. */
+export const advertisesExtendedCard = (card: AgentCard): boolean =>
+  card.capabilities?.extendedAgentCard === true || card.supportsAuthenticatedExtendedCard === true;
+
+/**
+ * The card to work with once the extended card is known: its skills,
+ * capabilities and description, but the public card's (or profile's)
+ * interfaces and security schemes, so credentials stay bound to the endpoint
+ * they were signed in for.
+ */
+export function mergeCards(publicCard: AgentCard, extended: AgentCard | undefined): AgentCard {
+  if (!extended) return publicCard;
+  return {
+    ...publicCard,
+    ...(extended.name ? { name: extended.name } : {}),
+    ...(extended.description ? { description: extended.description } : {}),
+    ...(extended.skills ? { skills: extended.skills } : {}),
+    ...(extended.capabilities ? { capabilities: { ...publicCard.capabilities, ...extended.capabilities } } : {}),
+  };
 }
 
 /** URIs of the extensions a card declares in `capabilities.extensions`. */

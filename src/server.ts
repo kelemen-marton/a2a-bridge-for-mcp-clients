@@ -124,6 +124,8 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
    */
   interface Cached {
     bridge: Promise<Bridge>;
+    /** The bridge once connected, for lookups that must not wait or sign in. */
+    ready?: Bridge;
     at: number;
     refreshing?: boolean;
   }
@@ -135,9 +137,14 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
     if (!cached) {
       const entry: Cached = { bridge: open(), at: now() };
       // Only this attempt's own entry is dropped on failure, never a newer one.
-      entry.bridge.catch(() => {
-        if (bridges.get(id) === entry) bridges.delete(id);
-      });
+      entry.bridge.then(
+        (b) => {
+          entry.ready = b;
+        },
+        () => {
+          if (bridges.get(id) === entry) bridges.delete(id);
+        },
+      );
       bridges.set(id, entry);
       return entry.bridge;
     }
@@ -162,7 +169,7 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
             'keeping the current connection. Restart the MCP client to use the new one.',
         );
       } else if (bridges.get(id) === cached) {
-        bridges.set(id, { bridge: Promise.resolve(fresh), at: now() });
+        bridges.set(id, { bridge: Promise.resolve(fresh), ready: fresh, at: now() });
         return;
       }
     } catch (err) {
@@ -208,7 +215,11 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
   // Public agent cards for list_agents, kept for cardTtlMs; a failed fetch is retried next time.
   const cardCache = new Map<string, { card: Promise<AgentCard>; at: number }>();
   const publicCard: CardSource = (profile) => {
-    if (!profile.cardUrl) return Promise.resolve(undefined);
+    if (!profile.cardUrl) {
+      // No public card (e.g. a Forge apiRoute agent): an extended card a connection already fetched.
+      const known = [...bridges.entries()].find(([id, c]) => id.startsWith(`${profile.name}@`) && c.ready?.knownCard())?.[1].ready?.knownCard();
+      return Promise.resolve(known);
+    }
     const url = profile.cardUrl;
     const cached = cardCache.get(url);
     if (cached && now() - cached.at <= config.cardTtlMs) return cached.card;
@@ -380,7 +391,10 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
         const identity = await bridge.identify();
         await checkSingleSite(profile, site, identity);
         const known = recall(profile.name, taskId);
-        const routing = known?.routing ?? (addressed ? planRoute(addressed, { card: profile.cardUrl ? bridge.card : undefined, endpoint: bridge.endpoint }).routing : {});
+        const resolved = addressed && !known ? await bridge.resolved() : undefined;
+        const routing =
+          known?.routing ??
+          (addressed && resolved ? planRoute(addressed, { card: resolved.hasCard ? resolved.card : undefined, endpoint: bridge.endpoint }).routing : {});
         const target = known?.target ?? addressed?.target?.name;
         return formatTask(profile.name, await op(bridge.client, routing), false, { ...(target ? { target } : {}), ...siteMeta(identity) });
       },
@@ -443,11 +457,14 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
         return errorResult(errorMessage(err));
       }
       return run(addressed.profile.name, async (bridge) => {
-        const { profile, client, streaming } = bridge;
+        const { profile, client } = bridge;
         // Which site answers: checked before anything is sent, and shown with the answer.
         const identity = await bridge.identify();
         await checkSingleSite(profile, site, identity);
-        const card = profile.cardUrl ? bridge.card : undefined;
+        // The public card merged with the authenticated extended card, if the agent has one.
+        const resolved = await bridge.resolved();
+        const { streaming } = resolved;
+        const card = resolved.hasCard ? resolved.card : undefined;
         // A follow-up without a target continues the conversation's earlier routing.
         const previous = addressed.target ? undefined : recall(profile.name, taskId, contextId);
         const plan = planRoute(addressed, { card, endpoint: bridge.endpoint });
@@ -460,7 +477,7 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
         // A skill applies to this message only; it is not remembered for follow-ups.
         let skillPlan: SkillPlan | undefined;
         if (skill) {
-          skillPlan = planSkill({ skill, ...(input ? { input } : {}) }, { card: bridge.card, endpoint: bridge.endpoint, text: plan.text });
+          skillPlan = planSkill({ skill, ...(input ? { input } : {}) }, { card: resolved.card, endpoint: bridge.endpoint, text: plan.text });
           for (const note of skillPlan.notes) log(`${profile.name}: ${note}`);
         }
         const routing = skillPlan?.extensions.length
@@ -530,7 +547,10 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
       }
       // The card is the same for every site of an agent.
       const first = profiles.agents.get(profileName ?? profiles.defaultAgent)?.sites[0];
-      return run(profileName, async ({ profile, card, endpoint }) => {
+      return run(profileName, async (bridge) => {
+        const { profile, endpoint } = bridge;
+        // Includes the authenticated extended card when the agent offers one (may sign in).
+        const { card } = await bridge.resolved();
         const catalog = skillCatalog(card);
         const typed = catalog.some((s) => s.input);
         return {

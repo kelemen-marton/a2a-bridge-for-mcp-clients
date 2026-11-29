@@ -2,13 +2,13 @@
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { A2AClient, type Quirks } from './a2a.ts';
-import { fetchAgentCard, oauthHints, selectEndpoint, type AgentCard, type Endpoint } from './card.ts';
+import { advertisesExtendedCard, fetchAgentCard, mergeCards, oauthHints, selectEndpoint, type AgentCard, type Endpoint } from './card.ts';
 import { credentialsFile, type Config } from './config.ts';
 import { assertNoDowngrade, assertSecureUrl, errorMessage, type FetchFn } from './http.ts';
 import { log } from './log.ts';
 import { configuredAuthServer, discoverAuthServer, OAuthSession } from './oauth.ts';
 import { readSecret, ROVO_HOST, type AgentProfile, type Profiles } from './profiles.ts';
-import { atlassianTokenSites, identifySite, isAtlassianIssuer, lookupCloudId, normaliseSite, SiteMismatchError, type SiteIdentity } from './sites.ts';
+import { atlassianTokenSites, fillEndpoint, identifySite, isAtlassianIssuer, lookupCloudId, normaliseSite, SiteMismatchError, type SiteIdentity } from './sites.ts';
 import { AuthStore } from './store.ts';
 
 export interface Bridge {
@@ -28,6 +28,14 @@ export interface Bridge {
    * it is not the configured site, after dropping the wrong tokens.
    */
   identify(): Promise<SiteIdentity | undefined>;
+  /**
+   * The card to work with: the public card merged with the authenticated
+   * extended card when the agent offers one (fetching it may sign in), and the
+   * streaming support that follows. `hasCard` is false when neither exists.
+   */
+  resolved(): Promise<{ card: AgentCard; hasCard: boolean; streaming: boolean }>;
+  /** The merged card if the extended card was already fetched; never signs in. */
+  knownCard(): AgentCard | undefined;
 }
 
 /**
@@ -189,7 +197,8 @@ export async function connect(
 ): Promise<Bridge> {
   if (site && !profile.sites.includes(site)) throw new Error(`Agent "${profile.name}" has no site ${site}`);
   const card: AgentCard = profile.cardUrl ? await fetchAgentCard(profile.cardUrl, fetchFn) : {};
-  const endpoint = profile.endpoint ?? selectEndpoint(card);
+  // A per-site endpoint ({site}/{cloudId}) is filled for this site.
+  const endpoint = profile.endpoint ? { ...profile.endpoint, url: await fillEndpoint(profile.endpoint.url, site, fetchFn) } : selectEndpoint(card);
   assertSecureUrl(endpoint.url, `A2A endpoint of "${profile.name}"`);
   // An endpoint from an HTTPS card must be HTTPS too (no cleartext loopback).
   if (!profile.endpoint && profile.cardUrl) assertNoDowngrade(endpoint.url, profile.cardUrl, `A2A endpoint of "${profile.name}"`);
@@ -248,6 +257,39 @@ export async function connect(
       `${streaming ? 'streaming' : 'polling'}, auth ${auth.type}${quirks.streamDeltasWithoutAppend ? ', delta quirk' : ''})`,
   );
 
+  /**
+   * The extended card is fetched once per connection, after sign-in, when the
+   * public card advertises one or there is no public card (e.g. a Forge
+   * apiRoute endpoint, where every route needs a token). Any failure (say,
+   * method not found) just means there is none.
+   */
+  let extended: Promise<AgentCard | undefined> | undefined;
+  let extendedValue: AgentCard | undefined;
+  const fetchExtended = (): Promise<AgentCard | undefined> => {
+    const wanted = advertisesExtendedCard(card) || (!profile.cardUrl && auth.type !== 'none');
+    extended ??= !wanted
+      ? Promise.resolve(undefined)
+      : client.getExtendedCard().then(
+          (raw) => {
+            extendedValue = typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? (raw as AgentCard) : undefined;
+            return extendedValue;
+          },
+          (err: unknown) => {
+            log(`${profile.name}: no extended agent card (${errorMessage(err)})`);
+            return undefined;
+          },
+        );
+    return extended;
+  };
+  const merged = (ext: AgentCard | undefined) => {
+    const effective = mergeCards(card, ext);
+    return {
+      card: effective,
+      hasCard: Boolean(profile.cardUrl) || ext !== undefined,
+      streaming: profile.streaming ?? (ext ? effective.capabilities?.streaming === true : streaming),
+    };
+  };
+
   const session = oauth;
   const identify = async (): Promise<SiteIdentity | undefined> => {
     // Token claims are only read for Atlassian's authorization server (and only then is /me called).
@@ -260,5 +302,17 @@ export async function connect(
       throw err;
     }
   };
-  return { profile, ...(site ? { site } : {}), card, endpoint, streaming, quirks, ...(oauth ? { oauth } : {}), client, identify };
+  return {
+    profile,
+    ...(site ? { site } : {}),
+    card,
+    endpoint,
+    streaming,
+    quirks,
+    ...(oauth ? { oauth } : {}),
+    client,
+    identify,
+    resolved: async () => merged(await fetchExtended()),
+    knownCard: () => (extendedValue ? mergeCards(card, extendedValue) : undefined),
+  };
 }

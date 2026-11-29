@@ -199,7 +199,10 @@ class TestExecutor implements AgentExecutor {
   }
 }
 
-function card(url: string): AgentCard {
+/** Skills only the authenticated (extended) card of the OAuth endpoint lists. */
+export const EXTENDED_SKILL = 'members-only';
+
+function card(url: string, { extended = false } = {}): AgentCard {
   return {
     name: 'Bridge Test Agent',
     description: 'Local agent for testing the A2A bridge.',
@@ -228,7 +231,7 @@ function card(url: string): AgentCard {
           },
         },
       ],
-      extendedAgentCard: false,
+      extendedAgentCard: extended,
     },
     securitySchemes: {},
     securityRequirements: [],
@@ -281,7 +284,27 @@ export async function startTestAgent({ slowMs = 1_500, oauth }: { slowMs?: numbe
   }
 
   for (const path of ['/a2a', '/keyed', '/oauth']) {
-    const handler = new DefaultRequestHandler(card(`${baseUrl}${path}`), new InMemoryTaskStore(), new TestExecutor(slowMs));
+    // The OAuth endpoint has no public card; signed-in callers get an extended one with an extra skill.
+    const extended = path === '/oauth';
+    const publicCard = card(`${baseUrl}${path}`, { extended });
+    const extendedCard: AgentCard = {
+      ...publicCard,
+      name: 'Bridge Test Agent (members)',
+      capabilities: { ...publicCard.capabilities!, streaming: false },
+      skills: [
+        ...publicCard.skills,
+        { id: EXTENDED_SKILL, name: 'Members only', description: 'Listed only on the extended card.', tags: [], examples: [], inputModes: [], outputModes: [], securityRequirements: [] },
+      ],
+    };
+    const handler = new DefaultRequestHandler(
+      publicCard,
+      new InMemoryTaskStore(),
+      new TestExecutor(slowMs),
+      undefined,
+      undefined,
+      undefined,
+      extended ? async () => extendedCard : undefined,
+    );
     const rpc = jsonRpcHandler({ requestHandler: handler, userBuilder: UserBuilder.noAuthentication, legacyCompat: { enabled: true } });
     if (path === '/a2a') app.use(`/${AGENT_CARD_PATH}`, agentCardHandler({ agentCardProvider: handler }));
     app.use(path, (req, res, next) => {

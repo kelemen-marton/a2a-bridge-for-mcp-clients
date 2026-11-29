@@ -17,7 +17,7 @@ import { credentialsFile, loadConfig, type Config } from '../src/config.ts';
 import { browser } from '../src/oauth.ts';
 import { parseProfiles } from '../src/profiles.ts';
 import { createServer } from '../src/server.ts';
-import { startTestAgent, type TestAgent } from './fixtures/a2a-test-agent.ts';
+import { EXTENDED_SKILL, startTestAgent, type TestAgent } from './fixtures/a2a-test-agent.ts';
 import { startMockAuthServer, type MockAuthServer } from './fixtures/mock-auth-server.ts';
 
 let as: MockAuthServer;
@@ -55,7 +55,7 @@ before(async () => {
     A2A_BRIDGE_LOGIN_TIMEOUT_MS: '10000',
   });
   const profiles = parseProfiles({
-    agents: { secure: { endpoint: { url: agent.oauthUrl, version: '1.0' }, streaming: true, auth: { type: 'oauth', scopes: ['agent'] } } },
+    agents: { secure: { endpoint: { url: agent.oauthUrl, version: '1.0' }, auth: { type: 'oauth', scopes: ['agent'] } } },
   });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   client = new Client({ name: 'e2e', version: '0' });
@@ -103,6 +103,15 @@ describe('OAuth end to end', () => {
     assert.equal(as.counts.refreshes, 1);
     assert.equal(as.counts.authorizations, 1, 'no new browser sign-in');
     assert.notEqual((await saved()).tokens?.refreshToken, before, 'the rotated refresh token is saved');
+  });
+
+  it('reads skills and streaming from the authenticated extended card (no public card)', async () => {
+    const result = (await client.callTool({ name: 'get_agent_skills', arguments: {} })) as CallToolResult;
+    const text = result.content.map((c) => (c.type === 'text' ? c.text : '')).join('\n');
+    assert.match(text, new RegExp(`- ${EXTENDED_SKILL} \\(Members only\\)`));
+    assert.match(text, /skills: 3/);
+    // The extended card says no streaming; the profile left streaming unset, so the ask polls and still answers.
+    assert.match((await ask('polled')).text, /Echo: polled/);
   });
 
   it('signs in again when access was revoked, reusing the registered client', async () => {

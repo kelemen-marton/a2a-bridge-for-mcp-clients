@@ -5,6 +5,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { loadConfig } from '../src/config.ts';
 import { parseProfiles } from '../src/profiles.ts';
 import { createServer } from '../src/server.ts';
+import { helpText, TOOLS } from '../src/help.ts';
 
 async function connectClient(profiles = parseProfiles({ agents: { rovo: { preset: 'rovo' } } })) {
   const server = createServer(loadConfig({ XDG_CONFIG_HOME: '/nonexistent' }), profiles);
@@ -50,6 +51,18 @@ describe('MCP server', () => {
     const result = await client.callTool({ name: 'ask_agent', arguments: { message: 'hi', input: { a: 1 } } });
     assert.equal(result.isError, true);
     assert.match(JSON.stringify(result.content), /input needs skill/);
+    await client.close();
+  });
+
+  it('documents exactly the registered tools in the help page', async () => {
+    const client = await connectClient();
+    const { tools } = await client.listTools();
+    assert.deepEqual(TOOLS.map((t) => t.name), tools.map((t) => t.name));
+    const help = helpText(loadConfig({ XDG_CONFIG_HOME: '/cfg' }));
+    for (const tool of tools) assert.match(help, new RegExp(`^  ${tool.name}\\(`, 'm'));
+    assert.match(help, /^Usage: a2a-bridge <command> \[options\]$/m);
+    assert.match(help, /login \[agent\] \[--site <host>\]/);
+    assert.match(help, /profiles +\/cfg\/a2a-bridge-for-mcp-clients\/agents\.json/);
     await client.close();
   });
 

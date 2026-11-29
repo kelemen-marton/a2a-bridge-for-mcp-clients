@@ -1,0 +1,69 @@
+/** The CLI's help page: commands, MCP tools, files and environment variables. */
+import type { Config } from './config.ts';
+import { CLI_NAME, DESCRIPTION, DISPLAY_NAME, REPOSITORY_URL, VERSION } from './meta.ts';
+
+/** The MCP tools the server registers, in order; a test keeps this in step with server.ts. */
+export const TOOLS: ReadonlyArray<{ name: string; params: string; summary: string }> = [
+  {
+    name: 'ask_agent',
+    params: 'message, agent?, target?, site?, skill?, input?, contextId?, taskId?',
+    summary: 'Send a message to an agent and wait for the answer.',
+  },
+  { name: 'list_agents', params: '', summary: 'Agents with their skill names, sites, sign-in state and account.' },
+  { name: 'get_agent_skills', params: 'agent?, target?', summary: "An agent's skills, with input schemas where published." },
+  { name: 'get_agent_task', params: 'taskId, agent?, target?, site?', summary: 'Check a task that was still running.' },
+  { name: 'cancel_agent_task', params: 'taskId, agent?, target?, site?', summary: 'Cancel a running task.' },
+];
+
+const ENV: ReadonlyArray<[string, string]> = [
+  ['A2A_BRIDGE_PROFILES', 'profile file (default: <config dir>/agents.json; missing = Rovo only)'],
+  ['A2A_BRIDGE_CREDENTIALS_DIR', 'saved sign-ins (default: <config dir>/credentials)'],
+  ['A2A_BRIDGE_CALLBACK_PORT', 'OAuth loopback port (default: 33418)'],
+  ['A2A_BRIDGE_ASK_TIMEOUT_MS', 'how long ask_agent waits (default: 180000)'],
+  ['A2A_BRIDGE_REQUEST_TIMEOUT_MS', 'per HTTP request (default: 120000)'],
+  ['A2A_BRIDGE_LOGIN_TIMEOUT_MS', 'browser sign-in (default: 300000)'],
+  ['A2A_BRIDGE_SECRET_*', 'secrets named by profiles (clientSecretEnv, valueEnv)'],
+  ['XDG_CONFIG_HOME', 'base of the config dir (default: ~/.config)'],
+];
+
+const table = (rows: ReadonlyArray<[string, string]>, indent = '  '): string => {
+  const width = Math.max(...rows.map(([left]) => left.length));
+  return rows.map(([left, right]) => `${indent}${left.padEnd(width)}  ${right}`).join('\n');
+};
+
+/** The help page; `config` adds the paths actually in use. */
+export function helpText(config?: Config): string {
+  const commands: Array<[string, string]> = [
+    ['[serve]', 'run the MCP server on stdio (what MCP clients start)'],
+    ['agents', 'list the configured agents and their sites'],
+    ['login [agent] [--site <host>]', 'sign in ahead of time; --site adds or renews a site'],
+    ['logout [agent] [--site <host>]', 'forget saved sign-ins (all of the agent\'s sites without --site)'],
+    ['help, --help, -h', 'show this help'],
+    ['--version, -v', 'print the version'],
+  ];
+  const files: Array<[string, string]> = config
+    ? [
+        ['profiles', config.profilesFile],
+        ['credentials', config.credentialsDir],
+      ]
+    : [];
+  return [
+    `${DISPLAY_NAME} ${VERSION}: ${DESCRIPTION}`,
+    '',
+    `Usage: ${CLI_NAME} <command> [options]`,
+    '',
+    'Commands:',
+    table(commands.map(([c, d]) => [c, d])),
+    '',
+    '[agent] defaults to the default agent (Rovo without a profile file). <host> is a site such as abc.atlassian.net.',
+    '',
+    'MCP tools (used from an MCP client such as Claude):',
+    TOOLS.map((t) => `  ${t.name}(${t.params})\n      ${t.summary}`).join('\n'),
+    ...(files.length ? ['', 'Files:', table(files)] : []),
+    '',
+    'Environment:',
+    table(ENV),
+    '',
+    `Documentation: ${REPOSITORY_URL}#readme`,
+  ].join('\n');
+}

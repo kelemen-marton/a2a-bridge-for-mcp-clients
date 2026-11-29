@@ -7,12 +7,15 @@
  *   <command> agents                         list the configured agents
  *   <command> login [agent] [--site <host>]  sign in to an OAuth agent ahead of time
  *   <command> logout [agent] [--site <host>] forget an agent's stored credentials (all its sites without --site)
+ *   <command> help | --help | -h             show the help page
+ *   <command> --version | -v                 print the version
  */
 import { createInterface } from 'node:readline/promises';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { addSavedSites, connect, type Bridge } from './bridge.ts';
 import { credentialsFile, loadConfig } from './config.ts';
 import { formatError } from './format.ts';
+import { helpText } from './help.ts';
 import { log } from './log.ts';
 import { APP_NAME, CLI_NAME, VERSION } from './meta.ts';
 import { AGENT_NAME, loadProfiles, type AgentProfile, type Profiles } from './profiles.ts';
@@ -82,6 +85,22 @@ async function askSiteHost(bridge: Bridge, identity: SiteIdentity): Promise<Site
 }
 
 async function main(argv: string[]): Promise<void> {
+  const [first] = argv;
+  // Help and version work even with a broken profile file or environment.
+  if (first === 'help' || first === '--help' || first === '-h' || argv.includes('--help')) {
+    let config;
+    try {
+      config = loadConfig();
+    } catch {
+      config = undefined;
+    }
+    process.stdout.write(`${helpText(config)}\n`);
+    return;
+  }
+  if (first === '--version' || first === '-v') {
+    process.stdout.write(`${VERSION}\n`);
+    return;
+  }
   const config = loadConfig();
   const profiles = await loadProfiles(config.profilesFile);
   await addSavedSites(config, profiles);
@@ -146,7 +165,7 @@ async function main(argv: string[]): Promise<void> {
       return;
     }
     default:
-      throw new Error(`Unknown command "${command}". Use serve, agents, login [agent] [--site <host>] or logout [agent] [--site <host>].`);
+      throw new Error(`Unknown command "${command}". Run \`${CLI_NAME} help\` for the commands.`);
   }
 }
 

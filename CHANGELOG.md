@@ -15,7 +15,7 @@ First public release.
 - The A2A client: v0.3 and v1.0, JSON-RPC, SSE streaming with a polling fallback, and follow-ups through `contextId` and `taskId`.
 - OAuth: RFC 9728/8414 discovery, RFC 7591 dynamic client registration, PKCE (S256), loopback redirect, refresh under a cross-process lock, and credentials per agent bound to their issuer, token endpoint and endpoint.
 - An opt-in `streamDeltasWithoutAppend` quirk for agents (such as Rovo) that stream deltas with `append: false`, plus a logged hint when another agent's stream looks like that.
-- CLI commands: `agents`, `login [agent]`, `logout [agent]`. They are available as `a2a-bridge-for-mcp-clients` and the shorter `a2a-bridge`.
+- CLI commands: `agents`, `login [agent] [--site <host>]`, `logout [agent] [--site <host>]`, `help` (`--help`, `-h`) and `--version`. They are available as `a2a-bridge-for-mcp-clients` and the shorter `a2a-bridge`.
 - Agent addressing: profile `targets` are reached through `/name` and `@name` aliases or the `target` parameter of `ask_agent`. The bridge picks the most standard route the agent advertises: another profile (its own card), a v1.0 `tenant`, a declared extension, or else a text instruction. Profile and target `metadata` is added to every message as a last-resort custom channel.
 - v1.0 interface tenants: the bridge sends the selected interface's `tenant` on every request, as the spec requires.
 - Skills: `get_agent_skills` lists an agent's skills and their input schemas, and `ask_agent` takes `skill` and `input`. Structured input is sent as a typed `data` part when the agent declares the proposed Media Type Schemas extension (a2aproject/A2A#2396) and speaks v1.0 or later; otherwise the skill and input go into the message text.

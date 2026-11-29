@@ -252,7 +252,7 @@ Agents may create, edit and delete content with your permissions, and their answ
 | `A2A_BRIDGE_LOGIN_TIMEOUT_MS` | `300000` |
 | `A2A_BRIDGE_SECRET_*` | Secrets referenced by profiles |
 
-Commands: `a2a-bridge [serve]`, `agents`, `login [agent] [--site <host>]`, `logout [agent] [--site <host>]` (without `--site`, `logout` forgets all of the agent's sign-ins).
+Commands: `a2a-bridge [serve]`, `agents`, `login [agent] [--site <host>]`, `logout [agent] [--site <host>]` (without `--site`, `logout` forgets all of the agent's sign-ins), `help` (also `--help`, `-h`: commands, MCP tools, files and environment variables) and `--version`.
 
 ## Development
 

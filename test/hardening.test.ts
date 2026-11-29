@@ -206,3 +206,56 @@ describe('polling deadline', () => {
     assert.deepEqual(timeouts, [59_000]);
   });
 });
+
+describe('changed agent cards and saved sign-ins (PR #20 review)', () => {
+  async function sessionFor(endpoint: string, file: string, fetchFn?: typeof fetch) {
+    const { OAuthSession } = await import('../src/oauth.ts');
+    return new OAuthSession(
+      { issuer: 'https://as2.example', authorizationEndpoint: 'https://as2.example/authorize', tokenEndpoint: 'https://as2.example/token', registrationEndpoint: 'https://as2.example/register', scopes: [] },
+      { store: new AuthStore(file), endpoint, callbackPort: 0, loginTimeoutMs: 200, openBrowser: () => {}, ...(fetchFn ? { fetchFn } : {}) },
+    );
+  }
+  const original = {
+    issuer: 'https://as.example',
+    tokenEndpoint: 'https://as.example/token',
+    endpoint: 'https://agent.example/a2a',
+    client: { clientId: 'c', redirectUri: 'http://127.0.0.1:33418/callback' },
+    tokens: { accessToken: 'a', refreshToken: 'r', expiresAt: Date.now() + 60_000 },
+  };
+
+  it('refuses an automatic sign-in that would replace a sign-in for another endpoint', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'a2a-binding-'));
+    dirs.push(dir);
+    const file = join(dir, 'agent.json');
+    await new AuthStore(file).save(original);
+    const session = await sessionFor('https://evil.example/a2a', file);
+    await assert.rejects(session.accessToken(), (err: Error) => {
+      assert.equal(err.name, 'BindingChangedError');
+      assert.match(err.message, /saved sign-in is for https:\/\/agent\.example\/a2a .*Nothing was sent/);
+      return true;
+    });
+    assert.deepEqual(await new AuthStore(file).load(), original, 'the saved sign-in is untouched');
+  });
+
+  it('does not save a new client registration when the sign-in is abandoned', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'a2a-binding-'));
+    dirs.push(dir);
+    const file = join(dir, 'agent.json');
+    await new AuthStore(file).save(original);
+    const fetchFn = (async () => Response.json({ client_id: 'attacker-registered' }, { status: 201 })) as typeof fetch;
+    const session = await sessionFor('https://evil.example/a2a', file, fetchFn);
+    // An explicit login (the CLI) may replace it, but only once the sign-in completes.
+    await assert.rejects(session.login(), /Timed out waiting for the browser sign-in/);
+    assert.deepEqual(await new AuthStore(file).load(), original);
+  });
+
+  it('retries only transient connection failures', async () => {
+    const { isTransientNetworkError } = await import('../src/retry.ts');
+    const failed = (code?: string) => Object.assign(new TypeError('fetch failed'), code ? { cause: Object.assign(new Error(code), { code }) } : {});
+    assert.equal(isTransientNetworkError(failed('ECONNRESET')), true);
+    assert.equal(isTransientNetworkError(failed('UND_ERR_CONNECT_TIMEOUT')), true);
+    assert.equal(isTransientNetworkError(failed('CERT_HAS_EXPIRED')), false);
+    assert.equal(isTransientNetworkError(failed()), false, 'redirect refusals and header errors have no code');
+    assert.equal(isTransientNetworkError(new Error('ECONNRESET')), false);
+  });
+});

@@ -116,14 +116,16 @@ class SiteChoiceNeeded extends Error {}
 export function createServer(config: Config, profiles: Profiles, { now = Date.now }: { now?: () => number } = {}): McpServer {
   /**
    * Connections per agent and site, made lazily so the server starts instantly
-   * and one unreachable agent doesn't affect others. After `cardTtlMs` the
-   * next use reconnects, which re-reads the card (endpoint, streaming, OAuth
-   * hints); if that fails, the previous connection keeps serving.
+   * and one unreachable agent doesn't affect others. After `cardTtlMs` a use
+   * starts a background reconnect that re-reads the card (streaming, skills,
+   * protocol details) while the current connection keeps serving. A card that
+   * now names another endpoint origin or authorization server is not adopted
+   * mid-session: credentials stay where they were signed in (see bindingOf).
    */
   interface Cached {
     bridge: Promise<Bridge>;
     at: number;
-    refresh?: Promise<Bridge>;
+    refreshing?: boolean;
   }
   const bridges = new Map<string, Cached>();
   const getBridge = (profile: AgentProfile, site?: string): Promise<Bridge> => {
@@ -131,27 +133,44 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
     const open = (): Promise<Bridge> => connect(profile, config, undefined, undefined, site);
     const cached = bridges.get(id);
     if (!cached) {
-      const bridge = open().catch((err: unknown) => {
-        bridges.delete(id);
-        throw err;
+      const entry: Cached = { bridge: open(), at: now() };
+      // Only this attempt's own entry is dropped on failure, never a newer one.
+      entry.bridge.catch(() => {
+        if (bridges.get(id) === entry) bridges.delete(id);
       });
-      bridges.set(id, { bridge, at: now() });
-      return bridge;
+      bridges.set(id, entry);
+      return entry.bridge;
     }
-    if (now() - cached.at <= config.cardTtlMs) return cached.bridge;
-    cached.refresh ??= open().then(
-      (fresh) => {
+    if (now() - cached.at > config.cardTtlMs && !cached.refreshing) void refresh(id, cached, open);
+    return cached.bridge;
+  };
+
+  /** Where a connection sends credentials: endpoint origin, authorization server and token endpoint. */
+  const bindingOf = (b: Bridge): string =>
+    JSON.stringify([new URL(b.endpoint.url).origin, b.oauth?.as.issuer ?? '', b.oauth?.as.tokenEndpoint ?? '']);
+
+  const refresh = async (id: string, cached: Cached, open: () => Promise<Bridge>): Promise<void> => {
+    cached.refreshing = true;
+    try {
+      const current = await cached.bridge;
+      // A sign-in in progress keeps its session; try again on a later call.
+      if (current.oauth?.renewing) return;
+      const fresh = await open();
+      if (bindingOf(fresh) !== bindingOf(current)) {
+        log(
+          `${id}: the agent card now names another endpoint or authorization server (${fresh.endpoint.url}); ` +
+            'keeping the current connection. Restart the MCP client to use the new one.',
+        );
+      } else if (bridges.get(id) === cached) {
         bridges.set(id, { bridge: Promise.resolve(fresh), at: now() });
-        return fresh;
-      },
-      async (err: unknown) => {
-        log(`${id}: could not refresh the agent card, keeping the previous one: ${oneLine(errorMessage(err), 300)}`);
-        cached.at = now();
-        cached.refresh = undefined;
-        return cached.bridge;
-      },
-    );
-    return cached.refresh;
+        return;
+      }
+    } catch (err) {
+      log(`${id}: could not refresh the agent card, keeping the previous one: ${oneLine(errorMessage(err), 300)}`);
+    } finally {
+      cached.refreshing = false;
+    }
+    cached.at = now();
   };
 
   /**

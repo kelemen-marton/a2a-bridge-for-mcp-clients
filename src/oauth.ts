@@ -385,6 +385,14 @@ export interface OAuthSessionOptions {
   openBrowser?: (url: string) => void;
 }
 
+/** The agent's endpoint or authorization server changed since the saved sign-in. */
+export class BindingChangedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'BindingChangedError';
+  }
+}
+
 /** Hands out access tokens, refreshing or running the browser sign-in as needed. */
 export class OAuthSession {
   readonly as: AuthServer;
@@ -426,7 +434,8 @@ export class OAuthSession {
         : saved?.client.redirectUri === callback.redirectUri
           ? saved.client
           : await this.#register(callback.redirectUri);
-      if (!staticClient && client !== saved?.client) await this.#save(this.#record(client));
+      // A new registration is saved together with the tokens, after the sign-in
+      // succeeds: an abandoned sign-in must not overwrite the saved credentials.
 
       const pkce = createPkce();
       const url = buildAuthorizeUrl(this.as, client, pkce, state, this.#opts.authorizeParams);
@@ -470,7 +479,32 @@ export class OAuthSession {
         return undefined;
       }
     });
-    return refreshed ?? this.login();
+    if (refreshed) return refreshed;
+    const other = await this.#otherBinding();
+    if (other) {
+      throw new BindingChangedError(
+        `The saved sign-in is for ${other}, but the agent now names ${this.#opts.endpoint} with authorization server ` +
+          `${this.as.issuer}. Nothing was sent. If you trust the change, sign in again with the CLI \`login\` command.`,
+      );
+    }
+    return this.login();
+  }
+
+  /**
+   * A saved sign-in (with tokens) for another endpoint or authorization server,
+   * e.g. after the agent card changed. Replacing it needs an explicit `login`,
+   * so a changed card can neither overwrite it nor send the user to a new
+   * sign-in page unasked.
+   */
+  async #otherBinding(): Promise<string | undefined> {
+    const raw = await this.#opts.store.load().catch(() => undefined);
+    if (!raw?.tokens || (await this.#load())) return undefined;
+    return `${raw.endpoint ?? 'another endpoint'} (authorization server ${raw.issuer})`;
+  }
+
+  /** Whether a refresh or sign-in is running (a card refresh waits for it). */
+  get renewing(): boolean {
+    return this.#renewal !== undefined;
   }
 
   async #register(redirectUri: string): Promise<ClientRegistration> {

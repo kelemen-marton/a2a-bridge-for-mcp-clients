@@ -10,7 +10,15 @@ const home = mkdtempSync(join(tmpdir(), 'a2a-smoke-'));
 const child = spawn(process.execPath, ['dist/index.js'], {
   stdio: ['pipe', 'pipe', 'inherit'],
   // An empty config dir: the built-in Rovo preset, no network needed for tools/list.
-  env: { ...process.env, XDG_CONFIG_HOME: home, A2A_BRIDGE_PROFILES: join(home, 'none.json') },
+  // A minimal environment: no developer secrets or credential paths reach the server.
+  env: {
+    PATH: process.env.PATH,
+    ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
+    XDG_CONFIG_HOME: home,
+    HOME: home,
+    USERPROFILE: home,
+    A2A_BRIDGE_PROFILES: join(home, 'none.json'),
+  },
 });
 const send = (msg) => child.stdin.write(`${JSON.stringify(msg)}\n`);
 let buffer = '';

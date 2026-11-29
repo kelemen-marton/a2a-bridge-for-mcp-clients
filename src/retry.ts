@@ -1,10 +1,11 @@
 /**
  * Retries with exponential backoff and full jitter, honouring Retry-After.
  *
- * Only requests that are safe to repeat are retried on network errors and
- * 502/503/504. Every request may be retried on 429, which tells the client
- * the server did not process it. A retry never outlives the request's abort
- * signal (its timeout).
+ * Only requests that are safe to repeat are retried on connection failures
+ * and 502/503/504. Message sends are retried on 429 too: rate limiting
+ * normally means the request was not processed, and the retry carries the
+ * same messageId, which lets an agent recognise a duplicate. A retry never
+ * outlives the request's abort signal (its timeout).
  */
 import { log } from './log.ts';
 
@@ -58,12 +59,30 @@ export function backoffMs(retry: number, retryAfter: number | undefined, policy:
   return Math.round(policy.random() * Math.min(policy.maxMs, policy.baseMs * 2 ** (retry - 1)));
 }
 
-/** A failure before any response: connection refused/reset, DNS. Timeouts and aborts are not retried. */
-function isNetworkError(err: unknown): boolean {
-  if (!(err instanceof Error)) return false;
-  if (err.name === 'AbortError' || err.name === 'TimeoutError') return false;
-  // undici reports connection failures as TypeError('fetch failed', { cause }).
-  return err.name === 'TypeError';
+/** Connection-level failures worth another try; TLS, redirect and header errors are not among them. */
+const TRANSIENT_CODES = new Set([
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'ECONNABORTED',
+  'EPIPE',
+  'ETIMEDOUT',
+  'ENETUNREACH',
+  'EHOSTUNREACH',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'UND_ERR_SOCKET',
+  'UND_ERR_CONNECT_TIMEOUT',
+]);
+
+/**
+ * A transient failure before any response: undici reports it as
+ * TypeError('fetch failed') whose `cause` has a system or undici error code.
+ * Timeouts, aborts, certificate errors and refused redirects are not retried.
+ */
+export function isTransientNetworkError(err: unknown): boolean {
+  if (!(err instanceof Error) || err.name !== 'TypeError') return false;
+  const code = (err.cause as { code?: unknown } | undefined)?.code;
+  return typeof code === 'string' && TRANSIENT_CODES.has(code);
 }
 
 /**
@@ -83,7 +102,7 @@ export async function withRetries(
       error = err;
     }
     const last = attempt >= policy.attempts || signal.aborted;
-    const retryable = res ? RETRY_STATUSES.has(res.status) && (idempotent || res.status === 429) : idempotent && isNetworkError(error);
+    const retryable = res ? RETRY_STATUSES.has(res.status) && (idempotent || res.status === 429) : idempotent && isTransientNetworkError(error);
     if (last || !retryable) {
       if (res) return res;
       throw error;

@@ -89,6 +89,9 @@ export function formatError(err: unknown, ctx: ErrorContext = {}): string {
   const Who = who[0]!.toUpperCase() + who.slice(1);
   const cmd = ctx.command ?? 'a2a-bridge';
   const target = `${ctx.agent ? ` ${ctx.agent}` : ''}${ctx.site ? ` --site ${ctx.site}` : ''}`;
+  if (err instanceof Error && err.name === 'BindingChangedError') {
+    return `${message}\n\nTo accept the change, run \`${cmd} login${target}\`.`;
+  }
   if (err instanceof SiteMismatchError) {
     return `${message}\n\nThe wrong sign-in was removed. The next call opens the sign-in page again, or run \`${cmd} login${target}\`.`;
   }

@@ -39,7 +39,8 @@ describe('Retry-After and backoff', () => {
 describe('withRetries', () => {
   it('retries safe requests on network errors and 5xx, then succeeds', async () => {
     waits.length = 0;
-    const s = scripted(new TypeError('fetch failed'), 503, 200);
+    const reset = Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }) });
+    const s = scripted(reset, 503, 200);
     const res = await withRetries(s.send, { idempotent: true, signal: signal(), label: 't', policy: fast });
     assert.equal(res.status, 200);
     assert.equal(s.calls(), 3);
@@ -47,7 +48,8 @@ describe('withRetries', () => {
   });
 
   it('never repeats a message send except on 429', async () => {
-    for (const step of [503, 502, new TypeError('fetch failed')]) {
+    const reset = Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } });
+    for (const step of [503, 502, reset]) {
       const s = scripted(step, 200);
       const outcome = await withRetries(s.send, { idempotent: false, signal: signal(), label: 't', policy: fast }).then(
         (r) => r.status,

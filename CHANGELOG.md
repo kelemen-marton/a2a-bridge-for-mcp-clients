@@ -26,7 +26,7 @@ First public release.
 
 - Retries with exponential backoff and jitter (honouring `Retry-After`) for task reads, cancels and metadata fetches; message sends are retried only on 429.
 - W3C Trace Context: one `traceparent` trace per tool call, shown as `trace:` in the answer's metadata and in log lines; a client-sent `_meta.traceparent` is continued.
-- Agent cards are re-read after `A2A_BRIDGE_CARD_TTL_MS` (default 1 hour).
+- Agent cards are re-read in the background after `A2A_BRIDGE_CARD_TTL_MS` (default 1 hour); a card naming another endpoint origin or authorization server is not adopted mid-session.
 - CI on Windows and macOS as well as Linux; an end-to-end OAuth test against a mock authorization server (discovery, registration, PKCE, refresh rotation, re-login).
 
 ### Security
@@ -37,6 +37,7 @@ First public release.
 - Tokens go only to the endpoint's origin (tenant interfaces elsewhere are skipped). URLs learned from HTTPS sources cannot downgrade to cleartext loopback. Authorization-server metadata must state its issuer.
 - Site lookups follow no redirects, quote no responses and refuse IP literals and local names; an unregistered site name from a tool call is only looked up on `*.atlassian.net` (registered custom domains are unaffected). Token claims are read only for Atlassian sign-ins.
 - Metadata values are single lines, agent error messages are cut to one line, error results to 2,000 characters, and remote text is stripped of control characters before logging.
+- A saved sign-in is never overwritten or replaced by an automatic sign-in when the agent's endpoint or authorization server changed; that needs `login`. New client registrations are saved only after a successful sign-in. Releases run tests in a job without publishing permissions.
 - Lock files carry an owner token and stale locks are broken atomically; moving a sign-in to a site runs under the lock.
 
 [0.2.0]: https://github.com/kelemen-marton/a2a-bridge-for-mcp-clients/releases/tag/v0.2.0

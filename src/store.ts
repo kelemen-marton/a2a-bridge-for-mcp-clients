@@ -1,6 +1,6 @@
 /** Persists the dynamically registered client and its tokens, readable by the current user only. */
 import { randomBytes } from 'node:crypto';
-import { chmod, link, mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { log } from './log.ts';
 import { errorMessage } from './http.ts';
@@ -34,6 +34,8 @@ export interface StoredAuth {
 }
 
 const PRIVATE_FILE = 0o600;
+/** A `.break` file older than this was left by a crashed process. */
+const BREAKER_STALE_MS = 10_000;
 const PRIVATE_DIR = 0o700;
 const isPosix = process.platform !== 'win32';
 
@@ -85,8 +87,8 @@ export class AuthStore {
    * Runs `fn` while holding an exclusive lock file next to the store, so
    * several bridge processes never refresh with the same refresh token.
    * The lock holds a random owner token: only its owner removes it. A lock
-   * older than `staleMs` (a crashed holder) is broken by renaming it away, so
-   * two waiters cannot both break it and then delete each other's new lock.
+   * older than `staleMs` (a crashed holder) is broken by one waiter at a time,
+   * so two waiters cannot both break it and then delete each other's new lock.
    */
   async withLock<T>(fn: () => Promise<T>, { timeoutMs = 30_000, staleMs = 60_000 } = {}): Promise<T> {
     const lock = `${this.file}.lock`;
@@ -105,10 +107,7 @@ export class AuthStore {
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
         const age = await stat(lock).then((s) => Date.now() - s.mtimeMs, () => 0);
-        if (age > staleMs) {
-          await this.#breakStaleLock(lock, staleMs);
-          continue;
-        }
+        if (age > staleMs && (await this.#breakStaleLock(lock, staleMs))) continue;
         if (Date.now() > deadline) throw new Error(`Timed out waiting for ${lock}`);
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
@@ -121,17 +120,30 @@ export class AuthStore {
     }
   }
 
-  /** Renames a stale lock away; if it turns out to be fresh (another waiter's), puts it back. */
-  async #breakStaleLock(lock: string, staleMs: number): Promise<void> {
-    const aside = `${lock}.${process.pid}.${randomBytes(6).toString('hex')}.stale`;
+  /**
+   * Removes a stale lock. Only one process breaks at a time (it holds a
+   * `.break` file) and it re-checks the lock's age just before removing it, so
+   * a fresh lock taken by another waiter is never removed. Returns false when
+   * another process is breaking it.
+   */
+  async #breakStaleLock(lock: string, staleMs: number): Promise<boolean> {
+    const breaker = `${lock}.break`;
     try {
-      await rename(lock, aside);
-    } catch {
-      return; // already broken or replaced by someone else
+      await (await open(breaker, 'wx', PRIVATE_FILE)).close();
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+      // A breaker that crashed leaves its file behind; it only takes milliseconds otherwise.
+      const age = await stat(breaker).then((s) => Date.now() - s.mtimeMs, () => 0);
+      if (age > BREAKER_STALE_MS) await rm(breaker, { force: true });
+      return false;
     }
-    const age = await stat(aside).then((s) => Date.now() - s.mtimeMs, () => Infinity);
-    if (age <= staleMs) await link(aside, lock).catch(() => undefined);
-    await rm(aside, { force: true });
+    try {
+      const age = await stat(lock).then((s) => Date.now() - s.mtimeMs, () => -1);
+      if (age > staleMs) await rm(lock, { force: true });
+      return true;
+    } finally {
+      await rm(breaker, { force: true });
+    }
   }
 
   /** Refuses files owned by someone else; makes group/other-readable files private again. */

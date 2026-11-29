@@ -254,8 +254,9 @@ describe('OAuthSession', () => {
         throw new Error('interactive login started');
       },
     });
-    await assert.rejects(session.accessToken(), /interactive login started/);
-    assert.ok(bodies.every((b) => !b.includes('victim')), 'stored tokens must not be sent anywhere');
+    // Stricter since the PR #20 review: no automatic sign-in at all, so nothing is sent.
+    await assert.rejects(session.accessToken(), (err: Error) => err.name === 'BindingChangedError');
+    assert.deepEqual(bodies, [], 'stored tokens must not be sent anywhere');
   });
 
   it('refreshes once when several processes find the token expired at the same time', async () => {

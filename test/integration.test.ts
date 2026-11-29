@@ -385,13 +385,16 @@ describe('sites (one agent, several sign-ins)', () => {
 });
 
 describe('card refresh', () => {
-  it('re-reads the agent card after the TTL, and keeps the old one if that fails', async () => {
+  it('re-reads the agent card in the background after the TTL, keeping the old one when needed', async () => {
     let clock = 0;
     const fresh = parseProfiles({ agents: { cached: { cardUrl: agent.cardUrl, auth: { type: 'none' } } } });
     const ttlConfig = { ...config, cardTtlMs: 1_000 };
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     const c = new Client({ name: 'ttl', version: '0' });
     await Promise.all([createServer(ttlConfig, fresh, { now: () => clock }).connect(serverTransport), c.connect(clientTransport)]);
+    const settle = async (check: () => boolean): Promise<void> => {
+      for (let i = 0; i < 100 && !check(); i++) await new Promise((r) => setTimeout(r, 20));
+    };
 
     const start = agent.cardFetches();
     await call('ask_agent', { message: 'one' }, c);
@@ -399,12 +402,23 @@ describe('card refresh', () => {
     assert.equal(agent.cardFetches() - start, 1, 'cached within the TTL');
     clock = 1_001;
     assert.match((await call('ask_agent', { message: 'three' }, c)).answer ?? '', /Echo: three/);
-    assert.equal(agent.cardFetches() - start, 2, 'fetched again after the TTL');
+    await settle(() => agent.cardFetches() - start === 2);
+    assert.equal(agent.cardFetches() - start, 2, 'fetched again after the TTL, in the background');
 
-    // An unreachable card: the previous connection keeps answering.
-    fresh.agents.get('cached')!.cardUrl = 'http://127.0.0.1:9/card';
+    // A card that now names another endpoint origin is not adopted mid-session.
+    const profile = fresh.agents.get('cached')!;
+    profile.endpoint = { url: agent.openUrl.replace('127.0.0.1', 'localhost'), version: '1.0' };
     clock = 2_002;
     assert.match((await call('ask_agent', { message: 'four' }, c)).answer ?? '', /Echo: four/);
+    await settle(() => /names another endpoint or authorization server/.test(logged));
+    assert.match(logged, /cached@: the agent card now names another endpoint or authorization server \(http:\/\/localhost:/);
+    delete profile.endpoint;
+
+    // An unreachable card: the previous connection keeps answering.
+    profile.cardUrl = 'http://127.0.0.1:9/card';
+    clock = 3_003;
+    assert.match((await call('ask_agent', { message: 'five' }, c)).answer ?? '', /Echo: five/);
+    await settle(() => /could not refresh the agent card/.test(logged));
     assert.match(logged, /cached@: could not refresh the agent card, keeping the previous one/);
     await c.close();
   });

@@ -195,7 +195,12 @@ Secrets never go in the profile file. `clientSecretEnv` and `valueEnv` name envi
 The `forge-app` entry illustrates a Forge app that exposes A2A JSON-RPC through `apiRoute` (a Forge Preview feature), a design that hasn't been tested end to end against Forge yet:
 
 - **Per site.** An `apiRoute` URL belongs to one site, so the endpoint is a template: `{cloudId}` is filled from each site's public `tenant_info`, or use `https://{site}/gateway/api/svc/jira/apps/<app-id>_<env-id>/a2a` with `{site}`. Each site has its own sign-in (`login forge-app --site abc.atlassian.net`), and a site admin must enable the app's REST APIs in Connected apps first.
-- **No public card.** Every `apiRoute` call needs a token, so after sign-in the bridge asks the agent for its authenticated extended card (`GetExtendedAgentCard`) for skills and capabilities.
+- **No public card.** Every `apiRoute` call needs a token, including a GET, so the card comes after sign-in. The bridge resolves it along a fallback chain, once per connection:
+  1. the profile's `cardUrl`, fetched publicly (only if the app publishes a card elsewhere, e.g. on the vendor's site);
+  2. `<endpoint>/.well-known/agent-card.json`, fetched with the agent's credentials, on the endpoint's origin only and without redirects (an app can serve it with a `GET` `apiRoute` next to `POST /a2a`). A2A's standard location is the domain root, which an `apiRoute` app cannot own, so this is a convention;
+  3. the authenticated extended card (A2A `GetExtendedAgentCard`, one more JSON-RPC method on the same `POST` route), when the card so far advertises it (`capabilities.extendedAgentCard`) or there is no card at all.
+
+  Cards from steps 2 and 3 supply skills, capabilities (including streaming) and descriptions; the endpoint and security schemes always come from the profile.
 - **Polling.** Forge functions return a single response, so `streaming` is off; the agent should accept the message, return the task at once, and do the work asynchronously. Long tasks are followed with `get_agent_task` and `wait: true`, and survive restarts (see [Conversations](#conversations-and-task-lifecycle)).
 
 ## Addressing agents behind an endpoint

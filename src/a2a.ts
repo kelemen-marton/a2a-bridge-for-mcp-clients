@@ -682,6 +682,45 @@ export class A2AClient {
     return unwrapTask(await this.call(this.#methods.get, { id }, routing, timeoutMs));
   }
 
+  /** `<endpoint>/.well-known/agent-card.json`: a card served next to the endpoint, behind the same sign-in. */
+  get endpointCardUrl(): string {
+    return `${this.endpoint.url.replace(/\/+$/, '')}/.well-known/agent-card.json`;
+  }
+
+  /**
+   * Fetches the card served next to the endpoint (e.g. an `apiRoute` GET route,
+   * where every call needs a token), with the agent's credentials. Same origin
+   * as the endpoint by construction; redirects are refused.
+   */
+  async getEndpointCard(): Promise<unknown> {
+    const url = this.endpointCardUrl;
+    const signal = AbortSignal.timeout(this.#timeoutMs);
+    const trace = currentTrace();
+    const get = (credentials: Record<string, string>): Promise<Response> =>
+      withRetries(
+        () =>
+          this.#fetch(url, {
+            headers: { ...credentials, accept: 'application/json', ...(trace ? { traceparent: traceparent(trace) } : {}) },
+            redirect: 'error',
+            signal,
+          }),
+        { idempotent: true, signal, label: `${this.#label} agent card`, policy: this.#retry },
+      );
+    let res: Response;
+    if (!this.#auth) res = await get(this.#headers);
+    else {
+      const token = await this.#auth.accessToken();
+      res = await get({ authorization: `Bearer ${token}` });
+      if (res.status === 401) {
+        await res.body?.cancel();
+        res = await get({ authorization: `Bearer ${(await this.#auth.renew(token)).accessToken}` });
+      }
+    }
+    const text = await readTextLimited(res);
+    if (!res.ok) throw new HttpError(url, res.status, text);
+    return parseJson<unknown>(text, url);
+  }
+
   /** The authenticated, extended agent card (A2A `GetExtendedAgentCard`). */
   async getExtendedCard(routing: Routing = {}): Promise<unknown> {
     return this.call(this.#methods.extendedCard, {}, routing);

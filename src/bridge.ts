@@ -29,12 +29,13 @@ export interface Bridge {
    */
   identify(): Promise<SiteIdentity | undefined>;
   /**
-   * The card to work with: the public card merged with the authenticated
-   * extended card when the agent offers one (fetching it may sign in), and the
-   * streaming support that follows. `hasCard` is false when neither exists.
+   * The card to work with: the public card, else the card served next to the
+   * endpoint, merged with the authenticated extended card when offered
+   * (fetching them may sign in), and the streaming support that follows.
+   * `hasCard` is false when there is no card at all.
    */
   resolved(): Promise<{ card: AgentCard; hasCard: boolean; streaming: boolean }>;
-  /** The merged card if the extended card was already fetched; never signs in. */
+  /** The merged card if the authenticated cards were already fetched; never signs in. */
   knownCard(): AgentCard | undefined;
 }
 
@@ -258,35 +259,53 @@ export async function connect(
   );
 
   /**
-   * The extended card is fetched once per connection, after sign-in, when the
-   * public card advertises one or there is no public card (e.g. a Forge
-   * apiRoute endpoint, where every route needs a token). Any failure (say,
-   * method not found) just means there is none.
+   * The card to work with, resolved once per connection (lazily, after
+   * sign-in) along a fallback chain:
+   *   1. the profile's `cardUrl`, fetched publicly (already in `card`);
+   *   2. without one, `<endpoint>/.well-known/agent-card.json` with the
+   *      agent's credentials (e.g. a Forge apiRoute GET route, which always
+   *      needs a token);
+   *   3. the authenticated extended card (`GetExtendedAgentCard`), when the
+   *      card so far advertises it, or when there is no card at all.
+   * Cards from 2 and 3 contribute skills, capabilities and descriptions only:
+   * endpoints and security schemes come from the profile or the public card.
+   * A failed step just means that card does not exist.
    */
-  let extended: Promise<AgentCard | undefined> | undefined;
-  let extendedValue: AgentCard | undefined;
-  const fetchExtended = (): Promise<AgentCard | undefined> => {
-    const wanted = advertisesExtendedCard(card) || (!profile.cardUrl && auth.type !== 'none');
-    extended ??= !wanted
-      ? Promise.resolve(undefined)
-      : client.getExtendedCard().then(
-          (raw) => {
-            extendedValue = typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? (raw as AgentCard) : undefined;
-            return extendedValue;
-          },
-          (err: unknown) => {
-            log(`${profile.name}: no extended agent card (${errorMessage(err)})`);
-            return undefined;
-          },
-        );
-    return extended;
+  let resolving: Promise<AgentCard | undefined> | undefined;
+  let fetchedValue: AgentCard | undefined;
+  const fetchCards = (): Promise<AgentCard | undefined> => {
+    resolving ??= (async () => {
+      const asCard = (raw: unknown): AgentCard | undefined =>
+        typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? (raw as AgentCard) : undefined;
+      let fetched: AgentCard | undefined;
+      if (!profile.cardUrl) {
+        try {
+          fetched = asCard(await client.getEndpointCard());
+        } catch (err) {
+          log(`${profile.name}: no agent card at ${client.endpointCardUrl} (${errorMessage(err)})`);
+        }
+      }
+      const known = mergeCards(card, fetched);
+      const wanted = advertisesExtendedCard(known) || (!profile.cardUrl && !fetched && auth.type !== 'none');
+      if (wanted) {
+        try {
+          const extended = asCard(await client.getExtendedCard());
+          if (extended) fetched = mergeCards(fetched ?? {}, extended);
+        } catch (err) {
+          log(`${profile.name}: no extended agent card (${errorMessage(err)})`);
+        }
+      }
+      fetchedValue = fetched;
+      return fetched;
+    })();
+    return resolving;
   };
-  const merged = (ext: AgentCard | undefined) => {
-    const effective = mergeCards(card, ext);
+  const merged = (fetched: AgentCard | undefined) => {
+    const effective = mergeCards(card, fetched);
     return {
       card: effective,
-      hasCard: Boolean(profile.cardUrl) || ext !== undefined,
-      streaming: profile.streaming ?? (ext ? effective.capabilities?.streaming === true : streaming),
+      hasCard: Boolean(profile.cardUrl) || fetched !== undefined,
+      streaming: profile.streaming ?? (fetched ? effective.capabilities?.streaming === true : streaming),
     };
   };
 
@@ -312,7 +331,7 @@ export async function connect(
     ...(oauth ? { oauth } : {}),
     client,
     identify,
-    resolved: async () => merged(await fetchExtended()),
-    knownCard: () => (extendedValue ? mergeCards(card, extendedValue) : undefined),
+    resolved: async () => merged(await fetchCards()),
+    knownCard: () => (fetchedValue ? mergeCards(card, fetchedValue) : undefined),
   };
 }

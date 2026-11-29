@@ -105,11 +105,12 @@ describe('OAuth end to end', () => {
     assert.notEqual((await saved()).tokens?.refreshToken, before, 'the rotated refresh token is saved');
   });
 
-  it('reads skills and streaming from the authenticated extended card (no public card)', async () => {
+  it('reads the card behind the token, then the extended card it advertises (no public card)', async () => {
     const result = (await client.callTool({ name: 'get_agent_skills', arguments: {} })) as CallToolResult;
     const text = result.content.map((c) => (c.type === 'text' ? c.text : '')).join('\n');
     assert.match(text, new RegExp(`- ${EXTENDED_SKILL} \\(Members only\\)`));
     assert.match(text, /skills: 3/);
+    assert.equal(agent.oauthCardFetches(), 1, 'the card next to the endpoint, fetched once with the token');
     // The extended card says no streaming; the profile left streaming unset, so the ask polls and still answers.
     assert.match((await ask('polled')).text, /Echo: polled/);
   });

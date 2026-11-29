@@ -38,6 +38,8 @@ export interface TestAgent {
   traceparents: string[];
   /** How often the public agent card was fetched. */
   cardFetches(): number;
+  /** How often the OAuth endpoint's card (behind the token) was fetched. */
+  oauthCardFetches(): number;
   close(): Promise<void>;
 }
 
@@ -270,6 +272,7 @@ export async function startTestAgent({ slowMs = 1_500, oauth }: { slowMs?: numbe
   const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const traceparents: string[] = [];
   let cardFetches = 0;
+  let oauthCardFetches = 0;
   app.use((req, _res, next) => {
     if (req.method === 'GET' && req.path === `/${AGENT_CARD_PATH}`) cardFetches++;
     const header = req.get('traceparent');
@@ -321,6 +324,12 @@ export async function startTestAgent({ slowMs = 1_500, oauth }: { slowMs?: numbe
             .json({ error: 'invalid_token' });
           return;
         }
+        // Like a Forge apiRoute GET route: the card next to the endpoint, behind the same token.
+        if (req.method === 'GET' && req.path === '/.well-known/agent-card.json') {
+          oauthCardFetches++;
+          res.json(publicCard);
+          return;
+        }
       }
       void rpc(req, res, next);
     });
@@ -334,6 +343,7 @@ export async function startTestAgent({ slowMs = 1_500, oauth }: { slowMs?: numbe
     oauthUrl: `${baseUrl}/oauth`,
     traceparents,
     cardFetches: () => cardFetches,
+    oauthCardFetches: () => oauthCardFetches,
     close: () =>
       new Promise<void>((resolve, reject) => {
         server.closeAllConnections();

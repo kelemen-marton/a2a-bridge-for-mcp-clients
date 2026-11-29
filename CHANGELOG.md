@@ -29,7 +29,7 @@ First public release.
 - Agent cards are re-read in the background after `A2A_BRIDGE_CARD_TTL_MS` (default 1 hour); a card naming another endpoint origin or authorization server is not adopted mid-session.
 - Saved conversations (`_sessions.json`, private): follow-ups, polls and cancels find their agent, site and routing after restarts; `list_agent_tasks` lists them with refreshed task states; a reply to a waiting task carries its `taskId`, a message naming an ended task starts a new one in the same conversation, and tasks the agent no longer knows are marked lost.
 - `get_agent_task` can `wait` until the task settles; a dropped stream is re-attached with `SubscribeToTask` (`tasks/resubscribe`) before polling.
-- The authenticated extended agent card (`GetExtendedAgentCard`) supplies skills and capabilities when advertised or when there is no public card (e.g. Forge `apiRoute`).
+- Agent cards for agents without a public card (e.g. Forge `apiRoute`): `<endpoint>/.well-known/agent-card.json` fetched with the agent's credentials, then the authenticated extended card (`GetExtendedAgentCard`) when advertised or when there is no card; they supply skills and capabilities, never endpoints.
 - Endpoint URLs may contain `{site}` and `{cloudId}`, filled per site.
 - CI on Windows and macOS as well as Linux; an end-to-end OAuth test against a mock authorization server (discovery, registration, PKCE, refresh rotation, re-login).
 

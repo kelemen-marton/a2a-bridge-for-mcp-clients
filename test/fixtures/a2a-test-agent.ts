@@ -1,0 +1,202 @@
+/**
+ * A local A2A agent for integration tests, built on the A2A project's
+ * official JavaScript SDK (v1.0 natively, v0.3 through its compat layer).
+ * It picks a behaviour from a keyword in the user's message; see `execute`.
+ */
+import { randomUUID } from 'node:crypto';
+import type { AddressInfo } from 'node:net';
+import type { Server } from 'node:http';
+import express from 'express';
+import { AGENT_CARD_PATH, Role, TaskState } from '@a2a-js/sdk';
+import type { AgentCard, Message, Part, Task } from '@a2a-js/sdk';
+import { AgentEvent, DefaultRequestHandler, InMemoryTaskStore } from '@a2a-js/sdk/server';
+import type { AgentExecutor, ExecutionEventBus, RequestContext } from '@a2a-js/sdk/server';
+import { agentCardHandler, jsonRpcHandler, UserBuilder } from '@a2a-js/sdk/server/express';
+
+export const TEST_API_KEY = 'test-key-123';
+
+export interface TestAgent {
+  baseUrl: string;
+  /** Public agent card for the open endpoint. */
+  cardUrl: string;
+  /** Open JSON-RPC endpoint (v1.0 and v0.3). */
+  openUrl: string;
+  /** JSON-RPC endpoint requiring `X-Api-Key: TEST_API_KEY`. */
+  keyedUrl: string;
+  close(): Promise<void>;
+}
+
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+const now = (): string => new Date().toISOString();
+
+const textPart = (text: string): Part => ({
+  content: { $case: 'text', value: text },
+  metadata: undefined,
+  filename: '',
+  mediaType: 'text/plain',
+});
+
+const agentMessage = (text: string, taskId: string, contextId: string): Message => ({
+  role: Role.ROLE_AGENT,
+  messageId: randomUUID(),
+  parts: [textPart(text)],
+  taskId,
+  contextId,
+  extensions: [],
+  metadata: {},
+  referenceTaskIds: [],
+});
+
+class TestExecutor implements AgentExecutor {
+  readonly #slowMs: number;
+
+  constructor(slowMs: number) {
+    this.#slowMs = slowMs;
+  }
+
+  cancelTask = async (): Promise<void> => {};
+
+  async execute(ctx: RequestContext, bus: ExecutionEventBus): Promise<void> {
+    const { taskId, contextId } = ctx;
+    const text = ctx.userMessage.parts
+      .map((p) => (p.content?.$case === 'text' ? p.content.value : ''))
+      .join(' ');
+    const has = (keyword: string): boolean => text.toLowerCase().includes(keyword);
+
+    // A direct message instead of a task.
+    if (has('message')) {
+      bus.publish(AgentEvent.message(agentMessage('Direct message reply', '', contextId)));
+      return;
+    }
+
+    const task: Task = ctx.task ?? {
+      id: taskId,
+      contextId,
+      status: { state: TaskState.TASK_STATE_SUBMITTED, timestamp: now(), message: undefined },
+      artifacts: [],
+      history: [ctx.userMessage],
+      metadata: {},
+    };
+    bus.publish(AgentEvent.task(task));
+
+    const status = (state: TaskState, message?: string): void =>
+      bus.publish(
+        AgentEvent.statusUpdate({
+          taskId,
+          contextId,
+          status: { state, timestamp: now(), message: message ? agentMessage(message, taskId, contextId) : undefined },
+          metadata: {},
+        }),
+      );
+    const chunk = (artifactId: string, value: string, append: boolean, lastChunk: boolean): void =>
+      bus.publish(
+        AgentEvent.artifactUpdate({
+          taskId,
+          contextId,
+          append,
+          lastChunk,
+          metadata: undefined,
+          artifact: { artifactId, name: 'answer', description: '', parts: [textPart(value)], metadata: undefined, extensions: [] },
+        }),
+      );
+
+    status(TaskState.TASK_STATE_WORKING);
+
+    // Second turn of a task that asked for input.
+    if (ctx.task?.status?.state === TaskState.TASK_STATE_INPUT_REQUIRED) {
+      chunk(randomUUID(), `Thanks, noted: ${text}`, false, true);
+      status(TaskState.TASK_STATE_COMPLETED);
+      return;
+    }
+
+    const id = randomUUID();
+    if (has('append')) {
+      // Spec streaming: the first chunk sets the artifact, the rest append.
+      const words = ['alpha', ' beta', ' gamma', ' delta'];
+      for (const [i, w] of words.entries()) {
+        chunk(id, w, i > 0, i === words.length - 1);
+        await sleep(20);
+      }
+    } else if (has('snapshot')) {
+      // Spec replace semantics: every chunk is the whole text so far.
+      const versions = ['Hel', 'Hello', 'Hello wor', 'Hello world!'];
+      for (const [i, v] of versions.entries()) {
+        chunk(id, v, false, i === versions.length - 1);
+        await sleep(20);
+      }
+    } else if (has('deltas')) {
+      // Non-spec (Rovo-style): deltas with append: false while the artifact stays open.
+      for (const w of ['one', ' two', ' three', ' four', ' five']) {
+        chunk(id, w, false, false);
+        await sleep(20);
+      }
+    } else if (has('ask')) {
+      status(TaskState.TASK_STATE_INPUT_REQUIRED, 'Which project key should I use?');
+      return;
+    } else if (has('slow')) {
+      await sleep(this.#slowMs);
+      chunk(id, 'Finally done', false, true);
+    } else if (has('fail')) {
+      status(TaskState.TASK_STATE_FAILED, 'Simulated failure: backend unavailable');
+      return;
+    } else {
+      chunk(id, `Echo: ${text}`, false, true);
+    }
+    status(TaskState.TASK_STATE_COMPLETED);
+  }
+}
+
+function card(url: string): AgentCard {
+  return {
+    name: 'Bridge Test Agent',
+    description: 'Local agent for testing the A2A bridge.',
+    supportedInterfaces: [
+      { url, protocolBinding: 'JSONRPC', tenant: '', protocolVersion: '1.0' },
+      { url, protocolBinding: 'JSONRPC', tenant: '', protocolVersion: '0.3' },
+    ],
+    provider: { organization: 'Test', url: 'https://example.com' },
+    version: '1.0.0',
+    capabilities: { streaming: true, pushNotifications: false, extensions: [], extendedAgentCard: false },
+    securitySchemes: {},
+    securityRequirements: [],
+    defaultInputModes: ['text'],
+    defaultOutputModes: ['text'],
+    skills: [],
+    documentationUrl: '',
+    signatures: [],
+  };
+}
+
+/** Starts the agent on a free loopback port. `slowMs` sets how long the "slow" scenario takes. */
+export async function startTestAgent({ slowMs = 1_500 } = {}): Promise<TestAgent> {
+  const app = express();
+  const server: Server = await new Promise((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  for (const path of ['/a2a', '/keyed']) {
+    const handler = new DefaultRequestHandler(card(`${baseUrl}${path}`), new InMemoryTaskStore(), new TestExecutor(slowMs));
+    const rpc = jsonRpcHandler({ requestHandler: handler, userBuilder: UserBuilder.noAuthentication, legacyCompat: { enabled: true } });
+    if (path === '/a2a') app.use(`/${AGENT_CARD_PATH}`, agentCardHandler({ agentCardProvider: handler }));
+    app.use(path, (req, res, next) => {
+      if (path === '/keyed' && req.get('x-api-key') !== TEST_API_KEY) {
+        res.status(401).json({ error: 'missing or wrong X-Api-Key' });
+        return;
+      }
+      void rpc(req, res, next);
+    });
+  }
+
+  return {
+    baseUrl,
+    cardUrl: `${baseUrl}/${AGENT_CARD_PATH}`,
+    openUrl: `${baseUrl}/a2a`,
+    keyedUrl: `${baseUrl}/keyed`,
+    close: () =>
+      new Promise<void>((resolve, reject) => {
+        server.closeAllConnections();
+        server.close((err) => (err ? reject(err) : resolve()));
+      }),
+  };
+}

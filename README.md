@@ -163,6 +163,8 @@ Commands: `node dist/index.js [serve]`, `agents`, `login [agent]`, `logout [agen
 npm test   # tsc --noEmit + node:test (runs the .ts sources directly; needs Node >= 22.18)
 ```
 
+The integration test (`test/integration.test.ts`) starts a local A2A agent built on the official `@a2a-js/sdk` and drives the bridge through a real MCP client. It covers streaming and polling, v1.0 and v0.3, follow-ups, timeouts, the delta quirk and its hint, and API-key auth.
+
 GitHub Actions (`.github/workflows/ci.yml`) runs the typecheck, the unit tests, the build and an MCP stdio smoke test on Node 22, 24 and 26. It runs on every push to `main` and on every pull request. Renovate (`renovate.json`) keeps dependencies and pinned actions up to date and raises vulnerability fixes immediately.
 
 ## Trademarks

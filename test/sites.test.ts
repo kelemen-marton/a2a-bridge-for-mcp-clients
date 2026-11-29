@@ -173,8 +173,8 @@ describe('profile sites', () => {
 
   it('keeps one credentials file per site', () => {
     const config = loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: '/creds' });
-    assert.equal(credentialsFile(config, 'rovo'), '/creds/rovo.json');
-    assert.equal(credentialsFile(config, 'rovo', 'abc.atlassian.net'), '/creds/rovo@abc.atlassian.net.json');
+    assert.equal(credentialsFile(config, 'rovo'), join('/creds', 'rovo.json'));
+    assert.equal(credentialsFile(config, 'rovo', 'abc.atlassian.net'), join('/creds', 'rovo@abc.atlassian.net.json'));
   });
 });
 

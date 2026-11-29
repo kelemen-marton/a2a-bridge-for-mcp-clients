@@ -24,6 +24,11 @@ First public release.
 - Sites: every answer names the site and account it comes from (`site`, `organization`, `account`); the account name comes from Atlassian's `/me` once per sign-in. For Atlassian the site is read from the token and checked against the site's public `tenant_info`, once per sign-in. An agent can have several sites (custom domains included; a renamed site keeps its sign-in), each with its own sign-in: `login --site <host>` adds one (profiles can also list `sites`); `ask_agent`, `get_agent_task` and `cancel_agent_task` take `site`, and also find it in the conversation or the message, or ask the user through MCP elicitation.
 - `server.json` for the official MCP Registry.
 
+- Retries with exponential backoff and jitter (honouring `Retry-After`) for task reads, cancels and metadata fetches; message sends are retried only on 429.
+- W3C Trace Context: one `traceparent` trace per tool call, shown as `trace:` in the answer's metadata and in log lines; a client-sent `_meta.traceparent` is continued.
+- Agent cards are re-read after `A2A_BRIDGE_CARD_TTL_MS` (default 1 hour).
+- CI on Windows and macOS as well as Linux; an end-to-end OAuth test against a mock authorization server (discovery, registration, PKCE, refresh rotation, re-login).
+
 ### Security
 
 - HTTPS-only endpoints (loopback excepted). Credential-bearing POSTs never follow redirects. Response and stream sizes are bounded.

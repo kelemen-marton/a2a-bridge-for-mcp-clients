@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { normaliseTask } from '../src/a2a.ts';
 import { credentialsFile, loadConfig } from '../src/config.ts';
@@ -54,10 +55,11 @@ describe('formatError', () => {
 describe('loadConfig', () => {
   it('has working defaults', () => {
     const config = loadConfig({ HOME: '/home/u', XDG_CONFIG_HOME: '/cfg' });
-    assert.equal(config.profilesFile, '/cfg/a2a-bridge-for-mcp-clients/agents.json');
-    assert.equal(config.credentialsDir, '/cfg/a2a-bridge-for-mcp-clients/credentials');
+    // join(): the expected paths use the platform's separator (\\ on Windows).
+    assert.equal(config.profilesFile, join('/cfg', 'a2a-bridge-for-mcp-clients', 'agents.json'));
+    assert.equal(config.credentialsDir, join('/cfg', 'a2a-bridge-for-mcp-clients', 'credentials'));
     assert.equal(config.callbackPort, 33418);
-    assert.equal(credentialsFile(config, 'rovo'), '/cfg/a2a-bridge-for-mcp-clients/credentials/rovo.json');
+    assert.equal(credentialsFile(config, 'rovo'), join('/cfg', 'a2a-bridge-for-mcp-clients', 'credentials', 'rovo.json'));
   });
 
   it('reads overrides and validates numbers', () => {

@@ -74,7 +74,7 @@ Each tool except `list_agents` takes an optional `agent` parameter. It lists the
 
 | Tool | Purpose |
 | --- | --- |
-| `ask_agent(agent?, target?, message, contextId?, taskId?, skill?, input?, site?)` | Sends a message and waits until the task finishes, needs input, or `A2A_BRIDGE_ASK_TIMEOUT_MS` elapses. Returns the answer plus `agent`/`target`/`route`/`skill`/`site`/`organization`/`contextId`/`taskId`. |
+| `ask_agent(agent?, target?, message, contextId?, taskId?, skill?, input?, site?)` | Sends a message and waits until the task finishes, needs input, or `A2A_BRIDGE_ASK_TIMEOUT_MS` elapses. Returns the answer plus `agent`/`target`/`route`/`skill`/`site`/`organization`/`account`/`contextId`/`taskId`/`trace`. |
 | `list_agents()` | Lists the configured agents with their skill names, sites and sign-in state (site URL, Atlassian cloud id, organization and account). Reads saved sign-ins and fetches public agent cards; it never signs in or sends credentials. |
 | `get_agent_skills(agent?, target?)` | Lists the agent's skills from its card, with the input schema of skills that take structured input. |
 | `get_agent_task(agent?, target?, site?, taskId)` | Checks a task that was still running. |
@@ -234,7 +234,10 @@ A configured route that the card does not advertise is skipped (the log says why
 2. **OAuth discovery.** For OAuth agents, it reads RFC 9728 protected-resource metadata, then RFC 8414 authorization-server metadata, checking the issuer and resource. If that metadata is missing, it falls back to the card's `securitySchemes` and its DCR extension. A profile can also set the OAuth endpoints directly.
 3. **Sign-in.** Registers a public client via dynamic client registration, unless the profile names a pre-registered client. Then it runs authorization code + PKCE (S256), with a loopback redirect to `http://127.0.0.1:33418/callback`.
 4. **Streaming.** Uses `message/stream` (SSE) when the agent supports it. Streaming keeps each exchange in one request, which avoids per-conversation limits on asynchronous tasks (Rovo has one) and proxy timeouts. If the stream drops before the task settles, the bridge follows the task with `tasks/get`. Otherwise it sends a non-blocking `message/send` and polls.
-5. **Credentials.** Keeps credentials per agent in `~/.config/a2a-bridge-for-mcp-clients/credentials/<agent>.json` (mode 0600). They are bound to the agent's issuer, token endpoint and A2A endpoint, refreshed automatically, and retried once after a 401.
+5. **Credentials.** Keeps credentials per agent in `~/.config/a2a-bridge-for-mcp-clients/credentials/<agent>[@<site>].json` (mode 0600). They are bound to the agent's issuer, token endpoint and A2A endpoint, refreshed automatically, and retried once after a 401.
+6. **Retries.** Reading or cancelling a task and fetching metadata are retried up to 3 times on network errors, 429 and 502–504, with exponential backoff and jitter, honouring `Retry-After`. Sending a message is retried only on 429, which means the agent did not process it; anything else could repeat an action. Token requests are never retried. No retry outlives the request timeout.
+7. **Tracing.** Each tool call runs in one [W3C Trace Context](https://www.w3.org/TR/trace-context/) trace: every A2A request carries a `traceparent` with its trace id and a fresh span id, and the answer's metadata shows `trace: <id>`, as do the bridge's log lines. A `traceparent` the MCP client sends in the request's `_meta` is continued.
+8. **Card refresh.** Agent cards are re-read after `A2A_BRIDGE_CARD_TTL_MS`; if that fails, the previous card keeps serving.
 
 The bridge logs only to stderr; stdout carries the MCP protocol.
 
@@ -252,6 +255,7 @@ Agents may create, edit and delete content with your permissions, and their answ
 | `A2A_BRIDGE_ASK_TIMEOUT_MS` | `180000` |
 | `A2A_BRIDGE_REQUEST_TIMEOUT_MS` | `120000` |
 | `A2A_BRIDGE_LOGIN_TIMEOUT_MS` | `300000` |
+| `A2A_BRIDGE_CARD_TTL_MS` | `3600000` (how long an agent card, and the endpoint and OAuth settings from it, is reused) |
 | `A2A_BRIDGE_SECRET_*` | Secrets referenced by profiles |
 
 Commands: `a2a-bridge [serve]`, `agents`, `login [agent] [--site <host>]`, `logout [agent] [--site <host>]` (without `--site`, `logout` forgets all of the agent's sign-ins), `help` (also `--help`, `-h`: commands, MCP tools, files and environment variables) and `--version`.

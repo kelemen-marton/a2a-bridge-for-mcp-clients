@@ -15,14 +15,20 @@ concurrency:
 
 jobs:
   test:
-    name: Node ${{ matrix.node }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        # Active LTS lines; the tests run the .ts sources directly (type stripping needs >= 22.18).
-        node: [22, 24, 26]
+        # Active LTS lines on Linux; the tests run the .ts sources directly (type stripping needs >= 22.18).
+        # Windows and macOS on the current LTS: file permissions, paths and process handling differ there.
+        include:
+          - { name: Node 22, os: ubuntu-latest, node: 22 }
+          - { name: Node 24, os: ubuntu-latest, node: 24 }
+          - { name: Node 26, os: ubuntu-latest, node: 26 }
+          - { name: Windows (Node 24), os: windows-latest, node: 24 }
+          - { name: macOS (Node 24), os: macos-latest, node: 24 }
     steps:
       # Actions are pinned to commit SHAs; Renovate keeps them current.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -41,19 +47,4 @@ jobs:
       - name: Build
         run: npm run build
       - name: Smoke-test the MCP stdio server
-        run: |
-          # Keep stdin open briefly so the server answers before it sees EOF.
-          {
-            printf '%s\n' \
-              '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}' \
-              '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
-              '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
-            sleep 2
-          } | timeout 10 node dist/index.js > out.jsonl || true
-          node -e '
-            const lines = require("fs").readFileSync("out.jsonl", "utf8").trim().split("\n").map(JSON.parse);
-            const tools = lines.find((m) => m.id === 2)?.result?.tools?.map((t) => t.name) ?? [];
-            const expected = ["ask_agent", "get_agent_task", "cancel_agent_task"];
-            if (expected.some((t) => !tools.includes(t))) { console.error("tools/list returned", tools); process.exit(1); }
-            console.log("tools:", tools.join(", "));
-          '
+        run: node scripts/smoke-test.mjs

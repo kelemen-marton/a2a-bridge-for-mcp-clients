@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -62,7 +63,7 @@ describe('MCP server', () => {
     for (const tool of tools) assert.match(help, new RegExp(`^  ${tool.name}\\(`, 'm'));
     assert.match(help, /^Usage: a2a-bridge <command> \[options\]$/m);
     assert.match(help, /login \[agent\] \[--site <host>\]/);
-    assert.match(help, /profiles +\/cfg\/a2a-bridge-for-mcp-clients\/agents\.json/);
+    assert.ok(help.includes(join('/cfg', 'a2a-bridge-for-mcp-clients', 'agents.json')));
     await client.close();
   });
 

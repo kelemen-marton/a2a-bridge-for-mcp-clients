@@ -10,6 +10,11 @@ export type ProtocolVersion = '0.3' | '1.0';
 export interface Endpoint {
   url: string;
   version: ProtocolVersion;
+  /**
+   * v1.0 only: the interface's `tenant`. Clients MUST send it in every request
+   * to that interface (spec §8.3.2); it routes to one agent behind a shared endpoint.
+   */
+  tenant?: string;
 }
 
 interface AuthorizationCodeFlow {
@@ -41,7 +46,7 @@ export interface AgentCard {
   preferredTransport?: string;
   additionalInterfaces?: Array<{ url?: string; transport?: string }>;
   // v1.0
-  supportedInterfaces?: Array<{ url?: string; protocolBinding?: string; protocolVersion?: string }>;
+  supportedInterfaces?: Array<{ url?: string; protocolBinding?: string; protocolVersion?: string; tenant?: string }>;
   // both
   securitySchemes?: Record<string, SecurityScheme>;
   capabilities?: {
@@ -77,9 +82,8 @@ const isJsonRpc = (binding: string | undefined): boolean => binding?.toUpperCase
 export function selectEndpoint(card: AgentCard): Endpoint {
   // v1.0: interfaces are listed in order of preference, each with its own version.
   for (const iface of card.supportedInterfaces ?? []) {
-    if (!iface.url || !isJsonRpc(iface.protocolBinding)) continue;
-    const version = iface.protocolVersion ? normaliseVersion(iface.protocolVersion) : '1.0';
-    if (version) return { url: iface.url, version };
+    const endpoint = jsonRpcInterface(iface);
+    if (endpoint) return endpoint;
   }
 
   // v0.3: the top-level url speaks `preferredTransport` (JSON-RPC when absent).
@@ -90,6 +94,28 @@ export function selectEndpoint(card: AgentCard): Endpoint {
   if (alternative?.url) return { url: alternative.url, version };
 
   throw new Error('Agent card does not advertise a JSON-RPC interface');
+}
+
+function jsonRpcInterface(iface: NonNullable<AgentCard['supportedInterfaces']>[number]): Endpoint | undefined {
+  if (!iface.url || !isJsonRpc(iface.protocolBinding)) return undefined;
+  const version = iface.protocolVersion ? normaliseVersion(iface.protocolVersion) : '1.0';
+  if (!version) return undefined;
+  // `tenant` is a v1.0 concept; v0.3 interfaces have no such request field.
+  return { url: iface.url, version, ...(version === '1.0' && iface.tenant ? { tenant: iface.tenant } : {}) };
+}
+
+/** The JSON-RPC v1.0 interface a card advertises for `tenant`, if any. */
+export function tenantEndpoint(card: AgentCard, tenant: string): Endpoint | undefined {
+  for (const iface of card.supportedInterfaces ?? []) {
+    const endpoint = jsonRpcInterface(iface);
+    if (endpoint?.tenant === tenant) return endpoint;
+  }
+  return undefined;
+}
+
+/** URIs of the extensions a card declares in `capabilities.extensions`. */
+export function declaredExtensions(card: AgentCard): string[] {
+  return (card.capabilities?.extensions ?? []).map((e) => e.uri).filter((u): u is string => typeof u === 'string' && u !== '');
 }
 
 /** OAuth details the card itself advertises; used as a fallback when RFC 9728/8414 discovery fails. */

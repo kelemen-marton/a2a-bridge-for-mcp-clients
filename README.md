@@ -74,9 +74,9 @@ Each tool takes an optional `agent` parameter. It lists the configured agents an
 
 | Tool | Purpose |
 | --- | --- |
-| `ask_agent(agent?, message, contextId?, taskId?)` | Sends a message and waits until the task finishes, needs input, or `A2A_BRIDGE_ASK_TIMEOUT_MS` elapses. Returns the answer plus `agent`/`contextId`/`taskId`. |
-| `get_agent_task(agent?, taskId)` | Checks a task that was still running. |
-| `cancel_agent_task(agent?, taskId)` | Cancels a running task. |
+| `ask_agent(agent?, target?, message, contextId?, taskId?)` | Sends a message and waits until the task finishes, needs input, or `A2A_BRIDGE_ASK_TIMEOUT_MS` elapses. Returns the answer plus `agent`/`target`/`route`/`contextId`/`taskId`. |
+| `get_agent_task(agent?, target?, taskId)` | Checks a task that was still running. |
+| `cancel_agent_task(agent?, target?, taskId)` | Cancels a running task. |
 
 To continue a conversation, pass the same `agent` and `contextId`. To answer a task in the `input-required` state, also pass `taskId`.
 
@@ -129,10 +129,59 @@ Profiles live in `~/.config/a2a-bridge-for-mcp-clients/agents.json`. Use `A2A_BR
 | `quirks.streamDeltasWithoutAppend` | For agents that stream text deltas with `append: false` while the artifact is still open. The A2A spec says such chunks replace the text, so without this flag only the last chunk would remain. It's on for Rovo (its preset, or any profile whose endpoint host is `a2a.atlassian.com`) and off for everyone else. When a stream looks like this but the flag is off, the bridge logs a hint and keeps following the spec. |
 | `forbiddenHint` | Advice appended to 403 errors. |
 | `description` | Shown to the model in the tool description. |
+| `targets` | Agents or sub-agents behind this endpoint, each with optional `agent`, `tenant`, `extension`, `instruction`, `metadata`, `aliases`, `keepAlias` and `description`. See [Addressing agents behind an endpoint](#addressing-agents-behind-an-endpoint). |
+| `metadata` | Raw `message.metadata` added to every message to this agent (non-standard; see [Raw metadata](#raw-metadata)). |
 
 Secrets never go in the profile file. `clientSecretEnv` and `valueEnv` name environment variables, and those names must start with `A2A_BRIDGE_SECRET_`. That way a hostile profile can't send arbitrary environment secrets to its endpoint.
 
 The `forge-app` entry illustrates a Forge app that exposes A2A JSON-RPC through `apiRoute`, a design that hasn't been tested yet. Forge functions return a single response, so `streaming` is off and the bridge polls instead.
+
+## Addressing agents behind an endpoint
+
+One A2A endpoint can front several agents or sub-agents. Declare them as `targets` of a profile, then address one by starting the message with **`/name`** or **`@name`** (the default aliases), as in `/billing why was I charged twice?`, or by passing **`target: "billing"`** to `ask_agent`.
+
+```json
+{
+  "agents": {
+    "hub": {
+      "cardUrl": "https://agents.example/.well-known/agent-card.json",
+      "metadata": { "traceSource": "my-laptop" },
+      "targets": {
+        "billing": { "description": "Billing agent" },
+        "memory": {
+          "extension": { "uri": "https://agents.example/ext/routing/v1", "data": { "agentId": "memory" } }
+        },
+        "helpdesk": { "instruction": "Helpdesk, please handle: {message}" },
+        "search": { "agent": "search-agent" }
+      }
+    },
+    "search-agent": { "cardUrl": "https://search.example/.well-known/agent-card.json" }
+  }
+}
+```
+
+### How a target is reached
+
+A2A has no standard metadata field for picking an agent. The bridge uses the standard mechanisms the receiving agent advertises and tries them in this order:
+
+1. **Its own agent card or URL.** `"agent": "<profile>"` sends the message to another profile. This is the A2A recommendation: one card per agent.
+2. **A v1.0 tenant.** If the card lists a `supportedInterfaces` entry whose `tenant` equals the target's `tenant` (default: the target's name), the bridge uses that interface's URL and sends `tenant` on every request of the task. Profiles with an explicit v1.0 `endpoint` (no card) trust a configured `tenant` as is. v0.3 has no tenants.
+3. **A declared extension.** If the card's `capabilities.extensions` lists the target's `extension.uri`, the bridge activates it (the `A2A-Extensions` header, or `X-A2A-Extensions` for v0.3) and sends `extension.data` in `message.metadata` under `<uri>/<key>` keys.
+4. **A text instruction.** Otherwise the message is rewritten with the target's `instruction` template (`{target}` and `{message}` placeholders; default `@{target} {message}`). Every agent reads text, so this is the fallback for agents such as Rovo that ignore metadata.
+
+A configured route that the card does not advertise is skipped (the log says why) and the next one is tried. The answer's metadata block names the route used. Follow-ups that pass the returned `contextId` or `taskId` without a target, as well as `get_agent_task` and `cancel_agent_task`, reuse the same routing.
+
+### Raw metadata
+
+`metadata` on a profile or a target is added to `message.metadata` on every addressed or unaddressed message of that agent, whatever route applies (target values win over profile values). This is a non-standard, last-resort channel for routers that expect fields such as `agentId`; prefer an extension where you control the receiving side.
+
+### Rules
+
+- **Aliases are case-insensitive**, must start the message, and are removed from the text unless the target sets `"keepAlias": true`.
+- **Custom aliases** go in `"aliases": ["/mem", "@memory"]`, which replace the defaults.
+- **Unknown `/…` or `@…` prefixes** are sent unchanged, since they may be the receiving agent's own commands.
+- **Aliases are unique across all profiles**, so an alias also selects its agent when `agent` is omitted.
+- **Metadata is sent as-is** (up to 4 KB of JSON per object), so don't put secrets in it; secrets belong in `A2A_BRIDGE_SECRET_*` variables.
 
 ## How it works
 

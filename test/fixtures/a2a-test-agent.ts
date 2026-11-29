@@ -14,6 +14,10 @@ import type { AgentExecutor, ExecutionEventBus, RequestContext } from '@a2a-js/s
 import { agentCardHandler, jsonRpcHandler, UserBuilder } from '@a2a-js/sdk/server/express';
 
 export const TEST_API_KEY = 'test-key-123';
+/** An extension the test agent's card declares, used for extension-based routing. */
+export const ROUTING_EXTENSION = 'https://example.com/a2a/ext/routing/v1';
+/** A tenant the test agent's card declares on an extra v1.0 interface. */
+export const TEST_TENANT = 'billing';
 
 export interface TestAgent {
   baseUrl: string;
@@ -140,7 +144,17 @@ class TestExecutor implements AgentExecutor {
       status(TaskState.TASK_STATE_FAILED, 'Simulated failure: backend unavailable');
       return;
     } else {
-      chunk(id, `Echo: ${text}`, false, true);
+      // Report how the request was routed, as a router behind one endpoint would see it.
+      const metadata = ctx.userMessage.metadata ?? {};
+      const tags: string[] = [];
+      if (ctx.request.tenant) tags.push(`tenant=${ctx.request.tenant}`);
+      const requested = ctx.context.requestedExtensions ?? [];
+      if (requested.includes(ROUTING_EXTENSION)) {
+        ctx.context.addActivatedExtension(ROUTING_EXTENSION);
+        tags.push(`ext.agentId=${String(metadata[`${ROUTING_EXTENSION}/agentId`])}`);
+      }
+      if (typeof metadata['agentId'] === 'string') tags.push(`agentId=${metadata['agentId']}`);
+      chunk(id, `Echo: ${text}${tags.length ? ` [${tags.join(' ')}]` : ''}`, false, true);
     }
     status(TaskState.TASK_STATE_COMPLETED);
   }
@@ -153,10 +167,16 @@ function card(url: string): AgentCard {
     supportedInterfaces: [
       { url, protocolBinding: 'JSONRPC', tenant: '', protocolVersion: '1.0' },
       { url, protocolBinding: 'JSONRPC', tenant: '', protocolVersion: '0.3' },
+      { url, protocolBinding: 'JSONRPC', tenant: TEST_TENANT, protocolVersion: '1.0' },
     ],
     provider: { organization: 'Test', url: 'https://example.com' },
     version: '1.0.0',
-    capabilities: { streaming: true, pushNotifications: false, extensions: [], extendedAgentCard: false },
+    capabilities: {
+      streaming: true,
+      pushNotifications: false,
+      extensions: [{ uri: ROUTING_EXTENSION, description: 'Routes to an agent behind this endpoint', required: false, params: {} }],
+      extendedAgentCard: false,
+    },
     securitySchemes: {},
     securityRequirements: [],
     defaultInputModes: ['text'],

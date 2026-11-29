@@ -13,7 +13,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { loadConfig } from '../src/config.ts';
 import { parseProfiles } from '../src/profiles.ts';
 import { createServer } from '../src/server.ts';
-import { startTestAgent, TEST_API_KEY, type TestAgent } from './fixtures/a2a-test-agent.ts';
+import { ROUTING_EXTENSION, startTestAgent, TEST_API_KEY, type TestAgent } from './fixtures/a2a-test-agent.ts';
 
 const SLOW_MS = 1_500;
 const ASK_TIMEOUT_MS = 700;
@@ -37,14 +37,40 @@ before(async () => {
   const profiles = parseProfiles({
     default: 'spec',
     agents: {
-      spec: { cardUrl: agent.cardUrl, auth: { type: 'none' } },
+      spec: {
+        cardUrl: agent.cardUrl,
+        auth: { type: 'none' },
+        targets: {
+          // No standard route available: text instruction, plus raw metadata.
+          engram: { metadata: { agentId: 'engram-agent', agentName: 'Engram' } },
+          // The card declares a `billing` tenant: tenant route (by the target's name).
+          billing: {},
+          // The card declares the routing extension: extension route.
+          memory: { extension: { uri: ROUTING_EXTENSION, data: { agentId: 'memory-agent' } } },
+          // Configured tenant and extension are not declared: falls back to a custom instruction.
+          helpdesk: {
+            tenant: 'nope',
+            extension: { uri: 'https://other.example/ext/v1', data: { a: 1 } },
+            instruction: 'Helpdesk, please handle: {message}',
+          },
+          // Another profile, i.e. an agent with its own endpoint.
+          delegate: { agent: 'keyed' },
+        },
+      },
       poll: { cardUrl: agent.cardUrl, streaming: false, auth: { type: 'none' } },
-      v03: { endpoint: { url: agent.openUrl, version: '0.3' }, streaming: true, auth: { type: 'none' } },
+      v03: {
+        endpoint: { url: agent.openUrl, version: '0.3' },
+        streaming: true,
+        auth: { type: 'none' },
+        targets: { legacy: { tenant: 'billing', metadata: { agentId: 'legacy-agent' } } },
+      },
       quirk: { cardUrl: agent.cardUrl, auth: { type: 'none' }, quirks: { streamDeltasWithoutAppend: true } },
       keyed: {
         endpoint: { url: agent.keyedUrl, version: '1.0' },
         streaming: true,
         auth: { type: 'header', name: 'X-Api-Key', valueEnv: 'A2A_BRIDGE_SECRET_TEST' },
+        // Raw metadata for every message to this agent.
+        metadata: { agentId: 'keyed-default' },
       },
       badkey: {
         endpoint: { url: agent.keyedUrl, version: '1.0' },
@@ -175,9 +201,74 @@ describe('protocol v0.3', () => {
   });
 });
 
+describe('agent routing (card/URL → tenant → extension → instruction, plus raw metadata)', () => {
+  it('uses a tenant the card declares, discovered by target name', async () => {
+    const reply = await call('ask_agent', { message: '/billing invoice status?' });
+    assert.equal(reply.answer, 'Echo: invoice status? [tenant=billing]');
+    assert.equal(reply.meta('target'), 'billing');
+    assert.equal(reply.meta('route'), 'tenant');
+  });
+
+  it('keeps the tenant for follow-ups that only pass the contextId', async () => {
+    const first = await call('ask_agent', { message: '@billing first' });
+    const second = await ask('spec', 'second', { contextId: first.meta('contextId')! });
+    assert.equal(second.answer, 'Echo: second [tenant=billing]');
+    assert.equal(second.meta('route'), 'tenant');
+    assert.equal(second.meta('target'), 'billing');
+  });
+
+  it('activates a declared extension and namespaces its data under the extension URI', async () => {
+    const reply = await call('ask_agent', { target: 'memory', message: 'recall the API decision' });
+    assert.equal(reply.answer, 'Echo: recall the API decision [ext.agentId=memory-agent]');
+    assert.equal(reply.meta('route'), 'extension');
+  });
+
+  it('falls back to a text instruction and still sends raw metadata', async () => {
+    const reply = await call('ask_agent', { message: '/engram what did we decide?' });
+    assert.equal(reply.answer, 'Echo: @engram what did we decide? [agentId=engram-agent]');
+    assert.equal(reply.meta('route'), 'instruction');
+  });
+
+  it('skips undeclared tenant and extension, says why, and uses the custom instruction', async () => {
+    const before = logged.length;
+    const reply = await call('ask_agent', { target: 'helpdesk', message: 'printer broken' });
+    assert.equal(reply.answer, 'Echo: Helpdesk, please handle: printer broken');
+    assert.equal(reply.meta('route'), 'instruction');
+    assert.match(logged.slice(before), /tenant "nope" is not declared/);
+    assert.match(logged.slice(before), /extension https:\/\/other\.example\/ext\/v1 is not declared/);
+  });
+
+  it('routes to another agent profile, with that agent\'s own raw metadata', async () => {
+    const reply = await call('ask_agent', { message: '/delegate hi' });
+    assert.equal(reply.meta('agent'), 'keyed');
+    assert.equal(reply.meta('route'), 'agent');
+    assert.equal(reply.answer, 'Echo: hi [agentId=keyed-default]');
+  });
+
+  it('cannot use a tenant over v0.3, so it falls back to an instruction', async () => {
+    const reply = await call('ask_agent', { message: '/legacy status?' });
+    assert.equal(reply.meta('agent'), 'v03');
+    assert.equal(reply.meta('route'), 'instruction');
+    assert.equal(reply.answer, 'Echo: @legacy status? [agentId=legacy-agent]');
+  });
+
+  it('leaves unknown slash commands to the agent', async () => {
+    const reply = await ask('spec', '/summary please');
+    assert.equal(reply.answer, 'Echo: /summary please');
+    assert.equal(reply.meta('target'), undefined);
+    assert.equal(reply.meta('route'), undefined);
+  });
+
+  it('reports unknown targets as errors', async () => {
+    const reply = await call('ask_agent', { target: 'nope', message: 'hi' });
+    assert.equal(reply.isError, true);
+    assert.match(reply.text, /Unknown target "nope"/);
+  });
+});
+
 describe('API-key auth', () => {
   it('sends the header secret', async () => {
-    assert.equal((await ask('keyed', 'hello keyed')).answer, 'Echo: hello keyed');
+    assert.equal((await ask('keyed', 'hello keyed')).answer, 'Echo: hello keyed [agentId=keyed-default]');
   });
 
   it('reports a rejected key as HTTP 401 with fitting advice', async () => {

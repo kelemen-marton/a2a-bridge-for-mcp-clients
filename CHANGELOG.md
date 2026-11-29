@@ -16,6 +16,8 @@ First public release.
 - OAuth: RFC 9728/8414 discovery, RFC 7591 dynamic client registration, PKCE (S256), loopback redirect, refresh under a cross-process lock, and credentials per agent bound to their issuer, token endpoint and endpoint.
 - An opt-in `streamDeltasWithoutAppend` quirk for agents (such as Rovo) that stream deltas with `append: false`, plus a logged hint when another agent's stream looks like that.
 - CLI commands: `agents`, `login [agent]`, `logout [agent]`. They are available as `a2a-bridge-for-mcp-clients` and the shorter `a2a-bridge`.
+- Agent addressing: profile `targets` are reached through `/name` and `@name` aliases or the `target` parameter of `ask_agent`. The bridge picks the most standard route the agent advertises: another profile (its own card), a v1.0 `tenant`, a declared extension, or else a text instruction. Profile and target `metadata` is added to every message as a last-resort custom channel.
+- v1.0 interface tenants: the bridge sends the selected interface's `tenant` on every request, as the spec requires.
 - `server.json` for the official MCP Registry.
 
 ### Security

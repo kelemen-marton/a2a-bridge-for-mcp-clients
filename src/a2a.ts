@@ -33,6 +33,8 @@ export interface OutgoingMessage {
   contextId?: string;
   taskId?: string;
   messageId?: string;
+  /** Sent as `message.metadata`, e.g. to address a specific agent behind the endpoint. */
+  metadata?: Record<string, unknown>;
 }
 
 /**
@@ -49,6 +51,7 @@ export function buildSendParams(version: ProtocolVersion, msg: OutgoingMessage, 
   const ids = {
     ...(msg.contextId ? { contextId: msg.contextId } : {}),
     ...(msg.taskId ? { taskId: msg.taskId } : {}),
+    ...(msg.metadata && Object.keys(msg.metadata).length ? { metadata: msg.metadata } : {}),
   };
   if (version === '1.0') {
     return {
@@ -459,6 +462,19 @@ function rpcError(body: JsonRpcResponse): JsonRpcError | undefined {
   return new JsonRpcError(error['code'], typeof error['message'] === 'string' ? error['message'] : 'Unknown error', error['data']);
 }
 
+/**
+ * Per-request routing to one agent behind an endpoint, chosen from what the
+ * agent's card advertises (see addressing.ts).
+ */
+export interface Routing {
+  /** v1.0 `tenant`; defaults to the endpoint's own (sent on every request, spec §8.3.2). */
+  tenant?: string;
+  /** The JSON-RPC URL of the interface declaring that tenant. */
+  url?: string;
+  /** Extension URIs to activate, sent as `A2A-Extensions` (v1.0) or `X-A2A-Extensions` (v0.3). */
+  extensions?: string[];
+}
+
 /** Bounds on one streamed answer, so a misbehaving server cannot exhaust memory. */
 const STREAM_LIMITS = { maxEventBytes: 1024 * 1024, maxTotalBytes: 8 * 1024 * 1024 };
 
@@ -498,8 +514,10 @@ export class A2AClient {
     this.#label = opts.label ?? endpoint.url;
   }
 
-  async sendMessage(msg: OutgoingMessage): Promise<SendResult> {
-    return normaliseSendResult(await this.call(this.#methods.send, buildSendParams(this.endpoint.version, msg, 'poll')));
+  async sendMessage(msg: OutgoingMessage, routing: Routing = {}): Promise<SendResult> {
+    return normaliseSendResult(
+      await this.call(this.#methods.send, buildSendParams(this.endpoint.version, msg, 'poll'), routing),
+    );
   }
 
   /**
@@ -507,13 +525,16 @@ export class A2AClient {
    * until the task settles, the stream ends, or `timeoutMs` passes (in which
    * case the latest state is returned with `timedOut: true`).
    */
-  async streamMessage(msg: OutgoingMessage, { timeoutMs }: { timeoutMs: number }): Promise<AskResult> {
+  async streamMessage(
+    msg: OutgoingMessage,
+    { timeoutMs, routing = {} }: { timeoutMs: number; routing?: Routing },
+  ): Promise<AskResult> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     const acc = new StreamAccumulator(this.#quirks);
     try {
       const params = buildSendParams(this.endpoint.version, msg, 'stream');
-      const res = await this.#request(this.#methods.stream, params, 'text/event-stream', controller.signal);
+      const res = await this.#request(this.#methods.stream, params, 'text/event-stream', controller.signal, routing);
 
       if (!res.headers.get('content-type')?.includes('text/event-stream') || !res.body) {
         // Server answered with a plain JSON-RPC response instead of a stream.
@@ -543,17 +564,17 @@ export class A2AClient {
     return result;
   }
 
-  async getTask(id: string): Promise<NormalisedTask> {
-    return unwrapTask(await this.call(this.#methods.get, { id }));
+  async getTask(id: string, routing: Routing = {}): Promise<NormalisedTask> {
+    return unwrapTask(await this.call(this.#methods.get, { id }, routing));
   }
 
-  async cancelTask(id: string): Promise<NormalisedTask> {
-    return unwrapTask(await this.call(this.#methods.cancel, { id }));
+  async cancelTask(id: string, routing: Routing = {}): Promise<NormalisedTask> {
+    return unwrapTask(await this.call(this.#methods.cancel, { id }, routing));
   }
 
   /** Sends one JSON-RPC request and returns its `result`. */
-  async call(method: string, params: unknown): Promise<unknown> {
-    const res = await this.#request(method, params, 'application/json', AbortSignal.timeout(this.#timeoutMs));
+  async call(method: string, params: Record<string, unknown>, routing: Routing = {}): Promise<unknown> {
+    const res = await this.#request(method, params, 'application/json', AbortSignal.timeout(this.#timeoutMs), routing);
     return this.#readResult(res);
   }
 
@@ -568,14 +589,36 @@ export class A2AClient {
   }
 
   /** POSTs a JSON-RPC request; with OAuth, on 401 renews the token and retries once. */
-  async #request(method: string, params: unknown, accept: string, signal: AbortSignal): Promise<Response> {
-    if (!this.#auth) return this.#post(method, params, accept, signal, this.#headers);
+  async #request(
+    method: string,
+    params: Record<string, unknown>,
+    accept: string,
+    signal: AbortSignal,
+    routing: Routing,
+  ): Promise<Response> {
+    const target = this.#target(params, routing);
+    if (!this.#auth) return this.#post(method, target, accept, signal, this.#headers);
     const token = await this.#auth.accessToken();
-    const res = await this.#post(method, params, accept, signal, { authorization: `Bearer ${token}` });
+    const res = await this.#post(method, target, accept, signal, { authorization: `Bearer ${token}` });
     if (res.status !== 401) return res;
     await res.body?.cancel();
     const renewed = (await this.#auth.renew(token)).accessToken;
-    return this.#post(method, params, accept, signal, { authorization: `Bearer ${renewed}` });
+    return this.#post(method, target, accept, signal, { authorization: `Bearer ${renewed}` });
+  }
+
+  /** Resolves where a request goes and what routing travels with it. */
+  #target(params: Record<string, unknown>, routing: Routing): { url: string; params: Record<string, unknown>; headers: Record<string, string> } {
+    const url = routing.url ?? this.endpoint.url;
+    // Credentials are only ever sent to HTTPS (or loopback) URLs, including tenant interfaces.
+    if (routing.url) assertSecureUrl(routing.url, 'A2A tenant endpoint');
+    const tenant = this.endpoint.version === '1.0' ? (routing.tenant ?? this.endpoint.tenant) : undefined;
+    const extensions = [...new Set(routing.extensions ?? [])];
+    const header = this.endpoint.version === '1.0' ? 'A2A-Extensions' : 'X-A2A-Extensions';
+    return {
+      url,
+      params: tenant ? { ...params, tenant } : params,
+      headers: extensions.length ? { [header]: extensions.join(', ') } : {},
+    };
   }
 
   async #readResult(res: Response): Promise<unknown> {
@@ -590,20 +633,21 @@ export class A2AClient {
 
   #post(
     method: string,
-    params: unknown,
+    target: { url: string; params: Record<string, unknown>; headers: Record<string, string> },
     accept: string,
     signal: AbortSignal,
     credentials: Record<string, string>,
   ): Promise<Response> {
-    return this.#fetch(this.endpoint.url, {
+    return this.#fetch(target.url, {
       method: 'POST',
       headers: {
+        ...target.headers,
         ...credentials,
         'content-type': 'application/json',
         accept,
         ...versionHeaders(this.endpoint.version),
       },
-      body: JSON.stringify({ jsonrpc: '2.0', id: this.#nextId++, method, params }),
+      body: JSON.stringify({ jsonrpc: '2.0', id: this.#nextId++, method, params: target.params }),
       // A redirect must never carry the bearer token or replay the request elsewhere.
       redirect: 'error',
       signal,
@@ -624,6 +668,8 @@ function tryParse(text: string, url: string): JsonRpcResponse | undefined {
 
 export interface WaitOptions {
   timeoutMs: number;
+  /** Where the conversation is routed; polls and follow-ups must use the same. */
+  routing?: Routing;
   pollIntervalMs?: number;
   maxPollIntervalMs?: number;
   sleep?: (ms: number) => Promise<void>;
@@ -646,7 +692,7 @@ export async function pollTask(
   initial: NormalisedTask,
   opts: WaitOptions & { staleStatus?: string },
 ): Promise<AskResult> {
-  const { sleep = defaultSleep, now = Date.now, maxPollIntervalMs = 5_000, staleStatus } = opts;
+  const { sleep = defaultSleep, now = Date.now, maxPollIntervalMs = 5_000, staleStatus, routing = {} } = opts;
   const deadline = now() + opts.timeoutMs;
   let task = initial;
   let interval = opts.pollIntervalMs ?? 1_000;
@@ -654,7 +700,7 @@ export async function pollTask(
     const remaining = deadline - now();
     if (remaining <= 0) return { kind: 'task', task, timedOut: true };
     await sleep(Math.min(interval, remaining));
-    task = await client.getTask(task.id);
+    task = await client.getTask(task.id, routing);
     interval = Math.min(interval * 1.5, maxPollIntervalMs);
   }
   return { kind: 'task', task, timedOut: false };
@@ -668,7 +714,7 @@ export async function sendAndWait(
 ): Promise<AskResult> {
   const { now = Date.now } = opts;
   const deadline = now() + opts.timeoutMs;
-  const first = await client.sendMessage(msg);
+  const first = await client.sendMessage(msg, opts.routing ?? {});
   if (first.kind === 'message') return first;
   // Answering an interrupted task: a non-blocking send may return the task as
   // it was, still asking its question. That snapshot is not the answer.
@@ -694,7 +740,7 @@ export async function ask(
   if (!opts.streaming) return sendAndWait(client, msg, opts);
   const { now = Date.now } = opts;
   const deadline = now() + opts.timeoutMs;
-  const result = await client.streamMessage(msg, { timeoutMs: opts.timeoutMs });
+  const result = await client.streamMessage(msg, { timeoutMs: opts.timeoutMs, routing: opts.routing ?? {} });
   if (result.kind === 'message' || result.timedOut || isSettled(result.task.state)) return result;
   return pollTask(client, result.task, { ...opts, timeoutMs: Math.max(0, deadline - now()) });
 }

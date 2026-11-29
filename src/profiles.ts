@@ -99,6 +99,61 @@ const Quirks = z
   })
   .strict();
 
+/** `/name` or `@name`: lowercase, as typed at the start of a message. */
+const ALIAS = /^[/@][a-z0-9][a-z0-9_-]{0,63}$/;
+const MAX_TARGET_METADATA_BYTES = 4096;
+
+/** Raw, non-standard `message.metadata`: a last-resort custom extension, always added when configured. */
+const RawMetadata = z
+  .record(z.string().min(1).max(200), z.unknown())
+  .refine((m) => Object.keys(m).length > 0, { message: 'must not be empty' })
+  .refine((m) => {
+    try {
+      return Buffer.byteLength(JSON.stringify(m)) <= MAX_TARGET_METADATA_BYTES;
+    } catch {
+      return false;
+    }
+  }, { message: `must be JSON of at most ${MAX_TARGET_METADATA_BYTES} bytes` });
+
+/** An absolute URI identifying an A2A extension (as declared in agent cards). */
+const extensionUri = z.string().max(500).regex(/^[a-z][a-z0-9+.-]*:\/\/\S+$/i, 'must be an absolute URI');
+
+const TargetSchema = z
+  .object({
+    /**
+     * Routes, tried in this order (the first one the agent supports wins):
+     * 1. `agent`: another profile, i.e. an agent with its own card/URL (A2A's preferred multi-agent setup);
+     * 2. `tenant`: a v1.0 interface `tenant` the agent's card declares (defaults to the target's name);
+     * 3. `extension`: an extension URI the agent's card declares, with its data;
+     * 4. `instruction`: text added to the message (the only option for agents like Rovo).
+     */
+    agent: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/).optional(),
+    tenant: z.string().min(1).max(200).optional(),
+    extension: z
+      .object({
+        uri: extensionUri,
+        /** Sent in `message.metadata` under `<uri>/<key>` keys. */
+        data: RawMetadata.optional(),
+      })
+      .strict()
+      .optional(),
+    /** Template for the text fallback; `{message}` and `{target}` are replaced. Defaults to `@{target} {message}`. */
+    instruction: z
+      .string()
+      .min(1)
+      .max(1000)
+      .refine((t) => t.includes('{message}'), { message: 'must contain {message}' })
+      .optional(),
+    /** Added to `message.metadata` as-is, whichever route applies. */
+    metadata: RawMetadata.optional(),
+    /** Defaults to `/<name>` and `@<name>`. */
+    aliases: z.array(z.string().regex(ALIAS, 'aliases look like /name or @name (lowercase)')).min(1).max(10).optional(),
+    description: z.string().max(300).optional(),
+    /** Keep the alias in the text sent to the agent (default: strip it). */
+    keepAlias: z.boolean().optional(),
+  })
+  .strict();
+
 const ProfileSchema = z
   .object({
     preset: z.enum(['rovo']).optional(),
@@ -115,6 +170,10 @@ const ProfileSchema = z
     quirks: Quirks.optional(),
     /** Shown with 403 errors, e.g. how an admin enables access. */
     forbiddenHint: z.string().max(500).optional(),
+    /** Agents or sub-agents behind this endpoint, addressed by alias or the `target` tool parameter. */
+    targets: z.record(z.string(), TargetSchema).optional(),
+    /** Raw, non-standard `message.metadata` added to every message for this agent. */
+    metadata: RawMetadata.optional(),
   })
   .strict();
 
@@ -128,6 +187,18 @@ const FileSchema = z
   .strict();
 
 export type ProfileInput = z.infer<typeof ProfileSchema>;
+
+export interface Target {
+  name: string;
+  aliases: string[];
+  agent?: string;
+  tenant?: string;
+  extension?: { uri: string; data?: Record<string, unknown> };
+  instruction?: string;
+  metadata?: Record<string, unknown>;
+  description?: string;
+  keepAlias: boolean;
+}
 export type AuthConfig = z.infer<typeof Auth>;
 export type OAuthConfig = z.infer<typeof OAuthAuth>;
 
@@ -140,6 +211,9 @@ export interface AgentProfile {
   auth: AuthConfig;
   quirks: { streamDeltasWithoutAppend?: boolean };
   forbiddenHint?: string;
+  targets: Target[];
+  /** Raw metadata added to every message for this agent. */
+  metadata?: Record<string, unknown>;
 }
 
 export interface Profiles {
@@ -183,6 +257,23 @@ export function resolveProfile(name: string, input: ProfileInput): AgentProfile 
     auth: merged.auth ?? { type: 'oauth' },
     quirks: merged.quirks ?? {},
     forbiddenHint: merged.forbiddenHint,
+    ...(merged.metadata ? { metadata: merged.metadata } : {}),
+    targets: Object.entries(merged.targets ?? {}).map(([targetName, t]) => {
+      if (!AGENT_NAME.test(targetName)) {
+        throw new Error(`Agent "${name}": target names must be lowercase letters, digits, - and _ (got "${targetName}")`);
+      }
+      return {
+        name: targetName,
+        aliases: t.aliases ?? [`/${targetName}`, `@${targetName}`],
+        ...(t.agent ? { agent: t.agent } : {}),
+        ...(t.tenant ? { tenant: t.tenant } : {}),
+        ...(t.extension ? { extension: t.extension } : {}),
+        ...(t.instruction ? { instruction: t.instruction } : {}),
+        ...(t.metadata ? { metadata: t.metadata } : {}),
+        description: t.description,
+        keepAlias: t.keepAlias ?? false,
+      };
+    }),
   };
 }
 
@@ -200,6 +291,30 @@ export function parseProfiles(raw: unknown, source = 'profiles'): Profiles {
   const agents = new Map<string, AgentProfile>();
   for (const [name, input] of Object.entries(parsed.data.agents)) agents.set(name, resolveProfile(name, input));
   if (agents.size === 0) throw new Error(`Invalid ${source}: no agents defined`);
+
+  for (const profile of agents.values()) {
+    for (const target of profile.targets) {
+      if (target.agent && !agents.has(target.agent)) {
+        throw new Error(`Invalid ${source}: target ${profile.name}/${target.name} routes to unknown agent "${target.agent}"`);
+      }
+      if (target.agent === profile.name) {
+        throw new Error(`Invalid ${source}: target ${profile.name}/${target.name} routes to its own agent; omit "agent"`);
+      }
+    }
+  }
+
+  // An alias must point to exactly one target, so it can also pick the agent.
+  const owners = new Map<string, string>();
+  for (const profile of agents.values()) {
+    for (const target of profile.targets) {
+      for (const alias of target.aliases) {
+        const owner = `${profile.name}/${target.name}`;
+        const existing = owners.get(alias);
+        if (existing && existing !== owner) throw new Error(`Invalid ${source}: alias ${alias} is used by both ${existing} and ${owner}`);
+        owners.set(alias, owner);
+      }
+    }
+  }
 
   const defaultAgent = parsed.data.default ?? (agents.has(DEFAULT_AGENT) ? DEFAULT_AGENT : [...agents.keys()][0]!);
   if (!agents.has(defaultAgent)) throw new Error(`Invalid ${source}: default agent "${defaultAgent}" is not defined`);

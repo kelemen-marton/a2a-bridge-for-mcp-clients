@@ -40,7 +40,7 @@ const STATE_NOTES: Partial<Record<NormalisedTask['state'], string>> = {
   canceled: 'The task was canceled.',
 };
 
-export function formatTask(agent: string, task: NormalisedTask, timedOut = false): ToolOutput {
+export function formatTask(agent: string, task: NormalisedTask, timedOut = false, target?: string, route?: string): ToolOutput {
   const note = timedOut
     ? 'The agent is still working. Call get_agent_task with the same agent and taskId to check again.'
     : STATE_NOTES[task.state];
@@ -48,16 +48,16 @@ export function formatTask(agent: string, task: NormalisedTask, timedOut = false
   const parts = [note, text || !note ? wrapUntrusted(text || '(the agent returned no text)') : undefined];
   return {
     answer: parts.filter((p) => p).join('\n\n'),
-    meta: meta({ agent, contextId: task.contextId, taskId: task.id, state: task.state }),
+    meta: meta({ agent, target, route, contextId: task.contextId, taskId: task.id, state: task.state }),
   };
 }
 
-export function formatAskResult(agent: string, result: AskResult): ToolOutput {
-  if (result.kind === 'task') return formatTask(agent, result.task, result.timedOut);
+export function formatAskResult(agent: string, result: AskResult, target?: string, route?: string): ToolOutput {
+  if (result.kind === 'task') return formatTask(agent, result.task, result.timedOut, target, route);
   const { message } = result;
   return {
     answer: wrapUntrusted(message.text || '(the agent returned an empty message)'),
-    meta: meta({ agent, contextId: message.contextId, taskId: message.taskId }),
+    meta: meta({ agent, target, route, contextId: message.contextId, taskId: message.taskId }),
   };
 }
 

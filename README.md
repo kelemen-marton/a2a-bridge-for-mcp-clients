@@ -76,11 +76,23 @@ Each tool except `list_agents` takes an optional `agent` parameter. It lists the
 | --- | --- |
 | `ask_agent(agent?, target?, message, contextId?, taskId?, skill?, input?, site?)` | Sends a message and waits until the task finishes, needs input, or `A2A_BRIDGE_ASK_TIMEOUT_MS` elapses. Returns the answer plus `agent`/`target`/`route`/`skill`/`site`/`organization`/`account`/`contextId`/`taskId`/`trace`. |
 | `list_agents()` | Lists the configured agents with their skill names, sites and sign-in state (site URL, Atlassian cloud id, organization and account). Reads saved sign-ins and fetches public agent cards; it never signs in or sends credentials. |
-| `get_agent_skills(agent?, target?)` | Lists the agent's skills from its card, with the input schema of skills that take structured input. |
-| `get_agent_task(agent?, target?, site?, taskId)` | Checks a task that was still running. |
+| `list_agent_tasks(agent?, site?, unfinished?, refresh?, limit?)` | Lists the conversations this client started, newest first, kept across restarts: agent, site, title, `contextId`, and the last task's state, refreshed from the agent where a sign-in exists. |
+| `get_agent_skills(agent?, target?)` | Lists the agent's skills from its card (including an authenticated extended card), with the input schema of skills that take structured input. |
+| `get_agent_task(agent?, target?, site?, taskId, wait?)` | Checks a task that was still running. With `wait: true` it waits until the task finishes or needs input (up to the ask timeout), following the agent's stream where it streams, else polling. |
 | `cancel_agent_task(agent?, target?, site?, taskId)` | Cancels a running task. |
 
 To continue a conversation, pass the same `agent` and `contextId`. To answer a task in the `input-required` state, also pass `taskId`.
+
+### Conversations and task lifecycle
+
+The agent owns its tasks' lifecycle and is asked for their current state; the bridge only keeps its own side, in a private file next to the credentials (`_sessions.json`, shared by all bridge processes, kept for 30 days, at most 500 conversations):
+
+- **Every conversation it starts is saved**: agent, site, routing (target, tenant, extension), the first 80 characters of the first message as a title, and each task's last known state. Follow-ups, `get_agent_task` and `cancel_agent_task` reuse it after a restart too, and `list_agent_tasks` lists them.
+- **An answer goes to the waiting task**: a message with only the `contextId` of a conversation whose task waits for input (`input-required`, `auth-required`) is sent with that task's `taskId`.
+- **An ended task is never resumed**: a message naming a task that completed, failed, was canceled or rejected starts a new task in the same conversation, as A2A requires (Jira's "retry via chat" works the same way).
+- **Lost conversations are marked**: when the agent no longer knows a task (A2A `TaskNotFound`, e.g. after an app was reinstalled), the conversation is marked lost instead of being retried.
+
+The answer's metadata explains such adjustments in a `note:` line.
 
 ### Sites: which Atlassian site answered
 
@@ -147,8 +159,9 @@ Profiles live in `~/.config/a2a-bridge-for-mcp-clients/agents.json`. Use `A2A_BR
 
     "forge-app": {
       "description": "A Forge app's agent exposed through apiRoute",
-      "endpoint": { "url": "https://api.atlassian.com/svc/jira/<cloud-id>/apps/<app-id>_<env-id>/a2a", "version": "0.3" },
+      "endpoint": { "url": "https://api.atlassian.com/svc/jira/{cloudId}/apps/<app-id>_<env-id>/a2a", "version": "1.0" },
       "streaming": false,
+      "sites": ["abc.atlassian.net"],
       "auth": {
         "type": "oauth",
         "clientId": "<3LO client id>",
@@ -167,7 +180,7 @@ Profiles live in `~/.config/a2a-bridge-for-mcp-clients/agents.json`. Use `A2A_BR
 | --- | --- |
 | `preset` | `"rovo"` fills in Rovo's card, auth, quirk and hints. Other fields override it. |
 | `cardUrl` | The agent card. It supplies the endpoint, protocol version, streaming support and OAuth hints. |
-| `endpoint` | `{ url, version }` for agents without a public card. Overrides the card. |
+| `endpoint` | `{ url, version }` for agents without a public card. Overrides the card. The URL may contain `{site}` and `{cloudId}`, filled per site (see the `forge-app` example). |
 | `streaming` | Overrides the card's streaming capability. |
 | `auth` | Defaults to `{ "type": "oauth" }` (discovery + dynamic client registration). Options: `oauth` with optional `clientId`/`clientSecretEnv` (pre-registered client), `authorizationEndpoint` + `tokenEndpoint` (skips discovery), `scopes`, `issuer`, `resource`, `authorizeParams`; `header` (`name` + `valueEnv`); `none`. |
 | `quirks.streamDeltasWithoutAppend` | For agents that stream text deltas with `append: false` while the artifact is still open. The A2A spec says such chunks replace the text, so without this flag only the last chunk would remain. It's on for Rovo (its preset, or any profile whose endpoint host is `a2a.atlassian.com`) and off for everyone else. When a stream looks like this but the flag is off, the bridge logs a hint and keeps following the spec. |
@@ -179,7 +192,11 @@ Profiles live in `~/.config/a2a-bridge-for-mcp-clients/agents.json`. Use `A2A_BR
 
 Secrets never go in the profile file. `clientSecretEnv` and `valueEnv` name environment variables, and those names must start with `A2A_BRIDGE_SECRET_`. That way a hostile profile can't send arbitrary environment secrets to its endpoint.
 
-The `forge-app` entry illustrates a Forge app that exposes A2A JSON-RPC through `apiRoute`, a design that hasn't been tested yet. Forge functions return a single response, so `streaming` is off and the bridge polls instead.
+The `forge-app` entry illustrates a Forge app that exposes A2A JSON-RPC through `apiRoute` (a Forge Preview feature), a design that hasn't been tested end to end against Forge yet:
+
+- **Per site.** An `apiRoute` URL belongs to one site, so the endpoint is a template: `{cloudId}` is filled from each site's public `tenant_info`, or use `https://{site}/gateway/api/svc/jira/apps/<app-id>_<env-id>/a2a` with `{site}`. Each site has its own sign-in (`login forge-app --site abc.atlassian.net`), and a site admin must enable the app's REST APIs in Connected apps first.
+- **No public card.** Every `apiRoute` call needs a token, so after sign-in the bridge asks the agent for its authenticated extended card (`GetExtendedAgentCard`) for skills and capabilities.
+- **Polling.** Forge functions return a single response, so `streaming` is off; the agent should accept the message, return the task at once, and do the work asynchronously. Long tasks are followed with `get_agent_task` and `wait: true`, and survive restarts (see [Conversations](#conversations-and-task-lifecycle)).
 
 ## Addressing agents behind an endpoint
 
@@ -233,7 +250,7 @@ A configured route that the card does not advertise is skipped (the log says why
 1. **Endpoint.** Reads the agent card, or the profile's `endpoint`, to pick the JSON-RPC endpoint and the protocol version (v0.3, v1.0 or v1.1; later 1.x minors are spoken as 1.1). For v1.1 it sends `A2A-Version: 1.1`, reads the task `timeline` when there is no `history`, uses `generation` to tell task snapshots apart, records `messageUpdate` events, reports a `StreamError` as a failure, and skips stream payloads it does not know.
 2. **OAuth discovery.** For OAuth agents, it reads RFC 9728 protected-resource metadata, then RFC 8414 authorization-server metadata, checking the issuer and resource. If that metadata is missing, it falls back to the card's `securitySchemes` and its DCR extension. A profile can also set the OAuth endpoints directly.
 3. **Sign-in.** Registers a public client via dynamic client registration, unless the profile names a pre-registered client. Then it runs authorization code + PKCE (S256), with a loopback redirect to `http://127.0.0.1:33418/callback`.
-4. **Streaming.** Uses `message/stream` (SSE) when the agent supports it. Streaming keeps each exchange in one request, which avoids per-conversation limits on asynchronous tasks (Rovo has one) and proxy timeouts. If the stream drops before the task settles, the bridge follows the task with `tasks/get`. Otherwise it sends a non-blocking `message/send` and polls.
+4. **Streaming.** Uses `message/stream` (SSE) when the agent supports it. Streaming keeps each exchange in one request, which avoids per-conversation limits on asynchronous tasks (Rovo has one) and proxy timeouts. If the stream drops before the task settles, the bridge re-attaches with `SubscribeToTask` (`tasks/resubscribe` in v0.3) up to twice, then follows the task with `GetTask`. Otherwise it sends a non-blocking `message/send` and polls.
 5. **Credentials.** Keeps credentials per agent in `~/.config/a2a-bridge-for-mcp-clients/credentials/<agent>[@<site>].json` (mode 0600). They are bound to the agent's issuer, token endpoint and A2A endpoint, refreshed automatically, and retried once after a 401.
 6. **Retries.** Reading or cancelling a task and fetching metadata are retried up to 3 times on network errors, 429 and 502–504, with exponential backoff and jitter, honouring `Retry-After`. Sending a message is retried only on 429 (rate limited, normally not processed) with the same `messageId`, so an agent can recognise a duplicate; other failures could repeat an action and are not retried. Token requests are never retried. No retry outlives the request timeout.
 7. **Tracing.** Each tool call runs in one [W3C Trace Context](https://www.w3.org/TR/trace-context/) trace: every A2A request carries a `traceparent` with its trace id and a fresh span id, and the answer's metadata shows `trace: <id>`, as do the bridge's log lines. A `traceparent` the MCP client sends in the request's `_meta` is continued.
@@ -256,6 +273,7 @@ Agents may create, edit and delete content with your permissions, and their answ
 | `A2A_BRIDGE_REQUEST_TIMEOUT_MS` | `120000` |
 | `A2A_BRIDGE_LOGIN_TIMEOUT_MS` | `300000` |
 | `A2A_BRIDGE_CARD_TTL_MS` | `3600000` (how long an agent card, and the endpoint and OAuth settings from it, is reused) |
+| `A2A_BRIDGE_SESSIONS_FILE` | `<credentials dir>/_sessions.json` (saved conversations) |
 | `A2A_BRIDGE_SECRET_*` | Secrets referenced by profiles |
 
 Commands: `a2a-bridge [serve]`, `agents`, `login [agent] [--site <host>]`, `logout [agent] [--site <host>]` (without `--site`, `logout` forgets all of the agent's sign-ins), `help` (also `--help`, `-h`: commands, MCP tools, files and environment variables) and `--version`.

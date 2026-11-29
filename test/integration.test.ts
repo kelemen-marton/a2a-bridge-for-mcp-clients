@@ -12,6 +12,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { ElicitRequestSchema, type CallToolResult, type ElicitResult } from '@modelcontextprotocol/sdk/types.js';
 import { loadConfig, type Config } from '../src/config.ts';
 import { parseProfiles, type Profiles } from '../src/profiles.ts';
+import { SessionStore } from '../src/sessions.ts';
 import { createServer } from '../src/server.ts';
 import { QUOTE_TYPE, ROUTING_EXTENSION, startTestAgent, TEST_API_KEY, type TestAgent } from './fixtures/a2a-test-agent.ts';
 
@@ -381,6 +382,69 @@ describe('sites (one agent, several sign-ins)', () => {
     const reply = await ask('spec', 'hello', { site: 'abc.atlassian.net' });
     assert.equal(reply.isError, true);
     assert.match(reply.text, /signed in to an unknown site, not abc\.atlassian\.net.*"sites" field/s);
+  });
+});
+
+describe('saved conversations', () => {
+  /** Another bridge process: a fresh server and client on the same configuration (and session file). */
+  async function restartedClient(overrides: Partial<Config> = {}): Promise<Client> {
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const c = new Client({ name: 'restarted', version: '0' });
+    await Promise.all([createServer({ ...config, ...overrides }, profiles).connect(serverTransport), c.connect(clientTransport)]);
+    return c;
+  }
+
+  it('answers an open question after a restart, routing the reply to the waiting task', async () => {
+    const first = await ask('spec', 'please ask me');
+    assert.equal(first.meta('state'), 'input-required');
+    const contextId = first.meta('contextId')!;
+    const taskId = first.meta('taskId')!;
+
+    const restarted = await restartedClient();
+    const reply = await call('ask_agent', { agent: 'spec', message: 'KEY-1', contextId }, restarted);
+    assert.equal(reply.answer, 'Thanks, noted: KEY-1');
+    assert.equal(reply.meta('taskId'), taskId);
+    assert.match(reply.meta('note') ?? '', /answering task .* which was waiting for input/);
+
+    // The task has ended: a message naming it starts a new task in the same conversation.
+    const again = await call('ask_agent', { agent: 'spec', message: 'once more', taskId }, restarted);
+    assert.equal(again.answer, 'Echo: once more');
+    assert.equal(again.meta('contextId'), contextId);
+    assert.notEqual(again.meta('taskId'), taskId);
+    assert.match(again.meta('note') ?? '', /had ended \(completed\), so this starts a new task in the same conversation/);
+
+    const listed = await call('list_agent_tasks', { agent: 'spec' }, restarted);
+    assert.match(listed.answer ?? '', new RegExp(`- spec: "please ask me"\\n  contextId: ${contextId}\\n  task [^:]+: completed`));
+    await restarted.close();
+  });
+
+  it('marks conversations the agent no longer knows (e.g. after a reinstall)', async () => {
+    await new SessionStore(config.sessionsFile).record({
+      agent: 'spec',
+      contextId: 'ghost-context',
+      taskId: 'ghost-task',
+      state: 'working',
+      title: 'from before the reinstall',
+      route: 'none',
+      routing: {},
+    });
+    const listed = await call('list_agent_tasks', { agent: 'spec', unfinished: true });
+    assert.match(listed.answer ?? '', /"from before the reinstall"\n  contextId: ghost-context\n  task ghost-task: working .*\n  lost: the agent no longer knows this task/);
+    const later = await call('list_agent_tasks', { agent: 'spec', unfinished: true });
+    assert.doesNotMatch(later.answer ?? later.text, /ghost-context/);
+  });
+
+  it('waits for a running task: re-attaching to the stream, or polling', async () => {
+    const patient = await restartedClient({ askTimeoutMs: 5_000 });
+    for (const agentName of ['spec', 'poll']) {
+      const running = await ask(agentName, 'slow one');
+      assert.equal(running.meta('state'), 'working', agentName);
+      const done = await call('get_agent_task', { agent: agentName, taskId: running.meta('taskId'), wait: true }, patient);
+      assert.equal(done.answer, 'Finally done', agentName);
+      assert.equal(done.meta('state'), 'completed');
+    }
+    assert.doesNotMatch(logged, /Could not re-attach/);
+    await patient.close();
   });
 });
 

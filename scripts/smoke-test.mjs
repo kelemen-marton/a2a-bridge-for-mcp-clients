@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const expected = ['ask_agent', 'list_agents', 'get_agent_skills', 'get_agent_task', 'cancel_agent_task'];
+const expected = ['ask_agent', 'list_agents', 'list_agent_tasks', 'get_agent_skills', 'get_agent_task', 'cancel_agent_task'];
 const home = mkdtempSync(join(tmpdir(), 'a2a-smoke-'));
 const child = spawn(process.execPath, ['dist/index.js'], {
   stdio: ['pipe', 'pipe', 'inherit'],

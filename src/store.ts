@@ -39,14 +39,15 @@ const BREAKER_STALE_MS = 10_000;
 const PRIVATE_DIR = 0o700;
 const isPosix = process.platform !== 'win32';
 
-export class AuthStore {
+/** A JSON file readable by the current user only: atomic writes, a cross-process lock. */
+export class PrivateJsonFile<T> {
   readonly file: string;
 
   constructor(file: string) {
     this.file = file;
   }
 
-  async load(): Promise<StoredAuth | undefined> {
+  async load(): Promise<T | undefined> {
     let text: string;
     try {
       text = await readFile(this.file, 'utf8');
@@ -56,7 +57,7 @@ export class AuthStore {
     }
     await this.#tightenMode();
     try {
-      return JSON.parse(text) as StoredAuth;
+      return JSON.parse(text) as T;
     } catch (err) {
       log(`Ignoring unreadable ${this.file}: ${errorMessage(err)}`);
       return undefined;
@@ -64,14 +65,14 @@ export class AuthStore {
   }
 
   /** Atomic write: a fresh private temp file renamed over the old one. */
-  async save(auth: StoredAuth): Promise<void> {
+  async save(value: T): Promise<void> {
     const dir = dirname(this.file);
     await mkdir(dir, { recursive: true, mode: PRIVATE_DIR });
     // mkdir's mode only applies to directories it creates; fix a pre-existing one too.
     if (isPosix) await chmod(dir, PRIVATE_DIR);
     const tmp = `${this.file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
     try {
-      await writeFile(tmp, `${JSON.stringify(auth, null, 2)}\n`, { mode: PRIVATE_FILE, flag: 'wx' });
+      await writeFile(tmp, `${JSON.stringify(value, null, 2)}\n`, { mode: PRIVATE_FILE, flag: 'wx' });
       await rename(tmp, this.file);
     } catch (err) {
       await rm(tmp, { force: true });
@@ -159,3 +160,6 @@ export class AuthStore {
     }
   }
 }
+
+/** Persists the dynamically registered client and its tokens. */
+export class AuthStore extends PrivateJsonFile<StoredAuth> {}

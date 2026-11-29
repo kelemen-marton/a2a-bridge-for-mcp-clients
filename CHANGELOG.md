@@ -27,6 +27,10 @@ First public release.
 - Retries with exponential backoff and jitter (honouring `Retry-After`) for task reads, cancels and metadata fetches; message sends are retried only on 429.
 - W3C Trace Context: one `traceparent` trace per tool call, shown as `trace:` in the answer's metadata and in log lines; a client-sent `_meta.traceparent` is continued.
 - Agent cards are re-read in the background after `A2A_BRIDGE_CARD_TTL_MS` (default 1 hour); a card naming another endpoint origin or authorization server is not adopted mid-session.
+- Saved conversations (`_sessions.json`, private): follow-ups, polls and cancels find their agent, site and routing after restarts; `list_agent_tasks` lists them with refreshed task states; a reply to a waiting task carries its `taskId`, a message naming an ended task starts a new one in the same conversation, and tasks the agent no longer knows are marked lost.
+- `get_agent_task` can `wait` until the task settles; a dropped stream is re-attached with `SubscribeToTask` (`tasks/resubscribe`) before polling.
+- The authenticated extended agent card (`GetExtendedAgentCard`) supplies skills and capabilities when advertised or when there is no public card (e.g. Forge `apiRoute`).
+- Endpoint URLs may contain `{site}` and `{cloudId}`, filled per site.
 - CI on Windows and macOS as well as Linux; an end-to-end OAuth test against a mock authorization server (discovery, registration, PKCE, refresh rotation, re-login).
 
 ### Security

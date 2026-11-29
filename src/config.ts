@@ -17,6 +17,8 @@ export interface Config {
   loginTimeoutMs: number;
   /** How long an agent card (and the endpoint and OAuth settings from it) is used before it is fetched again. */
   cardTtlMs: number;
+  /** The conversations this client started, kept across restarts. */
+  sessionsFile: string;
 }
 
 function positiveInt(env: NodeJS.ProcessEnv, name: string, fallback: number, max = Number.MAX_SAFE_INTEGER): number {
@@ -35,14 +37,17 @@ export function configDir(env: NodeJS.ProcessEnv = process.env): string {
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const dir = configDir(env);
+  const credentialsDir = env['A2A_BRIDGE_CREDENTIALS_DIR'] || join(dir, 'credentials');
   return {
     profilesFile: env['A2A_BRIDGE_PROFILES'] || join(dir, 'agents.json'),
-    credentialsDir: env['A2A_BRIDGE_CREDENTIALS_DIR'] || join(dir, 'credentials'),
+    credentialsDir,
     callbackPort: positiveInt(env, 'A2A_BRIDGE_CALLBACK_PORT', 33418, 65535),
     askTimeoutMs: positiveInt(env, 'A2A_BRIDGE_ASK_TIMEOUT_MS', 180_000),
     requestTimeoutMs: positiveInt(env, 'A2A_BRIDGE_REQUEST_TIMEOUT_MS', 120_000),
     loginTimeoutMs: positiveInt(env, 'A2A_BRIDGE_LOGIN_TIMEOUT_MS', 300_000),
     cardTtlMs: positiveInt(env, 'A2A_BRIDGE_CARD_TTL_MS', 3_600_000),
+    // In the private credentials directory; `_` keeps it apart from agent names.
+    sessionsFile: env['A2A_BRIDGE_SESSIONS_FILE'] || join(credentialsDir, '_sessions.json'),
   };
 }
 

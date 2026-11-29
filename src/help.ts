@@ -10,8 +10,13 @@ export const TOOLS: ReadonlyArray<{ name: string; params: string; summary: strin
     summary: 'Send a message to an agent and wait for the answer.',
   },
   { name: 'list_agents', params: '', summary: 'Agents with their skill names, sites, sign-in state and account.' },
+  {
+    name: 'list_agent_tasks',
+    params: 'agent?, site?, unfinished?, refresh?, limit?',
+    summary: 'Conversations this client started (kept across restarts), with their tasks\' current state.',
+  },
   { name: 'get_agent_skills', params: 'agent?, target?', summary: "An agent's skills, with input schemas where published." },
-  { name: 'get_agent_task', params: 'taskId, agent?, target?, site?', summary: 'Check a task that was still running.' },
+  { name: 'get_agent_task', params: 'taskId, agent?, target?, site?, wait?', summary: 'Check a task, optionally waiting until it settles.' },
   { name: 'cancel_agent_task', params: 'taskId, agent?, target?, site?', summary: 'Cancel a running task.' },
 ];
 
@@ -23,6 +28,7 @@ const ENV: ReadonlyArray<[string, string]> = [
   ['A2A_BRIDGE_REQUEST_TIMEOUT_MS', 'per HTTP request (default: 120000)'],
   ['A2A_BRIDGE_LOGIN_TIMEOUT_MS', 'browser sign-in (default: 300000)'],
   ['A2A_BRIDGE_CARD_TTL_MS', 'how long an agent card is reused (default: 3600000)'],
+  ['A2A_BRIDGE_SESSIONS_FILE', 'saved conversations (default: <credentials dir>/_sessions.json)'],
   ['A2A_BRIDGE_SECRET_*', 'secrets named by profiles (clientSecretEnv, valueEnv)'],
   ['XDG_CONFIG_HOME', 'base of the config dir (default: ~/.config)'],
 ];

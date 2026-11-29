@@ -544,6 +544,10 @@ export class JsonRpcError extends Error {
   }
 }
 
+/** A2A `TaskNotFoundError`: the agent no longer knows the task (e.g. the app was reinstalled). */
+export const TASK_NOT_FOUND = -32001;
+export const isTaskNotFound = (err: unknown): boolean => err instanceof JsonRpcError && err.code === TASK_NOT_FOUND;
+
 interface JsonRpcResponse {
   result?: unknown;
   error?: { code?: number; message?: string; data?: unknown };
@@ -626,12 +630,24 @@ export class A2AClient {
     msg: OutgoingMessage,
     { timeoutMs, routing = {} }: { timeoutMs: number; routing?: Routing },
   ): Promise<AskResult> {
+    return this.#streamCall(this.#methods.stream, buildSendParams(this.endpoint.version, msg, 'stream'), timeoutMs, routing);
+  }
+
+  /**
+   * Re-attaches to a running task's stream (`SubscribeToTask`, v0.3
+   * `tasks/resubscribe`): the first event is the current task, then updates
+   * until it settles. Used after a dropped stream and to wait for a task.
+   */
+  async resubscribe(taskId: string, { timeoutMs, routing = {} }: { timeoutMs: number; routing?: Routing }): Promise<AskResult> {
+    return this.#streamCall(this.#methods.subscribe, { id: taskId }, timeoutMs, routing);
+  }
+
+  async #streamCall(method: string, params: Record<string, unknown>, timeoutMs: number, routing: Routing): Promise<AskResult> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     const acc = new StreamAccumulator(this.#quirks);
     try {
-      const params = buildSendParams(this.endpoint.version, msg, 'stream');
-      const res = await this.#request(this.#methods.stream, params, 'text/event-stream', controller.signal, routing);
+      const res = await this.#request(method, params, 'text/event-stream', controller.signal, routing);
 
       if (!res.headers.get('content-type')?.includes('text/event-stream') || !res.body) {
         // Server answered with a plain JSON-RPC response instead of a stream.
@@ -863,7 +879,7 @@ export async function sendAndWait(
  * drops before the task settles, the task is followed by polling instead.
  */
 export async function ask(
-  client: Pick<A2AClient, 'sendMessage' | 'streamMessage' | 'getTask'>,
+  client: Pick<A2AClient, 'sendMessage' | 'streamMessage' | 'getTask'> & Partial<Pick<A2AClient, 'resubscribe'>>,
   msg: OutgoingMessage,
   opts: WaitOptions & { streaming: boolean },
 ): Promise<AskResult> {
@@ -872,5 +888,42 @@ export async function ask(
   const deadline = now() + opts.timeoutMs;
   const result = await client.streamMessage(msg, { timeoutMs: opts.timeoutMs, routing: opts.routing ?? {} });
   if (result.kind === 'message' || result.timedOut || isSettled(result.task.state)) return result;
-  return pollTask(client, result.task, { ...opts, timeoutMs: Math.max(0, deadline - now()) });
+  return followTask(client, result.task, { ...opts, timeoutMs: Math.max(0, deadline - now()) });
+}
+
+/** Re-attachments to a dropped stream before polling takes over. */
+const MAX_RESUBSCRIBES = 2;
+
+/**
+ * Follows a task that has not settled until it does or `timeoutMs` passes.
+ * For streaming agents the stream is re-attached (SubscribeToTask), so
+ * incremental output keeps arriving; if that is unsupported or keeps
+ * dropping, it polls. Agents without streaming are polled.
+ */
+export async function followTask(
+  client: Pick<A2AClient, 'getTask'> & Partial<Pick<A2AClient, 'resubscribe'>>,
+  task: NormalisedTask,
+  opts: WaitOptions & { streaming: boolean },
+): Promise<AskResult> {
+  const { now = Date.now } = opts;
+  const deadline = now() + opts.timeoutMs;
+  let current = task;
+  if (opts.streaming && client.resubscribe) {
+    for (let attempt = 0; attempt < MAX_RESUBSCRIBES && !isSettled(current.state); attempt++) {
+      const remaining = deadline - now();
+      if (remaining <= 0) return { kind: 'task', task: current, timedOut: true };
+      let next: AskResult;
+      try {
+        next = await client.resubscribe(current.id, { timeoutMs: remaining, routing: opts.routing ?? {} });
+      } catch (err) {
+        log(`Could not re-attach to task ${current.id}'s stream (${(err as Error).message}); polling instead`);
+        break;
+      }
+      if (next.kind === 'message') return next;
+      if (next.timedOut || isSettled(next.task.state)) return next;
+      current = next.task;
+    }
+    if (isSettled(current.state)) return { kind: 'task', task: current, timedOut: false };
+  }
+  return pollTask(client, current, { ...opts, timeoutMs: Math.max(0, deadline - now()) });
 }

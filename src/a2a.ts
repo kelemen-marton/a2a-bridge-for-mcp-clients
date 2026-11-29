@@ -133,6 +133,8 @@ export interface NormalisedTask {
   state: TaskState;
   /** Text of the status message (often the agent's question or error). */
   statusText: string;
+  /** When the current status was set, if the agent says. */
+  statusTimestamp?: string;
   /** Concatenated text of all artifacts (the agent's answer). */
   artifactText: string;
   history: NormalisedMessage[];
@@ -162,12 +164,27 @@ function partToText(part: unknown): string | undefined {
   return undefined;
 }
 
-export function partsToText(parts: unknown): string {
+const isTextPart = (part: unknown): boolean => isObject(part) && typeof part['text'] === 'string';
+
+/**
+ * Renders parts as text. In a message, parts are separate pieces and go on
+ * separate lines. In an artifact, consecutive text parts are fragments of one
+ * output (streamed appends are stored as extra parts), so they are joined
+ * directly; data and file parts still get their own lines.
+ */
+export function partsToText(parts: unknown, kind: 'message' | 'artifact' = 'message'): string {
   if (!Array.isArray(parts)) return '';
-  return parts
-    .map(partToText)
-    .filter((t): t is string => !!t)
-    .join('\n');
+  let out = '';
+  let previousWasText = false;
+  for (const part of parts) {
+    const text = partToText(part);
+    if (!text) continue;
+    const isText = isTextPart(part);
+    if (out) out += kind === 'artifact' && isText && previousWasText ? '' : '\n';
+    out += text;
+    previousWasText = isText;
+  }
+  return out;
 }
 
 export function normaliseMessage(raw: unknown): NormalisedMessage {
@@ -191,8 +208,9 @@ export function normaliseTask(raw: unknown): NormalisedTask {
     id: raw['id'],
     contextId: optionalString(raw['contextId']),
     state: normaliseState(status['state']),
+    statusTimestamp: optionalString(status['timestamp']),
     statusText: isObject(status['message']) ? partsToText(status['message']['parts']) : '',
-    artifactText: joinArtifacts(artifacts.map((a) => (isObject(a) ? partsToText(a['parts']) : ''))),
+    artifactText: joinArtifacts(artifacts.map((a) => (isObject(a) ? partsToText(a['parts'], 'artifact') : ''))),
     history: history.map(normaliseMessage),
   };
 }
@@ -293,6 +311,7 @@ interface TaskDraft {
   contextId?: string;
   state: TaskState;
   statusText: string;
+  statusTimestamp?: string;
   /** Artifact text by artifactId, so append chunks land on the right artifact. */
   artifacts: Map<string, string>;
   history: NormalisedMessage[];
@@ -303,6 +322,8 @@ export class StreamAccumulator {
   #task: TaskDraft | undefined;
   #message: NormalisedMessage | undefined;
   #final = false;
+  /** Set once a status update arrives; a leading task snapshot may still show the previous turn's state. */
+  #statusSeen = false;
   /** Artifacts whose last chunk said `lastChunk: false`, i.e. more is coming. */
   readonly #open = new Set<string>();
   readonly #quirks: Quirks;
@@ -325,7 +346,7 @@ export class StreamAccumulator {
   /** True once the stream has delivered everything worth waiting for. */
   get done(): boolean {
     if (this.#final) return true;
-    if (this.#task) return isSettled(this.#task.state);
+    if (this.#task) return this.#statusSeen && isSettled(this.#task.state);
     return this.#message !== undefined;
   }
 
@@ -339,7 +360,7 @@ export class StreamAccumulator {
         const task = normaliseTask(body);
         const artifacts = new Map(this.#task?.id === task.id ? this.#task.artifacts : []);
         for (const [i, a] of (Array.isArray(body['artifacts']) ? body['artifacts'] : []).entries()) {
-          if (isObject(a)) artifacts.set(optionalString(a['artifactId']) ?? `#${i}`, partsToText(a['parts']));
+          if (isObject(a)) artifacts.set(optionalString(a['artifactId']) ?? `#${i}`, partsToText(a['parts'], 'artifact'));
         }
         this.#task = { ...task, artifacts };
         return;
@@ -355,7 +376,9 @@ export class StreamAccumulator {
         if (!task) return;
         const status = isObject(body['status']) ? body['status'] : {};
         task.state = normaliseState(status['state']);
-        if (isObject(status['message'])) task.statusText = partsToText(status['message']['parts']);
+        this.#statusSeen = true;
+        task.statusTimestamp = optionalString(status['timestamp']);
+        task.statusText = isObject(status['message']) ? partsToText(status['message']['parts']) : '';
         if (body['final'] === true) this.#final = true;
         return;
       }
@@ -364,7 +387,7 @@ export class StreamAccumulator {
         const artifact = isObject(body['artifact']) ? body['artifact'] : undefined;
         if (!task || !artifact) return;
         const id = optionalString(artifact['artifactId']) ?? `#${task.artifacts.size}`;
-        const text = partsToText(artifact['parts']);
+        const text = partsToText(artifact['parts'], 'artifact');
         const previous = task.artifacts.get(id);
         const open = this.#open.has(id);
         const extend = isContinuation(body, previous, text, open, this.#quirks);
@@ -372,8 +395,9 @@ export class StreamAccumulator {
           this.#deltaLikeReplacements = text.length <= DELTA_MAX_CHARS ? this.#deltaLikeReplacements + 1 : 0;
         }
         task.artifacts.set(id, extend && previous !== undefined ? previous + text : text);
-        if (body['lastChunk'] === false) this.#open.add(id);
-        else this.#open.delete(id);
+        // v1.0 (protobuf JSON) omits `lastChunk: false`, so only an explicit true closes the artifact.
+        if (body['lastChunk'] === true) this.#open.delete(id);
+        else this.#open.add(id);
         return;
       }
     }
@@ -430,7 +454,9 @@ interface JsonRpcResponse {
 }
 
 function rpcError(body: JsonRpcResponse): JsonRpcError | undefined {
-  return body.error ? new JsonRpcError(body.error.code ?? 0, body.error.message ?? 'Unknown error', body.error.data) : undefined;
+  const { error } = body;
+  if (!isObject(error) || typeof error['code'] !== 'number') return undefined;
+  return new JsonRpcError(error['code'], typeof error['message'] === 'string' ? error['message'] : 'Unknown error', error['data']);
 }
 
 /** Bounds on one streamed answer, so a misbehaving server cannot exhaust memory. */
@@ -606,17 +632,25 @@ export interface WaitOptions {
 
 const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Polls a task until it is terminal or needs input, backing off between polls. */
+/** Identifies one status of a task, to tell a stale snapshot from a new one. */
+const statusSignature = (task: NormalisedTask): string =>
+  JSON.stringify([task.state, task.statusTimestamp ?? '', task.statusText]);
+
+/**
+ * Polls a task until it is terminal or needs input, backing off between polls.
+ * `staleStatus` is a status signature that does not count as settled: the
+ * interrupted status a continued task still showed before it was resumed.
+ */
 export async function pollTask(
   client: Pick<A2AClient, 'getTask'>,
   initial: NormalisedTask,
-  opts: WaitOptions,
+  opts: WaitOptions & { staleStatus?: string },
 ): Promise<AskResult> {
-  const { sleep = defaultSleep, now = Date.now, maxPollIntervalMs = 5_000 } = opts;
+  const { sleep = defaultSleep, now = Date.now, maxPollIntervalMs = 5_000, staleStatus } = opts;
   const deadline = now() + opts.timeoutMs;
   let task = initial;
   let interval = opts.pollIntervalMs ?? 1_000;
-  while (!isSettled(task.state)) {
+  while (!isSettled(task.state) || statusSignature(task) === staleStatus) {
     const remaining = deadline - now();
     if (remaining <= 0) return { kind: 'task', task, timedOut: true };
     await sleep(Math.min(interval, remaining));
@@ -636,7 +670,14 @@ export async function sendAndWait(
   const deadline = now() + opts.timeoutMs;
   const first = await client.sendMessage(msg);
   if (first.kind === 'message') return first;
-  return pollTask(client, first.task, { ...opts, timeoutMs: deadline - now() });
+  // Answering an interrupted task: a non-blocking send may return the task as
+  // it was, still asking its question. That snapshot is not the answer.
+  const resumed = msg.taskId === first.task.id && INTERRUPTED_STATES.has(first.task.state);
+  return pollTask(client, first.task, {
+    ...opts,
+    timeoutMs: deadline - now(),
+    ...(resumed ? { staleStatus: statusSignature(first.task) } : {}),
+  });
 }
 
 /**

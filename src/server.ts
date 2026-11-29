@@ -52,7 +52,7 @@ export function createServer(config: Config, profiles: Profiles): McpServer {
       };
     } catch (err) {
       log(`${profile.name}: ${errorMessage(err)}`);
-      const text = formatError(err, { agent: profile.name, forbiddenHint: profile.forbiddenHint, command: CLI_NAME });
+      const text = formatError(err, { agent: profile.name, forbiddenHint: profile.forbiddenHint, command: CLI_NAME, authType: profile.auth.type });
       return { content: [{ type: 'text', text }], isError: true };
     }
   };

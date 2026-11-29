@@ -86,7 +86,7 @@ const V03_TASK = {
     message: { kind: 'message', role: 'agent', messageId: 'm2', parts: [{ kind: 'text', text: 'Done.' }] },
   },
   artifacts: [
-    { artifactId: 'a1', parts: [{ kind: 'text', text: 'Answer line 1' }, { kind: 'text', text: 'Answer line 2' }] },
+    { artifactId: 'a1', parts: [{ kind: 'text', text: 'Answer line 1\n' }, { kind: 'text', text: 'Answer line 2' }] },
     { artifactId: 'a2', parts: [{ kind: 'data', data: { key: 'PROJ-1' } }] },
     { artifactId: 'a3', parts: [{ kind: 'file', file: { name: 'r.pdf', uri: 'https://x/r.pdf' } }] },
   ],
@@ -118,6 +118,16 @@ describe('response normalisation', () => {
     );
     assert.deepEqual(task.history, [{ role: 'user', text: 'Q', contextId: undefined, taskId: undefined }]);
     assert.equal(answerText(task), task.artifactText);
+  });
+
+  it('joins text fragments of one artifact directly but keeps message parts on separate lines', () => {
+    const task = normaliseTask({
+      id: 't',
+      status: { state: 'completed', message: { parts: [{ text: 'first' }, { text: 'second' }] } },
+      artifacts: [{ parts: [{ text: 'gam' }, { text: 'ma' }, { text: ' ray' }, { data: { n: 1 } }] }],
+    });
+    assert.equal(task.artifactText, 'gamma ray\n```json\n{\n  "n": 1\n}\n```');
+    assert.equal(task.statusText, 'first\nsecond');
   });
 
   it('normalises a v1.0 task', () => {
@@ -263,6 +273,15 @@ describe('A2AClient', () => {
     assert.equal(calls[0]?.headers.get('authorization'), 'Bearer initial');
   });
 
+  it('reports a non-JSON-RPC error body as the HTTP error it is', async () => {
+    const { fetchFn } = recordingFetch([Response.json({ error: 'missing or wrong X-Api-Key' }, { status: 401 })]);
+    const client = new A2AClient({ url: 'https://a2a/v1', version: '1.0' }, undefined, { fetchFn });
+    await assert.rejects(
+      client.getTask('t'),
+      (err: unknown) => err instanceof HttpError && err.status === 401 && /X-Api-Key/.test(err.message),
+    );
+  });
+
   it('increments request ids', async () => {
     const { fetchFn, calls } = recordingFetch([rpc(V03_TASK), rpc(V03_TASK)]);
     const client = new A2AClient({ url: 'https://a2a/v1', version: '0.3' }, tokens(), { fetchFn });
@@ -318,6 +337,34 @@ describe('sendAndWait', () => {
     const result = await sendAndWait(client, { text: 'x' }, { timeoutMs: 60_000, ...clock() });
     assert.equal(result.kind === 'task' && result.task.state, 'input-required');
     assert.equal(client.polled.length, 1);
+  });
+
+  const asking = (question: string, timestamp: string): NormalisedTask =>
+    normaliseTask({ id: 't', contextId: 'c', status: { state: 'input-required', timestamp, message: { parts: [{ text: question }] } } });
+
+  it("keeps polling past a resumed task's stale input-required snapshot", async () => {
+    const stale = asking('Which project?', '2026-01-01T00:00:00Z');
+    const client = fakeClient({ kind: 'task', task: stale }, [stale, task('working'), task('completed', 'Done for DEMO')]);
+    const result = await sendAndWait(client, { text: 'DEMO', contextId: 'c', taskId: 't' }, { timeoutMs: 60_000, ...clock() });
+    assert.equal(result.kind === 'task' && result.task.state, 'completed');
+    assert.equal(result.kind === 'task' && answerText(result.task), 'Done for DEMO');
+    assert.equal(client.polled.length, 3);
+  });
+
+  it('stops when a resumed task asks a new question', async () => {
+    const client = fakeClient({ kind: 'task', task: asking('Which project?', '2026-01-01T00:00:00Z') }, [
+      asking('Which project?', '2026-01-01T00:00:00Z'),
+      asking('Which board?', '2026-01-01T00:00:05Z'),
+    ]);
+    const result = await sendAndWait(client, { text: 'DEMO', taskId: 't' }, { timeoutMs: 60_000, ...clock() });
+    assert.equal(result.kind === 'task' && result.task.statusText, 'Which board?');
+  });
+
+  it('treats an interrupted state as settled for new tasks', async () => {
+    const client = fakeClient({ kind: 'task', task: asking('Which project?', '2026-01-01T00:00:00Z') }, []);
+    const result = await sendAndWait(client, { text: 'create an issue' }, { timeoutMs: 60_000, ...clock() });
+    assert.equal(result.kind === 'task' && result.task.state, 'input-required');
+    assert.equal(client.polled.length, 0);
   });
 
   it('returns the running task when the deadline passes', async () => {

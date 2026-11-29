@@ -67,16 +67,25 @@ export interface ErrorContext {
   forbiddenHint?: string;
   /** The CLI command name, for "run … login" advice. */
   command?: string;
+  /** How the agent authenticates; decides which advice fits a 401. */
+  authType?: 'oauth' | 'header' | 'none';
 }
 
 /** Adds actionable hints to the failures users are most likely to hit. */
 export function formatError(err: unknown, ctx: ErrorContext = {}): string {
   const message = err instanceof Error ? err.message : String(err);
   const who = ctx.agent ? `agent "${ctx.agent}"` : 'the agent';
+  const Who = who[0]!.toUpperCase() + who.slice(1);
   if (err instanceof HttpError && err.status === 403) {
     return `${message}\n\nAccess denied by ${who}.${ctx.forbiddenHint ? ` ${ctx.forbiddenHint}` : ''}`;
   }
   if (err instanceof HttpError && err.status === 401) {
+    if (ctx.authType === 'header') {
+      return `${message}\n\n${Who} rejected the API key. Check the A2A_BRIDGE_SECRET_* variable named in its profile.`;
+    }
+    if (ctx.authType === 'none') {
+      return `${message}\n\n${Who} requires authentication; add an \`auth\` section to its profile.`;
+    }
     const cmd = ctx.command ?? 'a2a-bridge';
     const target = ctx.agent ? ` ${ctx.agent}` : '';
     return `${message}\n\nAuthentication to ${who} failed even after renewing the token. Run \`${cmd} logout${target}\` and then \`${cmd} login${target}\`.`;

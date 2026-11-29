@@ -39,6 +39,13 @@ describe('formatError', () => {
     assert.match(text, /`bridge logout helper` and then `bridge login helper`/);
   });
 
+  it('gives API-key and unauthenticated agents fitting 401 advice', () => {
+    const err = new HttpError('https://a2a', 401, '');
+    assert.match(formatError(err, { agent: 'keyed', authType: 'header' }), /Agent "keyed" rejected the API key\. Check the A2A_BRIDGE_SECRET_/);
+    assert.match(formatError(err, { agent: 'open', authType: 'none' }), /Agent "open" requires authentication/);
+    assert.doesNotMatch(formatError(err, { agent: 'keyed', authType: 'header' }), /login/);
+  });
+
   it('passes other errors through', () => {
     assert.equal(formatError(new Error('boom')), 'boom');
   });

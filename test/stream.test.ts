@@ -122,6 +122,50 @@ describe('StreamAccumulator', () => {
     assert.equal(acc.suspectedDeltas, true);
   });
 
+  it('treats omitted lastChunk (v1.0 protobuf JSON) as an open artifact', () => {
+    // v1.0 encodes `append: false` and `lastChunk: false` by leaving the fields out.
+    const words = ['one', ' two', ' three', ' four'];
+    const quirk = new StreamAccumulator({ streamDeltasWithoutAppend: true });
+    const spec = new StreamAccumulator();
+    for (const acc of [quirk, spec]) {
+      acc.apply({ task: { id: 't', contextId: 'c', status: { state: 'TASK_STATE_WORKING' } } });
+      for (const w of words) acc.apply({ artifactUpdate: { taskId: 't', artifact: { artifactId: 'a', parts: [{ text: w }] } } });
+      acc.apply({ statusUpdate: { taskId: 't', status: { state: 'TASK_STATE_COMPLETED' } } });
+    }
+    assert.equal((quirk.result() as Extract<AskResult, { kind: 'task' }>).task.artifactText, 'one two three four');
+    assert.equal((spec.result() as Extract<AskResult, { kind: 'task' }>).task.artifactText, ' four');
+    assert.equal(spec.suspectedDeltas, true);
+  });
+
+  it("does not stop at a continued task's stale snapshot", () => {
+    // Answering an input-required task: the stream opens with the old snapshot.
+    const acc = new StreamAccumulator();
+    acc.apply({
+      task: {
+        id: 't',
+        contextId: 'c',
+        status: { state: 'TASK_STATE_INPUT_REQUIRED', message: { role: 'ROLE_AGENT', parts: [{ text: 'Which project?' }] } },
+      },
+    });
+    assert.equal(acc.done, false, 'the previous turn is not the answer');
+    acc.apply({ statusUpdate: { taskId: 't', status: { state: 'TASK_STATE_WORKING' } } });
+    assert.equal(acc.done, false);
+    acc.apply({ artifactUpdate: { taskId: 't', lastChunk: true, artifact: { artifactId: 'a', parts: [{ text: 'Done for DEMO' }] } } });
+    acc.apply({ statusUpdate: { taskId: 't', status: { state: 'TASK_STATE_COMPLETED' } } });
+    assert.equal(acc.done, true);
+    const { task } = acc.result() as Extract<AskResult, { kind: 'task' }>;
+    assert.equal(task.state, 'completed');
+    assert.equal(task.statusText, '', 'the old question no longer shows');
+    assert.equal(answerText(task), 'Done for DEMO');
+  });
+
+  it('keeps reading after a settled snapshot until the stream ends', () => {
+    const acc = new StreamAccumulator();
+    acc.apply({ kind: 'task', id: 't', status: { state: 'completed' }, artifacts: [{ parts: [{ kind: 'text', text: 'done' }] }] });
+    assert.equal(acc.done, false);
+    assert.equal(answerText((acc.result() as Extract<AskResult, { kind: 'task' }>).task), 'done');
+  });
+
   it('does not suspect deltas for spec-compliant replacements', () => {
     const acc = new StreamAccumulator();
     for (const text of ['draft A', 'final version B']) {

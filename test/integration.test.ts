@@ -384,6 +384,32 @@ describe('sites (one agent, several sign-ins)', () => {
   });
 });
 
+describe('card refresh', () => {
+  it('re-reads the agent card after the TTL, and keeps the old one if that fails', async () => {
+    let clock = 0;
+    const fresh = parseProfiles({ agents: { cached: { cardUrl: agent.cardUrl, auth: { type: 'none' } } } });
+    const ttlConfig = { ...config, cardTtlMs: 1_000 };
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const c = new Client({ name: 'ttl', version: '0' });
+    await Promise.all([createServer(ttlConfig, fresh, { now: () => clock }).connect(serverTransport), c.connect(clientTransport)]);
+
+    const start = agent.cardFetches();
+    await call('ask_agent', { message: 'one' }, c);
+    await call('ask_agent', { message: 'two' }, c);
+    assert.equal(agent.cardFetches() - start, 1, 'cached within the TTL');
+    clock = 1_001;
+    assert.match((await call('ask_agent', { message: 'three' }, c)).answer ?? '', /Echo: three/);
+    assert.equal(agent.cardFetches() - start, 2, 'fetched again after the TTL');
+
+    // An unreachable card: the previous connection keeps answering.
+    fresh.agents.get('cached')!.cardUrl = 'http://127.0.0.1:9/card';
+    clock = 2_002;
+    assert.match((await call('ask_agent', { message: 'four' }, c)).answer ?? '', /Echo: four/);
+    assert.match(logged, /cached@: could not refresh the agent card, keeping the previous one/);
+    await c.close();
+  });
+});
+
 describe('W3C trace context', () => {
   const traceIdOf = (header: string): string => header.split('-')[1]!;
 

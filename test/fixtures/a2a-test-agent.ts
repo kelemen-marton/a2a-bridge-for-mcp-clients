@@ -36,6 +36,8 @@ export interface TestAgent {
   oauthUrl: string;
   /** `traceparent` headers of the JSON-RPC requests received, in order. */
   traceparents: string[];
+  /** How often the public agent card was fetched. */
+  cardFetches(): number;
   close(): Promise<void>;
 }
 
@@ -264,7 +266,9 @@ export async function startTestAgent({ slowMs = 1_500, oauth }: { slowMs?: numbe
   });
   const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const traceparents: string[] = [];
+  let cardFetches = 0;
   app.use((req, _res, next) => {
+    if (req.method === 'GET' && req.path === `/${AGENT_CARD_PATH}`) cardFetches++;
     const header = req.get('traceparent');
     if (req.method === 'POST' && header) traceparents.push(header);
     next();
@@ -306,6 +310,7 @@ export async function startTestAgent({ slowMs = 1_500, oauth }: { slowMs?: numbe
     keyedUrl: `${baseUrl}/keyed`,
     oauthUrl: `${baseUrl}/oauth`,
     traceparents,
+    cardFetches: () => cardFetches,
     close: () =>
       new Promise<void>((resolve, reject) => {
         server.closeAllConnections();

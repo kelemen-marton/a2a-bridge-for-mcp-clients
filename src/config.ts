@@ -15,6 +15,8 @@ export interface Config {
   askTimeoutMs: number;
   requestTimeoutMs: number;
   loginTimeoutMs: number;
+  /** How long an agent card (and the endpoint and OAuth settings from it) is used before it is fetched again. */
+  cardTtlMs: number;
 }
 
 function positiveInt(env: NodeJS.ProcessEnv, name: string, fallback: number, max = Number.MAX_SAFE_INTEGER): number {
@@ -40,6 +42,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     askTimeoutMs: positiveInt(env, 'A2A_BRIDGE_ASK_TIMEOUT_MS', 180_000),
     requestTimeoutMs: positiveInt(env, 'A2A_BRIDGE_REQUEST_TIMEOUT_MS', 120_000),
     loginTimeoutMs: positiveInt(env, 'A2A_BRIDGE_LOGIN_TIMEOUT_MS', 300_000),
+    cardTtlMs: positiveInt(env, 'A2A_BRIDGE_CARD_TTL_MS', 3_600_000),
   };
 }
 

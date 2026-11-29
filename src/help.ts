@@ -22,6 +22,7 @@ const ENV: ReadonlyArray<[string, string]> = [
   ['A2A_BRIDGE_ASK_TIMEOUT_MS', 'how long ask_agent waits (default: 180000)'],
   ['A2A_BRIDGE_REQUEST_TIMEOUT_MS', 'per HTTP request (default: 120000)'],
   ['A2A_BRIDGE_LOGIN_TIMEOUT_MS', 'browser sign-in (default: 300000)'],
+  ['A2A_BRIDGE_CARD_TTL_MS', 'how long an agent card is reused (default: 3600000)'],
   ['A2A_BRIDGE_SECRET_*', 'secrets named by profiles (clientSecretEnv, valueEnv)'],
   ['XDG_CONFIG_HOME', 'base of the config dir (default: ~/.config)'],
 ];

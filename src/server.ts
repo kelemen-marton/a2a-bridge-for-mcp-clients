@@ -113,20 +113,45 @@ function traced<A, R>(handler: (args: A) => R): (args: A, extra: { _meta?: Recor
 /** A tool call that cannot go ahead until the user picks a site. */
 class SiteChoiceNeeded extends Error {}
 
-export function createServer(config: Config, profiles: Profiles): McpServer {
-  // Connect lazily, per agent and site, so the server starts instantly and one unreachable agent doesn't affect others.
-  const bridges = new Map<string, Promise<Bridge>>();
+export function createServer(config: Config, profiles: Profiles, { now = Date.now }: { now?: () => number } = {}): McpServer {
+  /**
+   * Connections per agent and site, made lazily so the server starts instantly
+   * and one unreachable agent doesn't affect others. After `cardTtlMs` the
+   * next use reconnects, which re-reads the card (endpoint, streaming, OAuth
+   * hints); if that fails, the previous connection keeps serving.
+   */
+  interface Cached {
+    bridge: Promise<Bridge>;
+    at: number;
+    refresh?: Promise<Bridge>;
+  }
+  const bridges = new Map<string, Cached>();
   const getBridge = (profile: AgentProfile, site?: string): Promise<Bridge> => {
     const id = `${profile.name}@${site ?? ''}`;
-    let bridge = bridges.get(id);
-    if (!bridge) {
-      bridge = connect(profile, config, undefined, undefined, site).catch((err: unknown) => {
+    const open = (): Promise<Bridge> => connect(profile, config, undefined, undefined, site);
+    const cached = bridges.get(id);
+    if (!cached) {
+      const bridge = open().catch((err: unknown) => {
         bridges.delete(id);
         throw err;
       });
-      bridges.set(id, bridge);
+      bridges.set(id, { bridge, at: now() });
+      return bridge;
     }
-    return bridge;
+    if (now() - cached.at <= config.cardTtlMs) return cached.bridge;
+    cached.refresh ??= open().then(
+      (fresh) => {
+        bridges.set(id, { bridge: Promise.resolve(fresh), at: now() });
+        return fresh;
+      },
+      async (err: unknown) => {
+        log(`${id}: could not refresh the agent card, keeping the previous one: ${oneLine(errorMessage(err), 300)}`);
+        cached.at = now();
+        cached.refresh = undefined;
+        return cached.bridge;
+      },
+    );
+    return cached.refresh;
   };
 
   /**
@@ -161,19 +186,18 @@ export function createServer(config: Config, profiles: Profiles): McpServer {
     return undefined;
   };
 
-  // Public agent cards for list_agents, fetched once per process; a failed fetch is retried next time.
-  const cardCache = new Map<string, Promise<AgentCard>>();
+  // Public agent cards for list_agents, kept for cardTtlMs; a failed fetch is retried next time.
+  const cardCache = new Map<string, { card: Promise<AgentCard>; at: number }>();
   const publicCard: CardSource = (profile) => {
     if (!profile.cardUrl) return Promise.resolve(undefined);
     const url = profile.cardUrl;
-    let card = cardCache.get(url);
-    if (!card) {
-      card = fetchAgentCard(url).catch((err: unknown) => {
-        cardCache.delete(url);
-        throw err;
-      });
-      cardCache.set(url, card);
-    }
+    const cached = cardCache.get(url);
+    if (cached && now() - cached.at <= config.cardTtlMs) return cached.card;
+    const card = fetchAgentCard(url).catch((err: unknown) => {
+      cardCache.delete(url);
+      throw err;
+    });
+    cardCache.set(url, { card, at: now() });
     return card;
   };
 

@@ -70,11 +70,12 @@ From a checkout: `npm install && npm run build`, then use `node /absolute/path/t
 
 ## Tools
 
-Each tool takes an optional `agent` parameter. It lists the configured agents and defaults to the default agent.
+Each tool except `list_agents` takes an optional `agent` parameter. It lists the configured agents and defaults to the default agent.
 
 | Tool | Purpose |
 | --- | --- |
 | `ask_agent(agent?, target?, message, contextId?, taskId?, skill?, input?, site?)` | Sends a message and waits until the task finishes, needs input, or `A2A_BRIDGE_ASK_TIMEOUT_MS` elapses. Returns the answer plus `agent`/`target`/`route`/`skill`/`site`/`organization`/`contextId`/`taskId`. |
+| `list_agents()` | Lists the configured agents with their sites and sign-in state (site URL, Atlassian cloud id and organization). Reads saved sign-ins only: it never signs in or contacts an agent. |
 | `get_agent_skills(agent?, target?)` | Lists the agent's skills from its card, with the input schema of skills that take structured input. |
 | `get_agent_task(agent?, target?, site?, taskId)` | Checks a task that was still running. |
 | `cancel_agent_task(agent?, target?, site?, taskId)` | Cancels a running task. |

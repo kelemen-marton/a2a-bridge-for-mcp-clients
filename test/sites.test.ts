@@ -268,3 +268,56 @@ describe('per-site sign-ins', () => {
     await assert.rejects(connect(profile, config, tenantFetch().fetchFn, {}, 'other.atlassian.net'), /has no site other\.atlassian\.net/);
   });
 });
+
+describe('list_agents', () => {
+  it('lists agents with their sites and sign-ins, from disk only', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'a2a-list-'));
+    try {
+      const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+      const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
+      const { createServer } = await import('../src/server.ts');
+      const config = loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: dir });
+      const profiles = parseProfiles({
+        default: 'rovo',
+        agents: {
+          rovo: { preset: 'rovo', sites: ['xyz.atlassian.net'] },
+          solo: { cardUrl: 'https://solo.example/card' },
+          keyed: { endpoint: { url: 'https://k.example/a2a', version: '1.0' }, auth: { type: 'header', name: 'X-Key', valueEnv: 'A2A_BRIDGE_SECRET_K' } },
+        },
+      });
+      const record = (token: string, extra: object = {}) => ({
+        issuer: 'https://auth.atlassian.com',
+        client: { clientId: 'c', redirectUri: 'http://127.0.0.1:33418/callback' },
+        tokens: { accessToken: token, refreshToken: 'r', expiresAt: 1 },
+        ...extra,
+      });
+      // A single sign-in confirmed for abc (from before sites), and a confirmed second site.
+      await new AuthStore(credentialsFile(config, 'rovo')).save(record(atlassianToken(ABC), { site: { host: 'abc.atlassian.net', cloudId: ABC, orgId: ORG } }));
+      await new AuthStore(credentialsFile(config, 'rovo', 'new.atlassian.net')).save(record(atlassianToken(XYZ), { site: { host: 'new.atlassian.net', cloudId: XYZ, orgId: ORG } }));
+
+      const server = createServer(config, profiles);
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      const client = new Client({ name: 'test', version: '0' });
+      await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+      const result = await client.callTool({ name: 'list_agents', arguments: {} });
+      const text = (result.content as Array<{ text: string }>)[0]!.text;
+      await client.close();
+
+      assert.equal(
+        text,
+        [
+          '- rovo (default): Atlassian Rovo: searches, summarises, creates and edits Jira work items and Confluence pages.',
+          '  site https://xyz.atlassian.net: not signed in (signs in on the next call)',
+          `  site https://abc.atlassian.net: signed in (cloud id ${ABC}, organization ${ORG})`,
+          `  site https://new.atlassian.net: signed in (cloud id ${XYZ}, organization ${ORG})`,
+          '- solo: A2A agent',
+          '  sign-in: not signed in (signs in on the next call)',
+          '- keyed: A2A agent',
+          '  auth: API key; no sign-in needed',
+        ].join('\n'),
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});

@@ -4,7 +4,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { ask, type AskResult, type Routing } from './a2a.ts';
 import { planRoute, resolveAddressing, type Addressed, type RouteKind } from './addressing.ts';
-import { addSavedSites, connect, type Bridge } from './bridge.ts';
+import { addSavedSites, connect, signIns, type Bridge, type SignIn } from './bridge.ts';
 import type { Config } from './config.ts';
 import { formatAskResult, formatError, formatTask, wrapUntrusted, type MetaFields, type ToolOutput } from './format.ts';
 import { errorMessage } from './http.ts';
@@ -45,6 +45,40 @@ export function siteMeta(site: SiteIdentity | undefined): MetaFields {
   if (!site) return {};
   const where = site.host ? `https://${site.host}` : site.cloudId ? `cloud id ${site.cloudId}` : undefined;
   return { ...(where ? { site: where } : {}), ...(site.orgId ? { organization: site.orgId } : {}) };
+}
+
+const STATE_TEXT: Record<SignIn['state'], string> = {
+  'signed-in': 'signed in',
+  expired: 'sign-in expired (signs in again on the next call)',
+  'not-signed-in': 'not signed in (signs in on the next call)',
+};
+
+function describeSignIn(entry: SignIn): string {
+  const id = entry.identity;
+  const details = [
+    !entry.site && id?.host ? `https://${id.host}` : undefined,
+    id?.cloudId ? `cloud id ${id.cloudId}` : undefined,
+    id?.orgId ? `organization ${id.orgId}` : undefined,
+  ].filter(Boolean);
+  const where = entry.site ? `https://${entry.site}: ` : '';
+  return `${where}${STATE_TEXT[entry.state]}${details.length ? ` (${details.join(', ')})` : ''}`;
+}
+
+/** The agents, their sites and sign-ins, for list_agents. */
+export async function describeSignIns(config: Config, profiles: Profiles): Promise<string> {
+  await addSavedSites(config, profiles);
+  const lines: string[] = [];
+  for (const p of profiles.agents.values()) {
+    lines.push(`- ${p.name}${p.name === profiles.defaultAgent ? ' (default)' : ''}: ${p.description ?? 'A2A agent'}`);
+    if (p.auth.type !== 'oauth') {
+      lines.push(`  auth: ${p.auth.type === 'header' ? 'API key' : 'none'}; no sign-in needed${p.sites.length ? `; sites: ${p.sites.join(', ')}` : ''}`);
+      continue;
+    }
+    const entries = await signIns(config, p);
+    if (entries.length === 1 && !entries[0]!.site) lines.push(`  sign-in: ${describeSignIn(entries[0]!)}`);
+    else for (const entry of entries) lines.push(`  site ${describeSignIn(entry)}`);
+  }
+  return lines.join('\n');
 }
 
 /** A tool call that cannot go ahead until the user picks a site. */
@@ -358,6 +392,25 @@ export function createServer(config: Config, profiles: Profiles): McpServer {
           ...siteMeta(identity),
         });
       }, chosen);
+    },
+  );
+
+  server.registerTool(
+    'list_agents',
+    {
+      title: 'List agents and sign-ins',
+      description:
+        'List the configured A2A agents with their sites and sign-in state (site URL, Atlassian cloud id and ' +
+        'organization). Reads saved sign-ins only: it never signs in or contacts an agent.',
+      inputSchema: {},
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async () => {
+      try {
+        return { content: [{ type: 'text' as const, text: await describeSignIns(config, profiles) }] };
+      } catch (err) {
+        return errorResult(errorMessage(err));
+      }
     },
   );
 

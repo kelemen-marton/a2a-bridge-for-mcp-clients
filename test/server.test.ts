@@ -30,8 +30,8 @@ describe('MCP server', () => {
       parseProfiles({ default: 'helper', agents: { rovo: { preset: 'rovo' }, helper: { cardUrl: 'https://helper.example/card', auth: { type: 'none' } } } }),
     );
     const { tools } = await client.listTools();
-    assert.deepEqual(tools.map((t) => t.name), ['ask_agent', 'get_agent_skills', 'get_agent_task', 'cancel_agent_task']);
-    for (const tool of tools) {
+    assert.deepEqual(tools.map((t) => t.name), ['ask_agent', 'list_agents', 'get_agent_skills', 'get_agent_task', 'cancel_agent_task']);
+    for (const tool of tools.filter((t) => t.name !== 'list_agents')) {
       const agent = (tool.inputSchema.properties as Record<string, { enum?: string[] }>)['agent'];
       assert.deepEqual(agent?.enum, ['rovo', 'helper']);
     }

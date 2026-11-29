@@ -60,6 +60,41 @@ export async function savedSites(config: Config, agent: string): Promise<string[
   return hosts.sort();
 }
 
+export interface SignIn {
+  /** The site, or undefined for an agent's single sign-in. */
+  site?: string;
+  state: 'signed-in' | 'expired' | 'not-signed-in';
+  identity?: SiteIdentity;
+}
+
+/**
+ * The saved sign-ins of an OAuth agent, read from disk only: no browser, no
+ * network. One entry per site, or one for an agent without sites.
+ */
+export async function signIns(config: Config, profile: AgentProfile, now = Date.now()): Promise<SignIn[]> {
+  const load = (site?: string) => new AuthStore(credentialsFile(config, profile.name, site)).load().catch(() => undefined);
+  const single = profile.sites.length ? await load() : undefined;
+  const read = async (site: string | undefined): Promise<SignIn> => {
+    let saved = await load(site);
+    // A single sign-in confirmed for this site is moved to the site's file on first use.
+    if (site && !saved?.tokens && single?.tokens && single.site?.host === site) saved = single;
+    const tokens = saved?.tokens;
+    const expired = tokens?.expiresAt !== undefined && tokens.expiresAt <= now && !tokens.refreshToken;
+    const claims = tokens ? atlassianTokenSites(tokens.accessToken) : undefined;
+    // Prefer the identity confirmed at sign-in; else what the token itself says.
+    const identity: SiteIdentity | undefined =
+      saved?.site ??
+      (claims?.cloudIds.length ? { cloudId: claims.cloudIds[0]!, ...(claims.orgId ? { orgId: claims.orgId } : {}) } : undefined);
+    return {
+      ...(site ? { site } : {}),
+      state: !tokens ? 'not-signed-in' : expired ? 'expired' : 'signed-in',
+      ...(tokens && identity ? { identity } : {}),
+    };
+  };
+  if (!profile.sites.length) return [await read(undefined)];
+  return Promise.all(profile.sites.map(read));
+}
+
 /** Adds each agent's saved sites to its configured ones (configured first). Sites are only ever added. */
 export async function addSavedSites(config: Config, profiles: Profiles | Iterable<AgentProfile>): Promise<void> {
   const list = 'agents' in profiles ? profiles.agents.values() : profiles;

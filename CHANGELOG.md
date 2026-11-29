@@ -20,6 +20,7 @@ First public release.
 - v1.0 interface tenants: the bridge sends the selected interface's `tenant` on every request, as the spec requires.
 - Skills: `get_agent_skills` lists an agent's skills and their input schemas, and `ask_agent` takes `skill` and `input`. Structured input is sent as a typed `data` part when the agent declares the proposed Media Type Schemas extension (a2aproject/A2A#2396) and speaks v1.0 or later; otherwise the skill and input go into the message text.
 - A2A 1.1 (release candidate) support: `1.1` interfaces and `A2A-Version: 1.1`, the task `timeline` and `generation`, `messageUpdate` and `StreamError` stream payloads; unknown stream payloads are skipped.
+- `list_agents` tool: the configured agents with their sites and sign-in state, read from disk only.
 - Sites: every answer names the site it comes from (`site`, `organization`). For Atlassian the site is read from the token and checked against the site's public `tenant_info`, once per sign-in. An agent can have several sites, each with its own sign-in: `login --site <host>` adds one (profiles can also list `sites`); `ask_agent`, `get_agent_task` and `cancel_agent_task` take `site`, and also find it in the conversation or the message, or ask the user through MCP elicitation.
 - `server.json` for the official MCP Registry.
 

@@ -18,6 +18,8 @@ First public release.
 - CLI commands: `agents`, `login [agent]`, `logout [agent]`. They are available as `a2a-bridge-for-mcp-clients` and the shorter `a2a-bridge`.
 - Agent addressing: profile `targets` are reached through `/name` and `@name` aliases or the `target` parameter of `ask_agent`. The bridge picks the most standard route the agent advertises: another profile (its own card), a v1.0 `tenant`, a declared extension, or else a text instruction. Profile and target `metadata` is added to every message as a last-resort custom channel.
 - v1.0 interface tenants: the bridge sends the selected interface's `tenant` on every request, as the spec requires.
+- Skills: `get_agent_skills` lists an agent's skills and their input schemas, and `ask_agent` takes `skill` and `input`. Structured input is sent as a typed `data` part when the agent declares the proposed Media Type Schemas extension (a2aproject/A2A#2396) and speaks v1.0 or later; otherwise the skill and input go into the message text.
+- A2A 1.1 (release candidate) support: `1.1` interfaces and `A2A-Version: 1.1`, the task `timeline` and `generation`, `messageUpdate` and `StreamError` stream payloads; unknown stream payloads are skipped.
 - `server.json` for the official MCP Registry.
 
 ### Security

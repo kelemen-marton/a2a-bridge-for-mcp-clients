@@ -12,7 +12,7 @@
  * is added on top, whichever route applies.
  */
 import type { Routing } from './a2a.ts';
-import { declaredExtensions, tenantEndpoint, type AgentCard, type Endpoint } from './card.ts';
+import { declaredExtensions, isV1, tenantEndpoint, type AgentCard, type Endpoint } from './card.ts';
 import type { AgentProfile, Profiles, Target } from './profiles.ts';
 
 export interface Addressed {
@@ -136,14 +136,14 @@ export function planRoute(
   if (target.agent) return finish({ route: 'agent', routing: {}, text });
 
   // 2. tenant: declared on the card, by the configured value or the target's name.
-  if (endpoint.version === '1.0') {
+  if (isV1(endpoint.version)) {
     const wanted = target.tenant ?? target.name;
     const declared = card ? tenantEndpoint(card, wanted) : undefined;
     if (declared) return finish({ route: 'tenant', routing: { tenant: wanted, url: declared.url }, text });
     if (!card && target.tenant) return finish({ route: 'tenant', routing: { tenant: target.tenant }, text });
     if (target.tenant) notes.push(`tenant "${target.tenant}" is not declared on the agent card`);
   } else if (target.tenant) {
-    notes.push(`tenant routing needs A2A v1.0, but the agent speaks v${endpoint.version}`);
+    notes.push(`tenant routing needs A2A v1.0 or later, but the agent speaks v${endpoint.version}`);
   }
 
   // 3. extension: only when the card declares it. Data goes under `<uri>/<key>` keys.

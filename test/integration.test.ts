@@ -13,7 +13,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { loadConfig } from '../src/config.ts';
 import { parseProfiles } from '../src/profiles.ts';
 import { createServer } from '../src/server.ts';
-import { ROUTING_EXTENSION, startTestAgent, TEST_API_KEY, type TestAgent } from './fixtures/a2a-test-agent.ts';
+import { QUOTE_TYPE, ROUTING_EXTENSION, startTestAgent, TEST_API_KEY, type TestAgent } from './fixtures/a2a-test-agent.ts';
 
 const SLOW_MS = 1_500;
 const ASK_TIMEOUT_MS = 700;
@@ -65,6 +65,8 @@ before(async () => {
         targets: { legacy: { tenant: 'billing', metadata: { agentId: 'legacy-agent' } } },
       },
       quirk: { cardUrl: agent.cardUrl, auth: { type: 'none' }, quirks: { streamDeltasWithoutAppend: true } },
+      // The card, but spoken over its v0.3 interface.
+      v03card: { cardUrl: agent.cardUrl, endpoint: { url: agent.openUrl, version: '0.3' }, streaming: true, auth: { type: 'none' } },
       keyed: {
         endpoint: { url: agent.keyedUrl, version: '1.0' },
         streaming: true,
@@ -263,6 +265,44 @@ describe('agent routing (card/URL → tenant → extension → instruction, plus
     const reply = await call('ask_agent', { target: 'nope', message: 'hi' });
     assert.equal(reply.isError, true);
     assert.match(reply.text, /Unknown target "nope"/);
+  });
+});
+
+describe('skills (Media Type Schemas extension)', () => {
+  it('lists skills with their structured input schema', async () => {
+    const reply = await call('get_agent_skills', { agent: 'spec' });
+    assert.match(reply.answer ?? '', /^- quote \(Price quote\): Quotes a price for a number of cases\.\n {2}tags: pricing\n {2}structured input: application\/vnd\.example\.rfq\.v1\+json\n {4}schema: \{"type":"object","required":\["cases"\]/);
+    assert.match(reply.answer ?? '', /\n- echo \(Echo\): Repeats the message\.$/);
+    assert.equal(reply.meta('skills'), '2');
+    assert.match(reply.meta('structured input') ?? '', /^yes/);
+  });
+
+  it('sends typed input in the canonical mode and returns the typed answer', async () => {
+    const reply = await call('ask_agent', { agent: 'spec', message: 'Price for the spring order', skill: 'quote', input: { cases: 12 } });
+    assert.equal(reply.meta('skill'), 'quote (typed)');
+    assert.equal(
+      reply.answer,
+      `${QUOTE_TYPE}:\n\`\`\`json\n${JSON.stringify({ quoteId: 'Q-1', cases: 12, activated: true, note: 'Price for the spring order' }, null, 2)}\n\`\`\``,
+    );
+  });
+
+  it('falls back to a text instruction over v0.3', async () => {
+    const reply = await call('ask_agent', { agent: 'v03card', message: 'Price it', skill: 'quote', input: { cases: 2 } });
+    assert.equal(reply.meta('skill'), 'quote (instruction)');
+    assert.match(reply.answer ?? '', /^Echo: Use your "Price quote" skill \(id quote\)\.\n\nPrice it\n\nInput \(application\/vnd\.example\.rfq\.v1\+json\):\n```json\n\{\n {2}"cases": 2\n\}\n```$/);
+  });
+
+  it('passes the skill through as text for agents without a card', async () => {
+    const reply = await call('ask_agent', { agent: 'v03', message: 'Price it', skill: 'quote' });
+    assert.equal(reply.answer, 'Echo: Use your "quote" skill.\n\nPrice it');
+  });
+
+  it('names a plain skill in the text, and rejects unknown skills', async () => {
+    const reply = await call('ask_agent', { agent: 'spec', message: 'hi there', skill: 'echo' });
+    assert.equal(reply.answer, 'Echo: Use your "Echo" skill (id echo).\n\nhi there');
+    const unknown = await call('ask_agent', { agent: 'spec', message: 'x', skill: 'nope' });
+    assert.equal(unknown.isError, true);
+    assert.match(unknown.text, /no skill "nope". Its skills: quote, echo/);
   });
 });
 

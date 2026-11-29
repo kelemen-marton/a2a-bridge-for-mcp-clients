@@ -5,7 +5,11 @@
  */
 import { getJson, type FetchFn } from './http.ts';
 
-export type ProtocolVersion = '0.3' | '1.0';
+/** Wire versions this bridge speaks. 1.1 is wire-compatible with 1.0 plus new optional fields and events. */
+export type ProtocolVersion = '0.3' | '1.0' | '1.1';
+
+/** v1.x: PascalCase methods, `tenant`, `A2A-Version` and `A2A-Extensions` headers, proto-JSON shapes. */
+export const isV1 = (version: ProtocolVersion): boolean => version !== '0.3';
 
 export interface Endpoint {
   url: string;
@@ -53,7 +57,14 @@ export interface AgentCard {
     streaming?: boolean;
     extensions?: Array<{ uri?: string; params?: Record<string, unknown> }>;
   };
-  skills?: Array<{ id?: string; name?: string; description?: string }>;
+  skills?: Array<{
+    id?: string;
+    name?: string;
+    description?: string;
+    tags?: string[];
+    inputModes?: string[];
+    outputModes?: string[];
+  }>;
 }
 
 export interface CardOAuthHints {
@@ -67,12 +78,18 @@ export function fetchAgentCard(url: string, fetchFn: FetchFn = fetch): Promise<A
   return getJson<AgentCard>(url, fetchFn);
 }
 
-/** Maps a card's protocol version string ("0.3.0", "1.0", "v1") to a supported wire version. */
+/**
+ * Maps a card's protocol version string ("0.3.0", "1.0", "v1", "1.1.0-rc") to
+ * a supported wire version. Later 1.x minors are backward compatible, so they
+ * are spoken as 1.1, the newest minor this bridge knows.
+ */
 export function normaliseVersion(raw: string | undefined): ProtocolVersion | undefined {
-  if (!raw) return undefined;
-  const major = Number.parseInt(raw.trim().replace(/^v/i, ''), 10);
+  const match = raw ? /^v?(\d+)(?:\.(\d+))?/i.exec(raw.trim()) : null;
+  if (!match) return undefined;
+  const major = Number(match[1]);
+  const minor = Number(match[2] ?? 0);
   if (major === 0) return '0.3';
-  if (major === 1) return '1.0';
+  if (major === 1) return minor >= 1 ? '1.1' : '1.0';
   return undefined;
 }
 
@@ -100,11 +117,11 @@ function jsonRpcInterface(iface: NonNullable<AgentCard['supportedInterfaces']>[n
   if (!iface.url || !isJsonRpc(iface.protocolBinding)) return undefined;
   const version = iface.protocolVersion ? normaliseVersion(iface.protocolVersion) : '1.0';
   if (!version) return undefined;
-  // `tenant` is a v1.0 concept; v0.3 interfaces have no such request field.
-  return { url: iface.url, version, ...(version === '1.0' && iface.tenant ? { tenant: iface.tenant } : {}) };
+  // `tenant` is a v1.x concept; v0.3 interfaces have no such request field.
+  return { url: iface.url, version, ...(isV1(version) && iface.tenant ? { tenant: iface.tenant } : {}) };
 }
 
-/** The JSON-RPC v1.0 interface a card advertises for `tenant`, if any. */
+/** The JSON-RPC v1.x interface a card advertises for `tenant`, if any. */
 export function tenantEndpoint(card: AgentCard, tenant: string): Endpoint | undefined {
   for (const iface of card.supportedInterfaces ?? []) {
     const endpoint = jsonRpcInterface(iface);

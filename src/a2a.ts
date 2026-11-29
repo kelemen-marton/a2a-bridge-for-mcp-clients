@@ -1,9 +1,9 @@
 /**
- * Minimal A2A JSON-RPC client. Speaks v0.3 or v1.0 depending on the agent
- * card, and normalises Tasks and Messages from either version into one shape.
+ * Minimal A2A JSON-RPC client. Speaks v0.3 or v1.x (1.0, 1.1) depending on the
+ * agent card, and normalises Tasks and Messages from any version into one shape.
  */
 import { randomUUID } from 'node:crypto';
-import type { Endpoint, ProtocolVersion } from './card.ts';
+import { isV1, type Endpoint, type ProtocolVersion } from './card.ts';
 import { assertSecureUrl, HttpError, parseJson, readTextLimited, type FetchFn } from './http.ts';
 import { log } from './log.ts';
 import { sseData } from './sse.ts';
@@ -18,14 +18,17 @@ export interface Methods {
 }
 
 export function methodsFor(version: ProtocolVersion): Methods {
-  return version === '1.0'
+  return isV1(version)
     ? { send: 'SendMessage', stream: 'SendStreamingMessage', get: 'GetTask', cancel: 'CancelTask' }
     : { send: 'message/send', stream: 'message/stream', get: 'tasks/get', cancel: 'tasks/cancel' };
 }
 
-/** Header that selects v1.0 semantics; servers treat its absence as v0.3. */
+/**
+ * Header that selects v1.x semantics; servers treat its absence as v0.3. A 1.1
+ * server only sends 1.1 events (such as `messageUpdate`) to clients that ask for 1.1.
+ */
 export function versionHeaders(version: ProtocolVersion): Record<string, string> {
-  return version === '1.0' ? { 'A2A-Version': '1.0' } : {};
+  return isV1(version) ? { 'A2A-Version': version } : {};
 }
 
 export interface OutgoingMessage {
@@ -35,6 +38,13 @@ export interface OutgoingMessage {
   messageId?: string;
   /** Sent as `message.metadata`, e.g. to address a specific agent behind the endpoint. */
   metadata?: Record<string, unknown>;
+  /**
+   * v1.x only: structured input sent as a `data` part with this media type,
+   * e.g. a skill's canonical input mode (media-type-schemas extension).
+   */
+  data?: { mediaType: string; value: unknown };
+  /** Media types the client prefers in the answer, ahead of the defaults. */
+  acceptedOutputModes?: string[];
 }
 
 /**
@@ -48,24 +58,29 @@ const ACCEPTED_OUTPUT_MODES = ['text/plain', 'text/markdown', 'application/json'
 /** Builds `SendMessage` / `message/send` (or the streaming variant's) params. */
 export function buildSendParams(version: ProtocolVersion, msg: OutgoingMessage, mode: SendMode = 'poll'): Record<string, unknown> {
   const messageId = msg.messageId ?? randomUUID();
+  const acceptedOutputModes = [...new Set([...(msg.acceptedOutputModes ?? []), ...ACCEPTED_OUTPUT_MODES])];
   const ids = {
     ...(msg.contextId ? { contextId: msg.contextId } : {}),
     ...(msg.taskId ? { taskId: msg.taskId } : {}),
     ...(msg.metadata && Object.keys(msg.metadata).length ? { metadata: msg.metadata } : {}),
   };
-  if (version === '1.0') {
+  if (isV1(version)) {
+    const parts: Json[] = [{ text: msg.text }];
+    if (msg.data) parts.push({ data: msg.data.value, mediaType: msg.data.mediaType });
     return {
-      message: { messageId, role: 'ROLE_USER', parts: [{ text: msg.text }], ...ids },
+      message: { messageId, role: 'ROLE_USER', parts, ...ids },
       configuration: {
-        acceptedOutputModes: ACCEPTED_OUTPUT_MODES,
+        acceptedOutputModes,
         ...(mode === 'poll' ? { returnImmediately: true } : {}),
       },
     };
   }
+  // v0.3 data parts carry no media type, so typed input is a v1.x feature.
+  if (msg.data) throw new Error('Typed (data part) input needs A2A v1.0 or later');
   return {
     message: { kind: 'message', messageId, role: 'user', parts: [{ kind: 'text', text: msg.text }], ...ids },
     configuration: {
-      acceptedOutputModes: ACCEPTED_OUTPUT_MODES,
+      acceptedOutputModes,
       ...(mode === 'poll' ? { blocking: false } : {}),
     },
   };
@@ -140,7 +155,10 @@ export interface NormalisedTask {
   statusTimestamp?: string;
   /** Concatenated text of all artifacts (the agent's answer). */
   artifactText: string;
+  /** Messages in order: v0.3/v1.0 `history`, or the v1.1 `timeline` when there is no history. */
   history: NormalisedMessage[];
+  /** v1.1: the task's mutation counter, to tell snapshots apart. */
+  generation?: number;
 }
 
 export type SendResult = { kind: 'task'; task: NormalisedTask } | { kind: 'message'; message: NormalisedMessage };
@@ -148,6 +166,11 @@ export type SendResult = { kind: 'task'; task: NormalisedTask } | { kind: 'messa
 type Json = Record<string, unknown>;
 const isObject = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v);
 const optionalString = (v: unknown): string | undefined => (typeof v === 'string' && v !== '' ? v : undefined);
+/** int64 fields arrive as JSON strings in proto JSON, or as numbers from lenient servers. */
+const optionalInt = (v: unknown): number | undefined => {
+  const n = typeof v === 'string' && /^\d+$/.test(v) ? Number(v) : v;
+  return typeof n === 'number' && Number.isSafeInteger(n) ? n : undefined;
+};
 
 /**
  * Renders one part as text. v0.3 parts carry `kind` (`text`/`data`/`file`);
@@ -156,7 +179,12 @@ const optionalString = (v: unknown): string | undefined => (typeof v === 'string
 function partToText(part: unknown): string | undefined {
   if (!isObject(part)) return undefined;
   if (typeof part['text'] === 'string') return part['text'];
-  if ('data' in part) return `\`\`\`json\n${JSON.stringify(part['data'], null, 2)}\n\`\`\``;
+  if ('data' in part) {
+    // A schema-described media type (v1.x `mediaType`) tells the reader what the JSON is.
+    const mediaType = optionalString(part['mediaType']);
+    const label = mediaType && !/^application\/json$/i.test(mediaType) ? `${mediaType}:\n` : '';
+    return `${label}\`\`\`json\n${JSON.stringify(part['data'], null, 2)}\n\`\`\``;
+  }
 
   const file = isObject(part['file']) ? part['file'] : undefined;
   const name = optionalString(file?.['name']) ?? optionalString(part['filename']);
@@ -202,11 +230,29 @@ export function normaliseMessage(raw: unknown): NormalisedMessage {
 
 const joinArtifacts = (texts: Iterable<string>): string => [...texts].filter((t) => t).join('\n\n');
 
+/**
+ * v1.1 `timeline`: generation-ordered client messages and agent statuses.
+ * Entry kinds this bridge does not know are skipped, as the spec requires.
+ */
+function timelineMessages(timeline: unknown): NormalisedMessage[] {
+  if (!Array.isArray(timeline)) return [];
+  return timeline
+    .filter(isObject)
+    .map((entry, i) => ({ entry, order: optionalInt(entry['generation']) ?? i }))
+    .sort((a, b) => a.order - b.order)
+    .flatMap(({ entry }) => {
+      if (isObject(entry['message'])) return [normaliseMessage(entry['message'])];
+      const status = isObject(entry['status']) ? entry['status'] : undefined;
+      return status && isObject(status['message']) ? [normaliseMessage(status['message'])] : [];
+    });
+}
+
 export function normaliseTask(raw: unknown): NormalisedTask {
   if (!isObject(raw) || typeof raw['id'] !== 'string') throw new Error('A2A response did not contain a task');
   const status = isObject(raw['status']) ? raw['status'] : {};
   const artifacts = Array.isArray(raw['artifacts']) ? raw['artifacts'] : [];
-  const history = Array.isArray(raw['history']) ? raw['history'] : [];
+  const history = Array.isArray(raw['history']) && raw['history'].length ? raw['history'].map(normaliseMessage) : timelineMessages(raw['timeline']);
+  const generation = optionalInt(raw['generation']);
   return {
     id: raw['id'],
     contextId: optionalString(raw['contextId']),
@@ -214,7 +260,8 @@ export function normaliseTask(raw: unknown): NormalisedTask {
     statusTimestamp: optionalString(status['timestamp']),
     statusText: isObject(status['message']) ? partsToText(status['message']['parts']) : '',
     artifactText: joinArtifacts(artifacts.map((a) => (isObject(a) ? partsToText(a['parts'], 'artifact') : ''))),
-    history: history.map(normaliseMessage),
+    history,
+    ...(generation !== undefined ? { generation } : {}),
   };
 }
 
@@ -251,9 +298,27 @@ type StreamEvent =
   | { kind: 'task'; body: Json }
   | { kind: 'message'; body: Json }
   | { kind: 'status'; body: Json }
-  | { kind: 'artifact'; body: Json };
+  | { kind: 'artifact'; body: Json }
+  | { kind: 'messageUpdate'; body: Json }
+  | { kind: 'error'; body: Json };
 
-/** v0.3 events are tagged with `kind`; v1.0 wraps them as `{task}`, `{statusUpdate}`, ... */
+/** A v1.1 `StreamError`: the server rejected the request without closing the stream. */
+export class StreamRejectedError extends Error {
+  readonly code: string;
+  readonly referenceId: string | undefined;
+
+  constructor(code: string, message: string | undefined, referenceId?: string) {
+    super(`A2A stream error ${code}${message ? `: ${message}` : ''}`);
+    this.name = 'StreamRejectedError';
+    this.code = code;
+    this.referenceId = referenceId;
+  }
+}
+
+/**
+ * v0.3 events are tagged with `kind`; v1.x wraps them as `{task}`, `{statusUpdate}`, ...
+ * Unknown payload kinds are skipped (the v1.1 spec requires clients to keep reading).
+ */
 function classifyEvent(raw: Json): StreamEvent | undefined {
   switch (raw['kind']) {
     case 'task':
@@ -268,6 +333,8 @@ function classifyEvent(raw: Json): StreamEvent | undefined {
   if (isObject(raw['task'])) return { kind: 'task', body: raw['task'] };
   if (isObject(raw['statusUpdate'])) return { kind: 'status', body: raw['statusUpdate'] };
   if (isObject(raw['artifactUpdate'])) return { kind: 'artifact', body: raw['artifactUpdate'] };
+  if (isObject(raw['messageUpdate'])) return { kind: 'messageUpdate', body: raw['messageUpdate'] };
+  if (isObject(raw['error']) && typeof raw['error']['code'] === 'string') return { kind: 'error', body: raw['error'] };
   if (isObject(raw['message'])) return { kind: 'message', body: raw['message'] };
   if (typeof raw['id'] === 'string' && 'status' in raw) return { kind: 'task', body: raw };
   return undefined;
@@ -318,6 +385,7 @@ interface TaskDraft {
   /** Artifact text by artifactId, so append chunks land on the right artifact. */
   artifacts: Map<string, string>;
   history: NormalisedMessage[];
+  generation?: number;
 }
 
 /** Folds a stream of task snapshots, status updates and artifact chunks into one result. */
@@ -374,6 +442,15 @@ export class StreamAccumulator {
         else this.#message = message;
         return;
       }
+      case 'messageUpdate': {
+        // v1.1: a message appended to the task, typically client input echoed back.
+        const task = this.#ensureTask(body);
+        if (task && isObject(body['message'])) task.history.push(normaliseMessage(body['message']));
+        this.#trackGeneration(body);
+        return;
+      }
+      case 'error':
+        throw new StreamRejectedError(String(body['code']), optionalString(body['message']), optionalString(body['referenceId']));
       case 'status': {
         const task = this.#ensureTask(body);
         if (!task) return;
@@ -382,6 +459,7 @@ export class StreamAccumulator {
         this.#statusSeen = true;
         task.statusTimestamp = optionalString(status['timestamp']);
         task.statusText = isObject(status['message']) ? partsToText(status['message']['parts']) : '';
+        this.#trackGeneration(body);
         if (body['final'] === true) this.#final = true;
         return;
       }
@@ -401,6 +479,7 @@ export class StreamAccumulator {
         // v1.0 (protobuf JSON) omits `lastChunk: false`, so only an explicit true closes the artifact.
         if (body['lastChunk'] === true) this.#open.delete(id);
         else this.#open.add(id);
+        this.#trackGeneration(body);
         return;
       }
     }
@@ -413,6 +492,12 @@ export class StreamAccumulator {
       return { kind: 'task', task: { ...rest, artifactText: joinArtifacts(artifacts.values()) }, timedOut };
     }
     return this.#message ? { kind: 'message', message: this.#message } : undefined;
+  }
+
+  /** v1.1 update events carry the task's generation after the update. */
+  #trackGeneration(body: Json): void {
+    const generation = optionalInt(body['generation']);
+    if (this.#task && generation !== undefined && generation > (this.#task.generation ?? 0)) this.#task.generation = generation;
   }
 
   #ensureTask(body: Json): TaskDraft | undefined {
@@ -467,11 +552,11 @@ function rpcError(body: JsonRpcResponse): JsonRpcError | undefined {
  * agent's card advertises (see addressing.ts).
  */
 export interface Routing {
-  /** v1.0 `tenant`; defaults to the endpoint's own (sent on every request, spec §8.3.2). */
+  /** v1.x `tenant`; defaults to the endpoint's own (sent on every request, spec §8.3.2). */
   tenant?: string;
   /** The JSON-RPC URL of the interface declaring that tenant. */
   url?: string;
-  /** Extension URIs to activate, sent as `A2A-Extensions` (v1.0) or `X-A2A-Extensions` (v0.3). */
+  /** Extension URIs to activate, sent as `A2A-Extensions` (v1.x) or `X-A2A-Extensions` (v0.3). */
   extensions?: string[];
 }
 
@@ -611,9 +696,10 @@ export class A2AClient {
     const url = routing.url ?? this.endpoint.url;
     // Credentials are only ever sent to HTTPS (or loopback) URLs, including tenant interfaces.
     if (routing.url) assertSecureUrl(routing.url, 'A2A tenant endpoint');
-    const tenant = this.endpoint.version === '1.0' ? (routing.tenant ?? this.endpoint.tenant) : undefined;
+    const v1 = isV1(this.endpoint.version);
+    const tenant = v1 ? (routing.tenant ?? this.endpoint.tenant) : undefined;
     const extensions = [...new Set(routing.extensions ?? [])];
-    const header = this.endpoint.version === '1.0' ? 'A2A-Extensions' : 'X-A2A-Extensions';
+    const header = v1 ? 'A2A-Extensions' : 'X-A2A-Extensions';
     return {
       url,
       params: tenant ? { ...params, tenant } : params,
@@ -678,9 +764,9 @@ export interface WaitOptions {
 
 const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Identifies one status of a task, to tell a stale snapshot from a new one. */
+/** Identifies one status of a task, to tell a stale snapshot from a new one (v1.1 adds `generation`). */
 const statusSignature = (task: NormalisedTask): string =>
-  JSON.stringify([task.state, task.statusTimestamp ?? '', task.statusText]);
+  JSON.stringify([task.state, task.statusTimestamp ?? '', task.statusText, task.generation ?? '']);
 
 /**
  * Polls a task until it is terminal or needs input, backing off between polls.

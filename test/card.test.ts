@@ -39,7 +39,9 @@ describe('normaliseVersion', () => {
     assert.equal(normaliseVersion('0.3.0'), '0.3');
     assert.equal(normaliseVersion('0.2.5'), '0.3');
     assert.equal(normaliseVersion('1.0'), '1.0');
-    assert.equal(normaliseVersion('v1.2.0'), '1.0');
+    assert.equal(normaliseVersion('v1'), '1.0');
+    assert.equal(normaliseVersion('1.1.0-rc'), '1.1');
+    assert.equal(normaliseVersion('v1.2.0'), '1.1', 'later 1.x minors are spoken as the newest known one');
   });
 
   it('rejects unknown or missing versions', () => {

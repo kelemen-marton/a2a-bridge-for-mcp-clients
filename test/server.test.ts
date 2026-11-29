@@ -30,7 +30,7 @@ describe('MCP server', () => {
       parseProfiles({ default: 'helper', agents: { rovo: { preset: 'rovo' }, helper: { cardUrl: 'https://helper.example/card', auth: { type: 'none' } } } }),
     );
     const { tools } = await client.listTools();
-    assert.deepEqual(tools.map((t) => t.name), ['ask_agent', 'get_agent_task', 'cancel_agent_task']);
+    assert.deepEqual(tools.map((t) => t.name), ['ask_agent', 'get_agent_skills', 'get_agent_task', 'cancel_agent_task']);
     for (const tool of tools) {
       const agent = (tool.inputSchema.properties as Record<string, { enum?: string[] }>)['agent'];
       assert.deepEqual(agent?.enum, ['rovo', 'helper']);
@@ -38,6 +38,18 @@ describe('MCP server', () => {
     const ask = tools.find((t) => t.name === 'ask_agent')!;
     assert.equal(ask.annotations?.destructiveHint, true);
     assert.match(ask.description ?? '', /- helper \(default\)/);
+    await client.close();
+  });
+
+  it('offers skill and input on ask_agent, and refuses input without a skill', async () => {
+    const client = await connectClient();
+    const { tools } = await client.listTools();
+    const props = tools.find((t) => t.name === 'ask_agent')!.inputSchema.properties as Record<string, { type?: string }>;
+    assert.equal(props['skill']?.type, 'string');
+    assert.equal(props['input']?.type, 'object');
+    const result = await client.callTool({ name: 'ask_agent', arguments: { message: 'hi', input: { a: 1 } } });
+    assert.equal(result.isError, true);
+    assert.match(JSON.stringify(result.content), /input needs skill/);
     await client.close();
   });
 

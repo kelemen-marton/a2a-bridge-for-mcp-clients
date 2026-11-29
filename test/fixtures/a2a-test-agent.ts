@@ -18,6 +18,11 @@ export const TEST_API_KEY = 'test-key-123';
 export const ROUTING_EXTENSION = 'https://example.com/a2a/ext/routing/v1';
 /** A tenant the test agent's card declares on an extra v1.0 interface. */
 export const TEST_TENANT = 'billing';
+/** The proposed Media Type Schemas extension (a2aproject/A2A#2396), declared by the card. */
+export const MEDIA_TYPE_SCHEMAS = 'https://a2a-protocol.org/extensions/media-type-schemas/v1';
+/** Canonical input and output modes of the `quote` skill. */
+export const RFQ_TYPE = 'application/vnd.example.rfq.v1+json';
+export const QUOTE_TYPE = 'application/vnd.example.quote.v1+json';
 
 export interface TestAgent {
   baseUrl: string;
@@ -63,9 +68,10 @@ class TestExecutor implements AgentExecutor {
   async execute(ctx: RequestContext, bus: ExecutionEventBus): Promise<void> {
     const { taskId, contextId } = ctx;
     const text = ctx.userMessage.parts
-      .map((p) => (p.content?.$case === 'text' ? p.content.value : ''))
+      .flatMap((p) => (p.content?.$case === 'text' ? [p.content.value] : []))
       .join(' ');
     const has = (keyword: string): boolean => text.toLowerCase().includes(keyword);
+    const typed = ctx.userMessage.parts.find((p) => p.content?.$case === 'data');
 
     // A direct message instead of a task.
     if (has('message')) {
@@ -105,6 +111,33 @@ class TestExecutor implements AgentExecutor {
       );
 
     status(TaskState.TASK_STATE_WORKING);
+
+    // Typed input in the `quote` skill's canonical mode: answer with a typed quote.
+    if (typed?.content?.$case === 'data' && typed.mediaType === RFQ_TYPE) {
+      const activated = (ctx.context.requestedExtensions ?? []).includes(MEDIA_TYPE_SCHEMAS);
+      if (activated) ctx.context.addActivatedExtension(MEDIA_TYPE_SCHEMAS);
+      const rfq = typed.content.value as { cases?: number };
+      const quote = { quoteId: 'Q-1', cases: rfq.cases, activated, note: text };
+      bus.publish(
+        AgentEvent.artifactUpdate({
+          taskId,
+          contextId,
+          append: false,
+          lastChunk: true,
+          metadata: undefined,
+          artifact: {
+            artifactId: randomUUID(),
+            name: 'quote',
+            description: '',
+            parts: [{ content: { $case: 'data', value: quote }, metadata: undefined, filename: '', mediaType: QUOTE_TYPE }],
+            metadata: undefined,
+            extensions: [],
+          },
+        }),
+      );
+      status(TaskState.TASK_STATE_COMPLETED);
+      return;
+    }
 
     // Second turn of a task that asked for input.
     if (ctx.task?.status?.state === TaskState.TASK_STATE_INPUT_REQUIRED) {
@@ -174,14 +207,40 @@ function card(url: string): AgentCard {
     capabilities: {
       streaming: true,
       pushNotifications: false,
-      extensions: [{ uri: ROUTING_EXTENSION, description: 'Routes to an agent behind this endpoint', required: false, params: {} }],
+      extensions: [
+        { uri: ROUTING_EXTENSION, description: 'Routes to an agent behind this endpoint', required: false, params: {} },
+        {
+          uri: MEDIA_TYPE_SCHEMAS,
+          description: 'Schemas for structured skill input',
+          required: false,
+          params: {
+            schemas: [
+              { mediaType: RFQ_TYPE, schema: { type: 'object', required: ['cases'], properties: { cases: { type: 'integer' } } } },
+              { mediaType: QUOTE_TYPE, schema: { type: 'object', properties: { quoteId: { type: 'string' } } } },
+            ],
+            skills: [{ skillId: 'quote', canonicalInputMode: RFQ_TYPE, canonicalOutputMode: QUOTE_TYPE }],
+          },
+        },
+      ],
       extendedAgentCard: false,
     },
     securitySchemes: {},
     securityRequirements: [],
     defaultInputModes: ['text'],
     defaultOutputModes: ['text'],
-    skills: [],
+    skills: [
+      {
+        id: 'quote',
+        name: 'Price quote',
+        description: 'Quotes a price for a number of cases.',
+        tags: ['pricing'],
+        examples: [],
+        inputModes: ['text/plain', RFQ_TYPE],
+        outputModes: ['text/plain', QUOTE_TYPE],
+        securityRequirements: [],
+      },
+      { id: 'echo', name: 'Echo', description: 'Repeats the message.', tags: [], examples: [], inputModes: [], outputModes: [], securityRequirements: [] },
+    ],
     documentationUrl: '',
     signatures: [],
   };

@@ -6,7 +6,7 @@ Codex, Cursor, VS Code, Windsurf and others) talk to [A2A](https://a2a-protocol.
 profile file.
 
 Runtime dependencies: `@modelcontextprotocol/sdk` and `zod`. Everything else is hand-written on Node built-ins:
-- the A2A client: v0.3 and v1.0, JSON-RPC, SSE streaming;
+- the A2A client: v0.3, v1.0 and the v1.1 release candidate, JSON-RPC, SSE streaming;
 - OAuth: RFC 9728/8414 discovery, dynamic client registration, PKCE, refresh.
 
 ## Setup
@@ -74,11 +74,23 @@ Each tool takes an optional `agent` parameter. It lists the configured agents an
 
 | Tool | Purpose |
 | --- | --- |
-| `ask_agent(agent?, target?, message, contextId?, taskId?)` | Sends a message and waits until the task finishes, needs input, or `A2A_BRIDGE_ASK_TIMEOUT_MS` elapses. Returns the answer plus `agent`/`target`/`route`/`contextId`/`taskId`. |
+| `ask_agent(agent?, target?, message, contextId?, taskId?, skill?, input?)` | Sends a message and waits until the task finishes, needs input, or `A2A_BRIDGE_ASK_TIMEOUT_MS` elapses. Returns the answer plus `agent`/`target`/`route`/`skill`/`contextId`/`taskId`. |
+| `get_agent_skills(agent?, target?)` | Lists the agent's skills from its card, with the input schema of skills that take structured input. |
 | `get_agent_task(agent?, target?, taskId)` | Checks a task that was still running. |
 | `cancel_agent_task(agent?, target?, taskId)` | Cancels a running task. |
 
 To continue a conversation, pass the same `agent` and `contextId`. To answer a task in the `input-required` state, also pass `taskId`.
+
+### Skills and structured input
+
+A2A has no core field for choosing a skill yet ([a2aproject/A2A#1989](https://github.com/a2aproject/A2A/issues/1989)). The bridge follows the proposed standard, the data-only [Media Type Schemas extension](https://github.com/a2aproject/A2A/issues/2396) (`https://a2a-protocol.org/extensions/media-type-schemas/v1`). With it, an agent card publishes a schema for each structured media type and, per skill, a canonical input mode.
+
+- `get_agent_skills` shows each skill and, where the card declares one, its structured input (and output) media type and schema. Inline schemas are shown; referenced ones are listed by URL and digest, not fetched.
+- `ask_agent` with `skill` (and, for structured skills, `input`, a JSON object) asks for that skill:
+  - **typed**: if the skill has a canonical input mode and the agent speaks v1.0 or later, `input` is sent as a `data` part with that media type, next to the message text. The bridge activates the extension (so the agent can report non-conforming input) and lists the skill's canonical output mode first in `acceptedOutputModes`;
+  - **instruction**: otherwise the message starts with `Use your "<name>" skill (id <id>).`, and `input` follows as a JSON block.
+- A skill applies to one message only. The answer's metadata says which way was used, for example `skill: quote (typed)`.
+- The bridge does not validate `input` against the schema; the extension makes that the agent's job. A skill hint never grants extra permissions.
 
 ## Agent profiles
 
@@ -185,7 +197,7 @@ A configured route that the card does not advertise is skipped (the log says why
 
 ## How it works
 
-1. **Endpoint.** Reads the agent card, or the profile's `endpoint`, to pick the JSON-RPC endpoint and the protocol version (v0.3 or v1.0).
+1. **Endpoint.** Reads the agent card, or the profile's `endpoint`, to pick the JSON-RPC endpoint and the protocol version (v0.3, v1.0 or v1.1; later 1.x minors are spoken as 1.1). For v1.1 it sends `A2A-Version: 1.1`, reads the task `timeline` when there is no `history`, uses `generation` to tell task snapshots apart, records `messageUpdate` events, reports a `StreamError` as a failure, and skips stream payloads it does not know.
 2. **OAuth discovery.** For OAuth agents, it reads RFC 9728 protected-resource metadata, then RFC 8414 authorization-server metadata, checking the issuer and resource. If that metadata is missing, it falls back to the card's `securitySchemes` and its DCR extension. A profile can also set the OAuth endpoints directly.
 3. **Sign-in.** Registers a public client via dynamic client registration, unless the profile names a pre-registered client. Then it runs authorization code + PKCE (S256), with a loopback redirect to `http://127.0.0.1:33418/callback`.
 4. **Streaming.** Uses `message/stream` (SSE) when the agent supports it. Streaming keeps each exchange in one request, which avoids per-conversation limits on asynchronous tasks (Rovo has one) and proxy timeouts. If the stream drops before the task settles, the bridge follows the task with `tasks/get`. Otherwise it sends a non-blocking `message/send` and polls.
@@ -217,7 +229,7 @@ Commands: `a2a-bridge [serve]`, `agents`, `login [agent]`, `logout [agent]`.
 npm test   # tsc --noEmit + node:test (runs the .ts sources directly; needs Node >= 22.18)
 ```
 
-The integration test (`test/integration.test.ts`) starts a local A2A agent built on the official `@a2a-js/sdk` and drives the bridge through a real MCP client. It covers streaming and polling, v1.0 and v0.3, follow-ups, timeouts, the delta quirk and its hint, and API-key auth.
+The integration test (`test/integration.test.ts`) starts a local A2A agent built on the official `@a2a-js/sdk` and drives the bridge through a real MCP client. It covers streaming and polling, v1.0 and v0.3, follow-ups, timeouts, the delta quirk and its hint, agent routing, skills with typed input, and API-key auth.
 
 GitHub Actions (`.github/workflows/ci.yml`) runs the typecheck, the unit tests, the build and an MCP stdio smoke test on Node 22, 24 and 26. It runs on every push to `main` and on every pull request. Renovate (`renovate.json`) keeps dependencies and pinned actions up to date and raises vulnerability fixes immediately.
 

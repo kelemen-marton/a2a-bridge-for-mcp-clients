@@ -161,7 +161,7 @@ const ProfileSchema = z
     cardUrl: secureUrl.optional(),
     /** For agents without a public card: the JSON-RPC endpoint and its protocol version. */
     endpoint: z
-      .object({ url: secureUrl, version: z.enum(['0.3', '1.0']) })
+      .object({ url: secureUrl, version: z.enum(['0.3', '1.0', '1.1']) })
       .strict()
       .optional(),
     /** Overrides the card's `capabilities.streaming`. */
@@ -206,7 +206,7 @@ export interface AgentProfile {
   name: string;
   description?: string;
   cardUrl?: string;
-  endpoint?: { url: string; version: '0.3' | '1.0' };
+  endpoint?: { url: string; version: '0.3' | '1.0' | '1.1' };
   streaming?: boolean;
   auth: AuthConfig;
   quirks: { streamDeltasWithoutAppend?: boolean };

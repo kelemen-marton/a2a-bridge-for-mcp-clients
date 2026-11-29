@@ -168,7 +168,7 @@ Profiles live in `~/.config/a2a-bridge-for-mcp-clients/agents.json`. Use `A2A_BR
         "clientSecretEnv": "A2A_BRIDGE_SECRET_FORGE_APP",
         "authorizationEndpoint": "https://auth.atlassian.com/authorize",
         "tokenEndpoint": "https://auth.atlassian.com/oauth/token",
-        "scopes": ["read:agent:custom", "offline_access"],
+        "scopes": ["read:agent:custom", "read:forge-app:jira", "offline_access"],
         "authorizeParams": { "audience": "api.atlassian.com", "prompt": "consent" }
       }
     }
@@ -202,6 +202,20 @@ The `forge-app` entry illustrates a Forge app that exposes A2A JSON-RPC through 
 
   Cards from steps 2 and 3 supply skills, capabilities (including streaming) and descriptions; the endpoint and security schemes always come from the profile.
 - **Polling.** Forge functions return a single response, so `streaming` is off; the agent should accept the message, return the task at once, and do the work asynchronously. Long tasks are followed with `get_agent_task` and `wait: true`, and survive restarts (see [Conversations](#conversations-and-task-lifecycle)).
+
+#### Setting up OAuth 2.0 (3LO) for a Forge app's REST APIs
+
+Forge app REST APIs are called with a pre-registered 3LO client (there is no dynamic client registration), following Atlassian's [Access REST APIs exposed by a Forge app](https://developer.atlassian.com/platform/forge/access-rest-apis-exposed-by-a-forge-app/):
+
+1. **Enable the app's REST APIs** (site or organization admin, once per site): Atlassian Administration → **Apps** → **Sites** → *the site* → **Connected apps** → the Forge app → **View app details** → **App REST APIs**. They are off by default, and turning them off blocks the calls immediately.
+2. **Create the 3LO client** (a member of that site) in the [developer console](https://developer.atlassian.com/console/myapps/): **Create** → **OAuth 2.0 integration**, then
+   - **Permissions** → **Add Marketplace or custom app** → choose the site, then the Forge app and environment, and select the scopes its documentation maps to the A2A routes (e.g. `read:agent:custom`). Add the Forge product scope too: `read:forge-app:jira` for Jira (`read:forge-app:confluence` for Confluence). Repeat for each site;
+   - **Authorization** → callback URL `http://127.0.0.1:33418/callback` (the bridge's loopback listener; `A2A_BRIDGE_CALLBACK_PORT` changes the port);
+   - copy the client ID into `clientId`, and keep the secret for the next step.
+3. **Provide the secret** in the environment variable that `clientSecretEnv` names (`A2A_BRIDGE_SECRET_FORGE_APP` above): in your shell for `login`, and in the `env` block of the bridge's entry in your MCP client's configuration. It is never written to disk, and it is only sent to the configured `tokenEndpoint`.
+4. **Sign in per site:** `a2a-bridge login forge-app --site abc.atlassian.net`, choosing that site on the consent screen. `offline_access` gives a refresh token; the bridge refreshes (and rotates) it on its own afterwards.
+
+`audience=api.atlassian.com` and `prompt=consent` in `authorizeParams` are required by Atlassian's 3LO. Not yet verified against a live Forge app: whether the developer console accepts `127.0.0.1` (rather than `localhost`) as the callback host, and whether these tokens name their site the way Rovo's do (if not, the configured site is shown as a label but not checked against the token).
 
 ## Addressing agents behind an endpoint
 

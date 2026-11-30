@@ -1,3 +1,5 @@
+<img src="assets/icon.svg" alt="" width="96" align="right">
+
 # A2A Bridge for MCP Clients
 
 [![npm](https://img.shields.io/npm/v/a2a-bridge-for-mcp-clients)](https://www.npmjs.com/package/a2a-bridge-for-mcp-clients) [![CI](https://github.com/kelemen-marton/a2a-bridge-for-mcp-clients/actions/workflows/ci.yml/badge.svg)](https://github.com/kelemen-marton/a2a-bridge-for-mcp-clients/actions/workflows/ci.yml) [![A2A Bridge for MCP Clients MCP server](https://glama.ai/mcp/servers/kelemen-marton/a2a-bridge-for-mcp-clients/badges/score.svg)](https://glama.ai/mcp/servers/kelemen-marton/a2a-bridge-for-mcp-clients)

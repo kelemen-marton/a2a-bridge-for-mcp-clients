@@ -196,7 +196,11 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
    * states), on disk so follow-ups, polls and cancels reach the same agent,
    * site and target after a restart too.
    */
-  const sessions = new SessionStore(config.sessionsFile, { now, tightenDir: dirname(config.sessionsFile) === config.credentialsDir });
+  const sessions = new SessionStore(config.sessionsFile, {
+    now,
+    tightenDir: dirname(config.sessionsFile) === config.credentialsDir,
+    titles: config.sessionTitles,
+  });
   type Remembered = Pick<SessionRecord, 'route' | 'target' | 'metadata' | 'site'> & { routing: Routing };
   /** The MCP client this server talks to; each client lists only the conversations it started. */
   const clientName = (): string | undefined => oneLine(server.server.getClientVersion()?.name ?? '', 100) || undefined;
@@ -574,7 +578,7 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
             ...(resultTask ? { taskId: resultTask } : {}),
             ...(result.kind === 'task' ? { state: result.task.state } : {}),
             ...(clientName() ? { client: clientName()! } : {}),
-            title: message,
+            ...(config.sessionTitles ? { title: message } : {}),
             ...(entry.target ? { target: entry.target } : {}),
             route: entry.route,
             routing: entry.routing,
@@ -678,7 +682,9 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
       const lines = list.map((s) => {
         const task = currentTask(s);
         // Every value on its own line; ids are already restricted to the accepted form.
-        const head = `- ${s.agent}${s.site ? ` @ ${s.site}` : ''}${s.target ? ` (target ${s.target})` : ''}: "${oneLine(s.title, 100)}"`;
+        // Without a title (or with titles turned off), the start time tells conversations apart.
+        const label = config.sessionTitles && s.title ? `"${oneLine(s.title, 100)}"` : `started ${when(s.createdAt)}`;
+        const head = `- ${s.agent}${s.site ? ` @ ${s.site}` : ''}${s.target ? ` (target ${s.target})` : ''}: ${label}`;
         const detail = [
           `  contextId: ${oneLine(s.contextId, 200)}`,
           task ? `  task ${oneLine(task.id, 200)}: ${task.state} (as of ${when(task.updatedAt)})` : '  no task yet',

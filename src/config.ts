@@ -21,6 +21,8 @@ export interface Config {
   sessionsFile: string;
   /** Log every JSON-RPC request sent to an agent (method, endpoint, params; never credentials). Off by default. */
   logPayloads: boolean;
+  /** Save the start of each conversation's first message as its title. On by default. */
+  sessionTitles: boolean;
 }
 
 function positiveInt(env: NodeJS.ProcessEnv, name: string, fallback: number, max = Number.MAX_SAFE_INTEGER): number {
@@ -33,9 +35,10 @@ function positiveInt(env: NodeJS.ProcessEnv, name: string, fallback: number, max
   return value;
 }
 
-function flag(env: NodeJS.ProcessEnv, name: string): boolean {
+function flag(env: NodeJS.ProcessEnv, name: string, fallback = false): boolean {
   const raw = (env[name] ?? '').trim().toLowerCase();
-  if (raw === '' || raw === '0' || raw === 'false' || raw === 'no' || raw === 'off') return false;
+  if (raw === '') return fallback;
+  if (raw === '0' || raw === 'false' || raw === 'no' || raw === 'off') return false;
   if (raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on') return true;
   throw new Error(`${name} must be 1/true/yes/on or 0/false/no/off, got "${env[name]}"`);
 }
@@ -58,6 +61,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     // In the private credentials directory; `_` keeps it apart from agent names.
     sessionsFile: env['A2A_BRIDGE_SESSIONS_FILE'] || join(credentialsDir, '_sessions.json'),
     logPayloads: flag(env, 'A2A_BRIDGE_LOG_PAYLOADS'),
+    sessionTitles: flag(env, 'A2A_BRIDGE_SESSION_TITLES', true),
   };
 }
 

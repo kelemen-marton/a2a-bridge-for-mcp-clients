@@ -89,6 +89,13 @@
           "isRequired": false
         },
         {
+          "name": "A2A_BRIDGE_SESSION_TITLES",
+          "description": "Set to 0 to save no message text (conversation titles) in the saved conversations file. On by default.",
+          "format": "boolean",
+          "default": "true",
+          "isRequired": false
+        },
+        {
           "name": "A2A_BRIDGE_LOG_PAYLOADS",
           "description": "Set to 1 to log every request sent to an agent (message text and metadata, never credentials) to stderr. Off by default.",
           "format": "boolean",

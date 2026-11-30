@@ -20,6 +20,16 @@ async function store(opts: ConstructorParameters<typeof SessionStore>[1] = {}) {
 const base = { agent: 'rovo', route: 'none' as const, routing: {} };
 
 describe('SessionStore', () => {
+  it('saves no titles when titles are off, and clears earlier ones on the next write', async () => {
+    const { file } = await store();
+    await new SessionStore(file).record({ ...base, contextId: 'c1', title: 'confidential plan for PROJ-1' });
+    const off = new SessionStore(file, { titles: false });
+    await off.record({ ...base, contextId: 'c2', title: 'another secret' });
+    const raw = await readFile(file, 'utf8');
+    assert.doesNotMatch(raw, /confidential|secret/);
+    assert.deepEqual((await off.all()).map((s) => s.title), ['', '']);
+  });
+
   it('records conversations and their tasks, newest task last', async () => {
     let t = 1_000;
     const { sessions } = await store({ now: () => t });

@@ -38,6 +38,12 @@ describe('payload logging', () => {
     assert.throws(() => loadConfig({ A2A_BRIDGE_LOG_PAYLOADS: 'sometimes' }), /A2A_BRIDGE_LOG_PAYLOADS must be/);
   });
 
+  it('keeps session titles on unless turned off', () => {
+    assert.equal(loadConfig({}).sessionTitles, true);
+    assert.equal(loadConfig({ A2A_BRIDGE_SESSION_TITLES: '0' }).sessionTitles, false);
+    assert.throws(() => loadConfig({ A2A_BRIDGE_SESSION_TITLES: 'maybe' }), /A2A_BRIDGE_SESSION_TITLES must be/);
+  });
+
   it('logs nothing about requests unless enabled', async () => {
     const { fetchFn } = fakeFetch();
     await new A2AClient(ENDPOINT, undefined, { fetchFn, label: 'agent' }).sendMessage(message);

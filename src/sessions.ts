@@ -84,6 +84,8 @@ export interface SessionStoreOptions {
   now?: () => number;
   /** Make an existing parent directory private (only for the credentials directory). */
   tightenDir?: boolean;
+  /** Save message titles (default true). When false, titles are never saved and existing ones are cleared on the next write. */
+  titles?: boolean;
 }
 
 /** Identifies one conversation: an agent's context on one site. */
@@ -120,12 +122,17 @@ export class SessionStore {
   readonly #maxSessions: number;
   readonly #maxAgeMs: number;
   readonly #now: () => number;
+  readonly #titles: boolean;
 
-  constructor(file: string, { maxSessions = 500, maxAgeMs = 30 * 24 * 3600_000, now = Date.now, tightenDir = false }: SessionStoreOptions = {}) {
+  constructor(
+    file: string,
+    { maxSessions = 500, maxAgeMs = 30 * 24 * 3600_000, now = Date.now, tightenDir = false, titles = true }: SessionStoreOptions = {},
+  ) {
     this.#file = new PrivateJsonFile<SessionFile>(file, { tightenDir, maxBytes: 4 * 1024 * 1024 });
     this.#maxSessions = maxSessions;
     this.#maxAgeMs = maxAgeMs;
     this.#now = now;
+    this.#titles = titles;
   }
 
   /** Valid, unexpired sessions, newest first. Never throws: an unreadable store is empty. */
@@ -167,7 +174,7 @@ export class SessionStore {
           ...(update.site ? { site: update.site } : {}),
           ...(update.client ? { client: oneLine(update.client, 100) } : {}),
           contextId: update.contextId,
-          title: oneLine(update.title ?? '', TITLE_CHARS),
+          title: this.#titles ? oneLine(update.title ?? '', TITLE_CHARS) : '',
           route: update.route,
           routing: storedRouting(update.routing),
           createdAt: now,
@@ -217,6 +224,8 @@ export class SessionStore {
           .filter((s) => s.updatedAt >= cutoff)
           .sort((a, b) => b.updatedAt - a.updatedAt)
           .slice(0, this.#maxSessions);
+        // With titles turned off, titles saved earlier go on the next write.
+        if (!this.#titles) for (const s of kept) s.title = '';
         await this.#file.save({ version: 1, sessions: kept });
       });
     } catch (err) {

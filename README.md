@@ -91,7 +91,7 @@ To continue a conversation, pass the same `agent` and `contextId`. To answer a t
 
 The agent owns its tasks' lifecycle and is asked for their current state; the bridge only keeps its own side, in a private file next to the credentials (`_sessions.json`, shared by all bridge processes, kept for 30 days, at most 500 conversations):
 
-- **Every conversation it starts is saved**: agent, site, routing (target, tenant, extension), the first 80 characters of the first message as a title, and each task's last known state. Follow-ups, `get_agent_task` and `cancel_agent_task` reuse it after a restart too, on the same site only, and `list_agent_tasks` lists them. Each MCP client lists only the conversations it started.
+- **Every conversation it starts is saved**: agent, site, routing (target, tenant, extension), the first 80 characters of the first message as a title (`A2A_BRIDGE_SESSION_TITLES=0` turns titles off: conversations are then listed by start time, and titles saved earlier are removed on the next write), and each task's last known state. Follow-ups, `get_agent_task` and `cancel_agent_task` reuse it after a restart too, on the same site only, and `list_agent_tasks` lists them. Each MCP client lists only the conversations it started.
 - **An answer goes to the waiting task**: a message with only the `contextId` of a conversation whose task waits for input (`input-required`, `auth-required`) is sent with that task's `taskId`, after the agent confirms (`GetTask`) that it still waits.
 - **Listing never signs in**: `list_agent_tasks` refreshes states with saved or refreshable credentials only; a site whose sign-in has lapsed is shown as not refreshed.
 - **An ended task is never resumed**: a message naming a task that completed, failed, was canceled or rejected starts a new task in the same conversation, as A2A requires (Jira's "retry via chat" works the same way).
@@ -347,6 +347,7 @@ Agents may create, edit and delete content with your permissions, and their answ
 | `A2A_BRIDGE_LOGIN_TIMEOUT_MS` | `300000` |
 | `A2A_BRIDGE_CARD_TTL_MS` | `3600000` (how long an agent card, and the endpoint and OAuth settings from it, is reused) |
 | `A2A_BRIDGE_SESSIONS_FILE` | `<credentials dir>/_sessions.json` (saved conversations) |
+| `A2A_BRIDGE_SESSION_TITLES` | on. `0` saves no message text in saved conversations (see [Conversations](#conversations-and-task-lifecycle)) |
 | `A2A_BRIDGE_LOG_PAYLOADS` | off. `1` logs every JSON-RPC request sent to an agent; see [Inspecting what is sent](#inspecting-what-is-sent) |
 | `A2A_BRIDGE_SECRET_*` | Secrets referenced by profiles |
 

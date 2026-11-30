@@ -624,3 +624,27 @@ describe('API-key auth', () => {
     assert.match(reply.text, /rejected the API key/);
   });
 });
+
+describe('session titles turned off', () => {
+  it('lists conversations by start time and keeps no message text on disk', async () => {
+    const sessionsFile = join(credentialsDir, '_titles-off.json');
+    const connect = async (overrides: Partial<Config>) => {
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      const c = new Client({ name: 'integration', version: '0' });
+      await Promise.all([createServer({ ...config, sessionsFile, ...overrides }, profiles).connect(serverTransport), c.connect(clientTransport)]);
+      return c;
+    };
+    const titled = await connect({});
+    await call('ask_agent', { agent: 'spec', message: 'confidential alpha' }, titled);
+    assert.match(await readFile(sessionsFile, 'utf8'), /confidential alpha/);
+    await titled.close();
+
+    const untitled = await connect({ sessionTitles: false });
+    await call('ask_agent', { agent: 'spec', message: 'confidential beta' }, untitled);
+    const listed = await call('list_agent_tasks', { agent: 'spec' }, untitled);
+    assert.doesNotMatch(listed.text, /confidential/);
+    assert.match(listed.text, /- spec: started \d{4}-\d{2}-\d{2}T/);
+    assert.doesNotMatch(await readFile(sessionsFile, 'utf8'), /confidential/);
+    await untitled.close();
+  });
+});

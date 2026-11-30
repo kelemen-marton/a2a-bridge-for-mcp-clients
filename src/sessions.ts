@@ -6,8 +6,13 @@
  * client only remembers where each conversation lives (agent, site, routing)
  * and the last state it saw, to continue an interrupted task or start a new
  * one after a terminal state. Several bridge processes (one per MCP client)
- * share the file under its lock.
+ * share the file under its lock; each lists only its own client's sessions.
+ *
+ * The file is data, not configuration: it is schema-checked and size-capped
+ * on load, ids are only kept in the form the tools accept, and interface URLs
+ * are never stored (they are derived from the agent card again on use).
  */
+import { z } from 'zod';
 import type { Routing, TaskState } from './a2a.ts';
 import type { RouteKind } from './addressing.ts';
 import { errorMessage } from './http.ts';
@@ -15,33 +20,54 @@ import { log } from './log.ts';
 import { PrivateJsonFile } from './store.ts';
 import { oneLine } from './text.ts';
 
-export interface TaskRecord {
-  id: string;
-  state: TaskState;
-  updatedAt: number;
-}
+/** The ids the tools accept (`ID` in server.ts); anything else is not saved. */
+export const SESSION_ID = /^[\w.:-]{1,200}$/;
+const isId = (v: unknown): v is string => typeof v === 'string' && SESSION_ID.test(v);
 
-export interface SessionRecord {
-  agent: string;
-  site?: string;
-  contextId: string;
-  /** The start of the first message, to recognise the conversation. */
-  title: string;
-  target?: string;
-  route: RouteKind;
-  routing: Routing;
-  metadata?: Record<string, unknown>;
-  createdAt: number;
-  updatedAt: number;
-  /** Oldest first; the last one is the context's current task. */
-  tasks: TaskRecord[];
-  /** Set when the agent no longer knows the task (e.g. the app was reinstalled). */
-  lost?: string;
-}
+const STATES = ['submitted', 'working', 'input-required', 'auth-required', 'completed', 'failed', 'canceled', 'rejected', 'unknown'] as const;
+
+const TaskRecordSchema = z.object({
+  id: z.string().regex(SESSION_ID),
+  state: z.enum(STATES),
+  updatedAt: z.number(),
+});
+
+const SessionRecordSchema = z.object({
+  agent: z.string().max(64),
+  site: z.string().max(253).optional(),
+  client: z.string().max(100).optional(),
+  contextId: z.string().regex(SESSION_ID),
+  title: z.string().max(200),
+  target: z.string().max(64).optional(),
+  route: z.enum(['agent', 'tenant', 'extension', 'instruction', 'none']),
+  routing: z.object({
+    tenant: z.string().max(200).optional(),
+    extensions: z.array(z.string().max(500)).max(10).optional(),
+  }),
+  metadata: z.record(z.string(), z.unknown()).optional(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+  tasks: z.array(TaskRecordSchema).max(50),
+  lost: z.string().max(200).optional(),
+});
+
+export type TaskRecord = z.infer<typeof TaskRecordSchema>;
+export type SessionRecord = z.infer<typeof SessionRecordSchema>;
 
 interface SessionFile {
   version: 1;
   sessions: SessionRecord[];
+}
+
+/** Valid records of a loaded file; anything malformed is dropped. */
+function validSessions(data: unknown): SessionRecord[] {
+  if (typeof data !== 'object' || data === null || (data as { version?: unknown }).version !== 1) return [];
+  const raw = (data as { sessions?: unknown }).sessions;
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((r) => {
+    const parsed = SessionRecordSchema.safeParse(r);
+    return parsed.success ? [parsed.data] : [];
+  });
 }
 
 const TERMINAL = new Set<TaskState>(['completed', 'failed', 'canceled', 'rejected']);
@@ -56,15 +82,23 @@ export interface SessionStoreOptions {
   maxSessions?: number;
   maxAgeMs?: number;
   now?: () => number;
+  /** Make an existing parent directory private (only for the credentials directory). */
+  tightenDir?: boolean;
+}
+
+/** Identifies one conversation: an agent's context on one site. */
+export interface SessionKey {
+  agent: string;
+  site?: string;
 }
 
 /** What `ask_agent` learned about a conversation after a call. */
-export interface SessionUpdate {
-  agent: string;
-  site?: string;
+export interface SessionUpdate extends SessionKey {
   contextId: string;
   taskId?: string;
   state?: TaskState;
+  /** The MCP client that started it; used only when the session is new. */
+  client?: string;
   /** Used only when the session is new. */
   title?: string;
   target?: string;
@@ -73,52 +107,69 @@ export interface SessionUpdate {
   metadata?: Record<string, unknown>;
 }
 
+const sameKey = (s: SessionRecord, key: SessionKey): boolean => s.agent === key.agent && (s.site ?? '') === (key.site ?? '');
+
+/** Interface URLs are never stored: they come from the card on use. */
+const storedRouting = (routing: Routing): SessionRecord['routing'] => ({
+  ...(routing.tenant ? { tenant: routing.tenant } : {}),
+  ...(routing.extensions?.length ? { extensions: routing.extensions.slice(0, 10) } : {}),
+});
+
 export class SessionStore {
   readonly #file: PrivateJsonFile<SessionFile>;
   readonly #maxSessions: number;
   readonly #maxAgeMs: number;
   readonly #now: () => number;
 
-  constructor(file: string, { maxSessions = 500, maxAgeMs = 30 * 24 * 3600_000, now = Date.now }: SessionStoreOptions = {}) {
-    this.#file = new PrivateJsonFile<SessionFile>(file);
+  constructor(file: string, { maxSessions = 500, maxAgeMs = 30 * 24 * 3600_000, now = Date.now, tightenDir = false }: SessionStoreOptions = {}) {
+    this.#file = new PrivateJsonFile<SessionFile>(file, { tightenDir, maxBytes: 4 * 1024 * 1024 });
     this.#maxSessions = maxSessions;
     this.#maxAgeMs = maxAgeMs;
     this.#now = now;
   }
 
-  /** All sessions, newest first. Never throws: an unreadable store is empty. */
+  /** Valid, unexpired sessions, newest first. Never throws: an unreadable store is empty. */
   async all(): Promise<SessionRecord[]> {
     try {
-      const data = await this.#file.load();
-      return [...(Array.isArray(data?.sessions) ? data.sessions : [])].sort((a, b) => b.updatedAt - a.updatedAt);
+      const cutoff = this.#now() - this.#maxAgeMs;
+      return validSessions(await this.#file.load())
+        .filter((s) => s.updatedAt >= cutoff)
+        .sort((a, b) => b.updatedAt - a.updatedAt);
     } catch (err) {
       log(`Sessions unavailable: ${errorMessage(err)}`);
       return [];
     }
   }
 
-  /** The session of an agent that a contextId or taskId belongs to. */
-  async find(agent: string, { contextId, taskId }: { contextId?: string; taskId?: string }): Promise<SessionRecord | undefined> {
-    if (!contextId && !taskId) return undefined;
-    const sessions = await this.all();
-    return sessions.find(
+  /**
+   * The sessions of an agent that a contextId or taskId belongs to, on any
+   * site (a site's ids mean nothing on another, so callers pick by site).
+   */
+  async find(agent: string, { contextId, taskId }: { contextId?: string; taskId?: string }): Promise<SessionRecord[]> {
+    if (!contextId && !taskId) return [];
+    return (await this.all()).filter(
       (s) => s.agent === agent && ((contextId && s.contextId === contextId) || (taskId && s.tasks.some((t) => t.id === taskId))),
     );
   }
 
   /** Records a call's outcome: creates the session or updates its routing and task states. */
   async record(update: SessionUpdate): Promise<void> {
+    if (!isId(update.contextId) || (update.taskId !== undefined && !isId(update.taskId))) {
+      log(`Not saving a conversation with ids outside the accepted form (agent ${update.agent})`);
+      return;
+    }
     await this.#change((sessions) => {
       const now = this.#now();
-      let session = sessions.find((s) => s.agent === update.agent && s.contextId === update.contextId);
+      let session = sessions.find((s) => sameKey(s, update) && s.contextId === update.contextId);
       if (!session) {
         session = {
           agent: update.agent,
           ...(update.site ? { site: update.site } : {}),
+          ...(update.client ? { client: oneLine(update.client, 100) } : {}),
           contextId: update.contextId,
           title: oneLine(update.title ?? '', TITLE_CHARS),
           route: update.route,
-          routing: update.routing,
+          routing: storedRouting(update.routing),
           createdAt: now,
           updatedAt: now,
           tasks: [],
@@ -127,7 +178,7 @@ export class SessionStore {
       }
       if (update.target) session.target = update.target;
       session.route = update.route;
-      session.routing = update.routing;
+      session.routing = storedRouting(update.routing);
       if (update.metadata) session.metadata = update.metadata;
       else delete session.metadata;
       delete session.lost;
@@ -137,9 +188,9 @@ export class SessionStore {
   }
 
   /** Updates the state a task was last seen in (get/cancel/list refreshes). */
-  async setTaskState(agent: string, taskId: string, state: TaskState): Promise<void> {
+  async setTaskState(key: SessionKey, taskId: string, state: TaskState): Promise<void> {
     await this.#change((sessions) => {
-      const session = sessions.find((s) => s.agent === agent && s.tasks.some((t) => t.id === taskId));
+      const session = sessions.find((s) => sameKey(s, key) && s.tasks.some((t) => t.id === taskId));
       if (!session) return;
       const now = this.#now();
       setTask(session, taskId, state, now);
@@ -148,9 +199,9 @@ export class SessionStore {
   }
 
   /** Marks the session of a task the agent no longer knows. */
-  async markLost(agent: string, taskId: string, reason: string): Promise<void> {
+  async markLost(key: SessionKey, taskId: string, reason: string): Promise<void> {
     await this.#change((sessions) => {
-      const session = sessions.find((s) => s.agent === agent && s.tasks.some((t) => t.id === taskId));
+      const session = sessions.find((s) => sameKey(s, key) && s.tasks.some((t) => t.id === taskId));
       if (session) session.lost = oneLine(reason, 200);
     });
   }
@@ -159,8 +210,7 @@ export class SessionStore {
   async #change(fn: (sessions: SessionRecord[]) => void): Promise<void> {
     try {
       await this.#file.withLock(async () => {
-        const data = await this.#file.load();
-        const sessions = Array.isArray(data?.sessions) ? data.sessions : [];
+        const sessions = validSessions(await this.#file.load());
         fn(sessions);
         const cutoff = this.#now() - this.#maxAgeMs;
         const kept = sessions

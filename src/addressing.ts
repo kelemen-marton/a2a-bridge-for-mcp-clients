@@ -145,7 +145,9 @@ export function planRoute(
       return finish({ route: 'tenant', routing: { tenant: wanted, url: declared.url }, text });
     }
     if (declared) notes.push(`tenant "${wanted}" is served from ${declared.url}, not from the agent's own origin`);
-    if (!card && target.tenant) return finish({ route: 'tenant', routing: { tenant: target.tenant }, text });
+    // Without interfaces to check against (no card, or one fetched next to the endpoint,
+    // which never supplies interfaces), a configured tenant is trusted as is.
+    if (!card?.supportedInterfaces?.length && target.tenant) return finish({ route: 'tenant', routing: { tenant: target.tenant }, text });
     if (target.tenant && !declared) notes.push(`tenant "${target.tenant}" is not declared on the agent card`);
   } else if (target.tenant) {
     notes.push(`tenant routing needs A2A v1.0 or later, but the agent speaks v${endpoint.version}`);

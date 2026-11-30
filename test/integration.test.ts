@@ -386,10 +386,10 @@ describe('sites (one agent, several sign-ins)', () => {
 });
 
 describe('saved conversations', () => {
-  /** Another bridge process: a fresh server and client on the same configuration (and session file). */
-  async function restartedClient(overrides: Partial<Config> = {}): Promise<Client> {
+  /** The same MCP client restarted: a fresh bridge process on the same configuration (and session file). */
+  async function restartedClient(overrides: Partial<Config> = {}, name = 'integration'): Promise<Client> {
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-    const c = new Client({ name: 'restarted', version: '0' });
+    const c = new Client({ name, version: '0' });
     await Promise.all([createServer({ ...config, ...overrides }, profiles).connect(serverTransport), c.connect(clientTransport)]);
     return c;
   }
@@ -404,7 +404,7 @@ describe('saved conversations', () => {
     const reply = await call('ask_agent', { agent: 'spec', message: 'KEY-1', contextId }, restarted);
     assert.equal(reply.answer, 'Thanks, noted: KEY-1');
     assert.equal(reply.meta('taskId'), taskId);
-    assert.match(reply.meta('note') ?? '', /answering task .* which was waiting for input/);
+    assert.match(reply.meta('note') ?? '', /answering task .* which is waiting for input \(input-required\)/);
 
     // The task has ended: a message naming it starts a new task in the same conversation.
     const again = await call('ask_agent', { agent: 'spec', message: 'once more', taskId }, restarted);
@@ -416,6 +416,25 @@ describe('saved conversations', () => {
     const listed = await call('list_agent_tasks', { agent: 'spec' }, restarted);
     assert.match(listed.answer ?? '', new RegExp(`- spec: "please ask me"\\n  contextId: ${contextId}\\n  task [^:]+: completed`));
     await restarted.close();
+
+    // Another MCP client does not see this client's conversations.
+    const other = await restartedClient({}, 'another-client');
+    const theirs = await call('list_agent_tasks', { agent: 'spec' }, other);
+    assert.doesNotMatch(theirs.text, /please ask me/);
+    await other.close();
+  });
+
+  it('checks a saved waiting state with the agent before answering into it', async () => {
+    const first = await ask('spec', 'please ask me again');
+    const contextId = first.meta('contextId')!;
+    const taskId = first.meta('taskId')!;
+    // Answered elsewhere: the agent finished it, but pretend this file still says it waits.
+    await ask('spec', 'KEY-2', { contextId, taskId });
+    await new SessionStore(config.sessionsFile).setTaskState({ agent: 'spec' }, taskId, 'input-required');
+    const next = await ask('spec', 'a new question', { contextId });
+    assert.equal(next.answer, 'Echo: a new question');
+    assert.notEqual(next.meta('taskId'), taskId);
+    assert.equal(next.meta('note'), undefined);
   });
 
   it('marks conversations the agent no longer knows (e.g. after a reinstall)', async () => {

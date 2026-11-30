@@ -3,6 +3,7 @@
  * dynamic client registration, authorization code + PKCE (S256) through a
  * loopback redirect, and refresh-token renewal.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -335,8 +336,14 @@ export async function startCallbackServer(
     try {
       await listen(v6, '::1', actualPort);
       servers.push(v6);
-    } catch {
-      // No IPv6 loopback here; IPv4 is enough.
+    } catch (err) {
+      // Only a machine without IPv6 loopback may skip it. If another process holds
+      // [::1]:port, a browser preferring IPv6 would send it the code: refuse instead.
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== 'EADDRNOTAVAIL' && code !== 'EAFNOSUPPORT') {
+        servers[0]!.close();
+        throw new Error(`Cannot listen on [::1]:${actualPort} for the localhost callback (${code ?? errorMessage(err)})`);
+      }
     }
   }
   const redirectUri = `http://${host}:${actualPort}${path}`;
@@ -388,7 +395,7 @@ export async function startCallbackServer(
  * for callbacks the bridge cannot listen on (e.g. an https callback URL
  * required by the provider). Unset in the MCP server: no terminal there.
  */
-export const signInPrompt: { paste?: (question: string) => Promise<string> } = {};
+export const signInPrompt: { paste?: (question: string, signal: AbortSignal) => Promise<string> } = {};
 
 /**
  * "Paste mode" for a non-loopback callback: after consent the browser lands on
@@ -406,12 +413,17 @@ function pastedCallback(redirectUri: string, expectedState: string, timeoutMs: n
   }
   const expected = new URL(redirectUri);
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const controller = new AbortController();
   // Asked only when awaited, i.e. after the sign-in URL was shown and the browser opened.
   const read = async (): Promise<string> => {
     const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error('Timed out waiting for the browser sign-in')), timeoutMs);
+      timer = setTimeout(() => {
+        reject(new Error('Timed out waiting for the browser sign-in'));
+        // Then close the terminal prompt, so `login` does not wait for Enter after a timeout.
+        controller.abort();
+      }, timeoutMs);
     });
-    const pasted = (await Promise.race([ask('After approving, paste the full address your browser was sent to: '), timeout])).trim();
+    const pasted = (await Promise.race([ask('After approving, paste the full address your browser was sent to: ', controller.signal), timeout])).trim();
     let url: URL;
     try {
       url = new URL(pasted);
@@ -492,6 +504,25 @@ export interface OAuthSessionOptions {
   openBrowser?: (url: string) => void;
 }
 
+/** A browser sign-in would be needed, but the caller ran in `withoutSignIn`. */
+export class SignInRequiredError extends Error {
+  constructor() {
+    super('Not signed in (or the sign-in expired); the next ask_agent call or the CLI `login` command signs in');
+    this.name = 'SignInRequiredError';
+  }
+}
+
+const noSignIn = new AsyncLocalStorage<true>();
+
+/**
+ * Runs `fn` with saved or refreshable credentials only: anything that would
+ * open a browser sign-in fails with SignInRequiredError instead (for
+ * read-only background work such as refreshing a listing).
+ */
+export function withoutSignIn<T>(fn: () => Promise<T>): Promise<T> {
+  return noSignIn.run(true, fn);
+}
+
 /** The agent's endpoint or authorization server changed since the saved sign-in. */
 export class BindingChangedError extends Error {
   constructor(message: string) {
@@ -524,6 +555,8 @@ export class OAuthSession {
    * replacement is used instead. Concurrent callers share one renewal.
    */
   renew(rejectedToken?: string): Promise<TokenSet> {
+    // Not shared with interactive callers: their renewal may sign in, this one may not.
+    if (noSignIn.getStore()) return this.#refreshOrLogin(rejectedToken);
     this.#renewal ??= this.#refreshOrLogin(rejectedToken).finally(() => {
       this.#renewal = undefined;
     });
@@ -532,6 +565,7 @@ export class OAuthSession {
 
   /** Interactive sign-in: registers a client if needed, then runs the PKCE browser flow. */
   async login(): Promise<TokenSet> {
+    if (noSignIn.getStore()) throw new SignInRequiredError();
     const state = randomState();
     const configured = this.#opts.redirectUri;
     let callback: Callback;

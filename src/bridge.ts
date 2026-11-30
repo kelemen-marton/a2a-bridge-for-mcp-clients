@@ -1,10 +1,10 @@
 /** Wires one agent profile (and site) to card discovery, authentication and an A2A client. */
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { A2AClient, type Quirks } from './a2a.ts';
+import { A2AClient, JsonRpcError, type Quirks } from './a2a.ts';
 import { advertisesExtendedCard, fetchAgentCard, mergeCards, oauthHints, selectEndpoint, type AgentCard, type Endpoint } from './card.ts';
 import { credentialsFile, type Config } from './config.ts';
-import { assertNoDowngrade, assertSecureUrl, errorMessage, type FetchFn } from './http.ts';
+import { assertNoDowngrade, assertSecureUrl, errorMessage, HttpError, type FetchFn } from './http.ts';
 import { log } from './log.ts';
 import { configuredAuthServer, discoverAuthServer, OAuthSession } from './oauth.ts';
 import { readSecret, ROVO_HOST, type AgentProfile, type Profiles } from './profiles.ts';
@@ -270,10 +270,13 @@ export async function connect(
    *      card so far advertises it, or when there is no card at all.
    * Cards from 2 and 3 contribute skills, capabilities and descriptions only:
    * endpoints and security schemes come from the profile or the public card.
-   * A failed step just means that card does not exist.
+   * An HTTP or JSON-RPC error answer means that card does not exist; any
+   * other failure (sign-in abandoned or refused, network) is passed on and
+   * not cached, so the chain never starts a second sign-in after a failed one.
    */
   let resolving: Promise<AgentCard | undefined> | undefined;
   let fetchedValue: AgentCard | undefined;
+  const isNoCard = (err: unknown): boolean => err instanceof HttpError || err instanceof JsonRpcError;
   const fetchCards = (): Promise<AgentCard | undefined> => {
     resolving ??= (async () => {
       const asCard = (raw: unknown): AgentCard | undefined =>
@@ -283,6 +286,7 @@ export async function connect(
         try {
           fetched = asCard(await client.getEndpointCard());
         } catch (err) {
+          if (!isNoCard(err)) throw err;
           log(`${profile.name}: no agent card at ${client.endpointCardUrl} (${errorMessage(err)})`);
         }
       }
@@ -293,12 +297,16 @@ export async function connect(
           const extended = asCard(await client.getExtendedCard());
           if (extended) fetched = mergeCards(fetched ?? {}, extended);
         } catch (err) {
+          if (!isNoCard(err)) throw err;
           log(`${profile.name}: no extended agent card (${errorMessage(err)})`);
         }
       }
       fetchedValue = fetched;
       return fetched;
     })();
+    resolving.catch(() => {
+      resolving = undefined;
+    });
     return resolving;
   };
   const merged = (fetched: AgentCard | undefined) => {

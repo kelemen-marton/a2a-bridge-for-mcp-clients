@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it, mock } from 'node:test';
@@ -25,18 +25,51 @@ describe('SessionStore', () => {
     const { sessions } = await store({ now: () => t });
     await sessions.record({ ...base, site: 'abc.atlassian.net', contextId: 'c1', taskId: 't1', state: 'input-required', title: `Which issue did I edit last?\n${'x'.repeat(200)}` });
     t = 2_000;
-    await sessions.record({ ...base, contextId: 'c1', taskId: 't1', state: 'completed', title: 'ignored for an existing session' });
-    await sessions.record({ ...base, contextId: 'c1', taskId: 't2', state: 'working' });
-    const s = (await sessions.find('rovo', { contextId: 'c1' }))!;
-    assert.equal(s.site, 'abc.atlassian.net');
-    assert.ok(s.title.startsWith('Which issue did I edit last?') && s.title.length <= 81 && !s.title.includes('\n'));
-    assert.deepEqual(s.tasks.map((x) => [x.id, x.state]), [['t1', 'completed'], ['t2', 'working']]);
-    assert.equal(currentTask(s)?.id, 't2');
-    assert.equal((await sessions.find('rovo', { taskId: 't1' }))?.contextId, 'c1');
-    assert.equal(await sessions.find('other', { contextId: 'c1' }), undefined);
+    await sessions.record({ ...base, site: 'abc.atlassian.net', contextId: 'c1', taskId: 't1', state: 'completed', title: 'ignored for an existing session' });
+    await sessions.record({ ...base, site: 'abc.atlassian.net', contextId: 'c1', taskId: 't2', state: 'working' });
+    const [s] = await sessions.find('rovo', { contextId: 'c1' });
+    assert.equal(s!.site, 'abc.atlassian.net');
+    assert.ok(s!.title.startsWith('Which issue did I edit last?') && s!.title.length <= 81 && !s!.title.includes('\n'));
+    assert.deepEqual(s!.tasks.map((x) => [x.id, x.state]), [['t1', 'completed'], ['t2', 'working']]);
+    assert.equal(currentTask(s!)?.id, 't2');
+    assert.equal((await sessions.find('rovo', { taskId: 't1' }))[0]?.contextId, 'c1');
+    assert.deepEqual(await sessions.find('other', { contextId: 'c1' }), []);
   });
 
-  it('marks lost tasks, updates states, and prunes old or excess sessions', async () => {
+  it('keeps conversations apart per site, even with the same ids', async () => {
+    const { sessions } = await store();
+    await sessions.record({ ...base, site: 'a.atlassian.net', contextId: 'same', taskId: 't', state: 'working' });
+    await sessions.record({ ...base, site: 'b.atlassian.net', contextId: 'same', taskId: 't', state: 'input-required' });
+    await sessions.setTaskState({ agent: 'rovo', site: 'a.atlassian.net' }, 't', 'completed');
+    const found = await sessions.find('rovo', { contextId: 'same' });
+    assert.deepEqual(found.map((s) => [s.site, currentTask(s)?.state]).sort(), [['a.atlassian.net', 'completed'], ['b.atlassian.net', 'input-required']]);
+  });
+
+  it('saves only ids in the accepted form, and never interface URLs', async () => {
+    const { sessions, file } = await store();
+    await sessions.record({ ...base, contextId: `x\nsite: evil`, taskId: 't' });
+    await sessions.record({ ...base, contextId: 'c'.repeat(201) });
+    await sessions.record({ ...base, contextId: 'ok', taskId: 'bad id', state: 'working' });
+    await sessions.record({ ...base, contextId: 'good', routing: { tenant: 'billing', url: 'https://api.example/other/path', extensions: ['urn:x'] } });
+    const all = await sessions.all();
+    assert.deepEqual(all.map((s) => s.contextId), ['good']);
+    assert.deepEqual(all[0]!.routing, { tenant: 'billing', extensions: ['urn:x'] });
+    assert.doesNotMatch(await readFile(file, 'utf8'), /other\/path/);
+  });
+
+  it('drops malformed records and ignores oversized or foreign files', async () => {
+    const { sessions, file } = await store();
+    const good = { agent: 'rovo', contextId: 'c1', title: 't', route: 'none', routing: {}, createdAt: Date.now(), updatedAt: Date.now(), tasks: [] };
+    await writeFile(file, JSON.stringify({ version: 1, sessions: [good, { ...good, contextId: 'c2', tasks: 'nope' }, { ...good, contextId: 'c3', routing: { url: 5 } }, 42] }));
+    assert.deepEqual((await sessions.all()).map((s) => s.contextId), ['c1', 'c3']);
+    assert.deepEqual(await sessions.find('rovo', { contextId: 'c2' }), []);
+    await writeFile(file, JSON.stringify({ version: 2, sessions: [good] }));
+    assert.deepEqual(await sessions.all(), []);
+    await writeFile(file, ' '.repeat(5 * 1024 * 1024));
+    assert.deepEqual(await sessions.all(), []);
+  });
+
+  it('marks lost tasks, updates states, hides expired sessions and prunes', async () => {
     let t = 0;
     const { sessions, file } = await store({ now: () => t, maxSessions: 2, maxAgeMs: 10_000 });
     for (const [i, at] of [1_000, 2_000, 3_000].entries()) {
@@ -44,12 +77,13 @@ describe('SessionStore', () => {
       await sessions.record({ ...base, contextId: `c${i}`, taskId: `t${i}`, state: 'working' });
     }
     assert.deepEqual((await sessions.all()).map((s) => s.contextId), ['c2', 'c1']);
-    await sessions.setTaskState('rovo', 't2', 'completed');
-    await sessions.markLost('rovo', 't1', 'gone\nfor good');
+    await sessions.setTaskState({ agent: 'rovo' }, 't2', 'completed');
+    await sessions.markLost({ agent: 'rovo' }, 't1', 'gone\nfor good');
     const [c2, c1] = await sessions.all();
     assert.equal(currentTask(c2!)?.state, 'completed');
     assert.equal(c1!.lost, 'gone for good');
     t = 20_000;
+    assert.deepEqual(await sessions.all(), [], 'expired sessions are hidden before the next write');
     await sessions.record({ ...base, contextId: 'fresh' });
     assert.deepEqual((await sessions.all()).map((s) => s.contextId), ['fresh']);
     assert.match(await readFile(file, 'utf8'), /"version": 1/);

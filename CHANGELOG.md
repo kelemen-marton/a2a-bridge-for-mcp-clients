@@ -43,6 +43,7 @@ First public release.
 - Site lookups follow no redirects, quote no responses and refuse IP literals and local names; an unregistered site name from a tool call is only looked up on `*.atlassian.net` (registered custom domains are unaffected). Token claims are read only for Atlassian sign-ins.
 - Metadata values are single lines, agent error messages are cut to one line, error results to 2,000 characters, and remote text is stripped of control characters before logging.
 - A saved sign-in is never overwritten or replaced by an automatic sign-in when the agent's endpoint or authorization server changed; that needs `login`. New client registrations are saved only after a successful sign-in. Releases run tests in a job without publishing permissions.
+- Saved conversations are schema-checked and size-capped, keyed by site, never store interface URLs, keep only ids in the accepted form, and are listed per MCP client. `list_agent_tasks` never starts a sign-in; an automatic `taskId` is attached only after the agent confirms the task still waits; the card chain does not mask sign-in failures. A taken IPv6 port fails a `localhost` callback; a paste-mode timeout closes the prompt.
 - Lock files carry an owner token and stale locks are broken atomically; moving a sign-in to a site runs under the lock.
 
 [0.2.0]: https://github.com/kelemen-marton/a2a-bridge-for-mcp-clients/releases/tag/v0.2.0

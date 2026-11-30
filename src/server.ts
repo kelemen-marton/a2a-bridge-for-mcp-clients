@@ -1,14 +1,16 @@
 /** The MCP server: one ask_agent tool (plus skills, get and cancel) over the configured A2A agents. */
+import { dirname } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { ask, followTask, isSettled, isTaskNotFound, type NormalisedTask, type Routing } from './a2a.ts';
 import { planRoute, resolveAddressing, type Addressed, type RouteKind } from './addressing.ts';
 import { addSavedSites, connect, signIns, type Bridge, type SignIn } from './bridge.ts';
-import { fetchAgentCard, type AgentCard } from './card.ts';
+import { fetchAgentCard, tenantEndpoint, type AgentCard } from './card.ts';
 import type { Config } from './config.ts';
 import { formatAskResult, formatError, formatTask, wrapUntrusted, type MetaFields, type ToolOutput } from './format.ts';
-import { errorMessage } from './http.ts';
+import { SignInRequiredError, withoutSignIn } from './oauth.ts';
+import { errorMessage, sameOrigin } from './http.ts';
 import { log } from './log.ts';
 import { APP_NAME, CLI_NAME, DESCRIPTION, DISPLAY_NAME, REPOSITORY_URL, VERSION } from './meta.ts';
 import type { AgentProfile, Profiles } from './profiles.ts';
@@ -186,10 +188,30 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
    * states), on disk so follow-ups, polls and cancels reach the same agent,
    * site and target after a restart too.
    */
-  const sessions = new SessionStore(config.sessionsFile, { now });
-  type Remembered = Pick<SessionRecord, 'route' | 'routing' | 'target' | 'metadata' | 'site'>;
-  const recall = (agent: string, taskId?: string, contextId?: string): Promise<SessionRecord | undefined> =>
-    sessions.find(agent, { ...(taskId ? { taskId } : {}), ...(contextId ? { contextId } : {}) });
+  const sessions = new SessionStore(config.sessionsFile, { now, tightenDir: dirname(config.sessionsFile) === config.credentialsDir });
+  type Remembered = Pick<SessionRecord, 'route' | 'target' | 'metadata' | 'site'> & { routing: Routing };
+  /** The MCP client this server talks to; each client lists only the conversations it started. */
+  const clientName = (): string | undefined => oneLine(server.server.getClientVersion()?.name ?? '', 100) || undefined;
+  /**
+   * The saved conversation a contextId or taskId belongs to. Ids are only
+   * meaningful on their own site: with a site given, only that site's (or a
+   * site-less) session counts; a match on several sites is left to chooseSite.
+   */
+  const recall = async (agent: string, taskId?: string, contextId?: string, site?: string): Promise<SessionRecord | undefined> => {
+    const found = await sessions.find(agent, { ...(taskId ? { taskId } : {}), ...(contextId ? { contextId } : {}) });
+    const host = site ? normaliseSite(site) : undefined;
+    const matching = host ? found.filter((s) => !s.site || s.site === host) : found;
+    return matching.length === 1 ? matching[0] : undefined;
+  };
+  /** Saved routing with the tenant interface URL derived from the current card again (never stored). */
+  const routingFor = async (bridge: Bridge, stored: Routing): Promise<Routing> => {
+    const { tenant, extensions } = stored;
+    const base: Routing = { ...(tenant ? { tenant } : {}), ...(extensions?.length ? { extensions } : {}) };
+    if (!tenant) return base;
+    const declared = tenantEndpoint((await bridge.resolved()).card, tenant);
+    return declared && sameOrigin(declared.url, bridge.endpoint.url) ? { ...base, url: declared.url } : base;
+  };
+  const keyOf = (profile: AgentProfile, bridge: Bridge) => ({ agent: profile.name, ...(bridge.site ? { site: bridge.site } : {}) });
 
   // Public agent cards for list_agents, kept for cardTtlMs; a failed fetch is retried next time.
   const cardCache = new Map<string, { card: Promise<AgentCard>; at: number }>();
@@ -359,7 +381,7 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
     try {
       if (targetName) addressed = resolveAddressing(profiles, 'x', { agent, targetName });
       const receiver = addressed?.profile ?? profile;
-      if (receiver) chosen = await chooseSite(receiver, { site, known: await recall(receiver.name, taskId) });
+      if (receiver) chosen = await chooseSite(receiver, { site, known: await recall(receiver.name, taskId, undefined, site) });
     } catch (err) {
       return errorResult(errorMessage(err));
     }
@@ -369,11 +391,15 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
         const { profile } = bridge;
         const identity = await bridge.identify();
         await checkSingleSite(profile, site, identity);
-        const known = await recall(profile.name, taskId);
+        const saved = await recall(profile.name, taskId, undefined, bridge.site);
+        // A conversation saved on another site is not this one.
+        const known = saved && (saved.site ?? undefined) === bridge.site ? saved : undefined;
         const resolved = addressed && !known ? await bridge.resolved() : undefined;
-        const routing =
-          known?.routing ??
-          (addressed && resolved ? planRoute(addressed, { card: resolved.hasCard ? resolved.card : undefined, endpoint: bridge.endpoint }).routing : {});
+        const routing = known
+          ? await routingFor(bridge, known.routing)
+          : addressed && resolved
+            ? planRoute(addressed, { card: resolved.hasCard ? resolved.card : undefined, endpoint: bridge.endpoint }).routing
+            : {};
         const target = known?.target ?? addressed?.target?.name;
         let task: NormalisedTask;
         let timedOut = false;
@@ -381,10 +407,10 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
           const { streaming } = await bridge.resolved();
           ({ task, timedOut = false } = await op(bridge.client, routing, streaming));
         } catch (err) {
-          if (isTaskNotFound(err)) await sessions.markLost(profile.name, taskId, 'the agent no longer knows this task');
+          if (isTaskNotFound(err)) await sessions.markLost(keyOf(profile, bridge), taskId, 'the agent no longer knows this task');
           throw err;
         }
-        await sessions.setTaskState(profile.name, task.id, task.state);
+        await sessions.setTaskState(keyOf(profile, bridge), task.id, task.state);
         return formatTask(profile.name, task, timedOut, { ...(target ? { target } : {}), ...siteMeta(identity) });
       },
       chosen,
@@ -442,7 +468,7 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
           const owners = [...profiles.agents.values()].filter((p) => matchSite(site, p.sites));
           if (owners.length === 1) addressed = resolveAddressing(profiles, message, { agent: owners[0]!.name });
         }
-        known = await recall(addressed.profile.name, taskId, contextId);
+        known = await recall(addressed.profile.name, taskId, contextId, site);
         chosen = await chooseSite(addressed.profile, { site, text: message, known });
       } catch (err) {
         return errorResult(errorMessage(err));
@@ -456,12 +482,14 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
         const resolved = await bridge.resolved();
         const { streaming } = resolved;
         const card = resolved.hasCard ? resolved.card : undefined;
+        // A saved conversation from another site is not this one.
+        if (known && (known.site ?? undefined) !== bridge.site) known = undefined;
         // A follow-up without a target continues the conversation's earlier routing.
         const previous = addressed.target ? undefined : known;
         const plan = planRoute(addressed, { card, endpoint: bridge.endpoint });
         for (const note of plan.notes) log(`${profile.name}/${addressed.target?.name}: ${note}; trying the next route`);
         const entry: Remembered = previous
-          ? { route: previous.route, routing: previous.routing, ...(previous.target ? { target: previous.target } : {}), metadata: { ...previous.metadata, ...plan.metadata } }
+          ? { route: previous.route, routing: await routingFor(bridge, previous.routing), ...(previous.target ? { target: previous.target } : {}), metadata: { ...previous.metadata, ...plan.metadata } }
           : { route: plan.route, routing: plan.routing, ...(addressed.target ? { target: addressed.target.name } : {}), ...(plan.metadata ? { metadata: plan.metadata } : {}) };
         if (chosen) entry.site = chosen;
 
@@ -472,8 +500,18 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
         let note: string | undefined;
         const open = known && currentTask(known);
         if (!taskId && contextId && open && isInterruptedState(open.state)) {
-          sendTaskId = open.id;
-          note = `answering task ${open.id}, which was waiting for input (${open.state})`;
+          // The saved state may be stale (answered elsewhere, expired): ask the agent first.
+          try {
+            const live = await client.getTask(open.id, entry.routing, { timeoutMs: 15_000 });
+            await sessions.setTaskState(keyOf(profile, bridge), open.id, live.state);
+            if (isInterruptedState(live.state)) {
+              sendTaskId = open.id;
+              note = `answering task ${open.id}, which is waiting for input (${live.state})`;
+            }
+          } catch (err) {
+            if (isTaskNotFound(err)) await sessions.markLost(keyOf(profile, bridge), open.id, 'the agent no longer knows this task');
+            else log(`${profile.name}: could not check task ${open.id}: ${oneLine(errorMessage(err), 200)}`);
+          }
         }
         const ended = taskId ? known?.tasks.find((t) => t.id === taskId && isTerminalState(t.state)) : undefined;
         if (ended) {
@@ -504,7 +542,7 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
         try {
           result = await ask(client, outgoing, { timeoutMs: config.askTimeoutMs, streaming, routing });
         } catch (err) {
-          if (sendTaskId && isTaskNotFound(err)) await sessions.markLost(profile.name, sendTaskId, 'the agent no longer knows this task');
+          if (sendTaskId && isTaskNotFound(err)) await sessions.markLost(keyOf(profile, bridge), sendTaskId, 'the agent no longer knows this task');
           throw err;
         }
         const resultContext = result.kind === 'task' ? result.task.contextId : result.message.contextId;
@@ -516,6 +554,7 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
             contextId: resultContext,
             ...(resultTask ? { taskId: resultTask } : {}),
             ...(result.kind === 'task' ? { state: result.task.state } : {}),
+            ...(clientName() ? { client: clientName()! } : {}),
             title: message,
             ...(entry.target ? { target: entry.target } : {}),
             route: entry.route,
@@ -574,7 +613,11 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
     },
     traced(async ({ agent, site, unfinished, refresh = true, limit = 20 }) => {
       const host = site ? normaliseSite(site) : undefined;
-      let list = (await sessions.all()).filter((s) => (!agent || s.agent === agent) && (!host || s.site === host));
+      // Only this MCP client's conversations (and ones saved before clients were recorded).
+      const me = clientName();
+      let list = (await sessions.all()).filter(
+        (s) => (!s.client || s.client === me) && (!agent || s.agent === agent) && (!host || s.site === host),
+      );
       const isOpen = (s: SessionRecord): boolean => {
         const task = currentTask(s);
         return !s.lost && task !== undefined && !isTerminalState(task.state);
@@ -592,14 +635,19 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
           try {
             const bridge = await getBridge(profile, session.site);
             if (bridge.oauth && !(await bridge.oauth.hasTokens())) continue;
-            const fresh = await bridge.client.getTask(task.id, session.routing, { timeoutMs: 15_000 });
-            await sessions.setTaskState(session.agent, task.id, fresh.state);
+            // Saved or refreshable credentials only: a listing never opens a sign-in.
+            const fresh = await withoutSignIn(async () =>
+              bridge.client.getTask(task.id, await routingFor(bridge, session.routing), { timeoutMs: 15_000 }),
+            );
+            await sessions.setTaskState(keyOf(profile, bridge), task.id, fresh.state);
             task.state = fresh.state;
             if (fresh.statusText) status.set(task.id, fresh.statusText);
           } catch (err) {
             if (isTaskNotFound(err)) {
-              await sessions.markLost(session.agent, task.id, 'the agent no longer knows this task');
+              await sessions.markLost({ agent: session.agent, ...(session.site ? { site: session.site } : {}) }, task.id, 'the agent no longer knows this task');
               session.lost = 'the agent no longer knows this task';
+            } else if (err instanceof SignInRequiredError) {
+              status.set(task.id, '(not refreshed: signed out; ask_agent or login signs in again)');
             } else {
               status.set(task.id, `(could not refresh: ${oneLine(errorMessage(err), 120)})`);
             }
@@ -611,10 +659,11 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
       const when = (ms: number): string => new Date(ms).toISOString().replace(/\.\d+Z$/, 'Z');
       const lines = list.map((s) => {
         const task = currentTask(s);
-        const head = `- ${s.agent}${s.site ? ` @ ${s.site}` : ''}${s.target ? ` (target ${s.target})` : ''}: "${s.title}"`;
+        // Every value on its own line; ids are already restricted to the accepted form.
+        const head = `- ${s.agent}${s.site ? ` @ ${s.site}` : ''}${s.target ? ` (target ${s.target})` : ''}: "${oneLine(s.title, 100)}"`;
         const detail = [
-          `  contextId: ${s.contextId}`,
-          task ? `  task ${task.id}: ${task.state} (as of ${when(task.updatedAt)})` : '  no task yet',
+          `  contextId: ${oneLine(s.contextId, 200)}`,
+          task ? `  task ${oneLine(task.id, 200)}: ${task.state} (as of ${when(task.updatedAt)})` : '  no task yet',
           ...(task && status.has(task.id) ? [`  status: ${oneLine(status.get(task.id)!, 300)}`] : []),
           ...(s.lost ? [`  lost: ${s.lost}`] : []),
         ];

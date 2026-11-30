@@ -40,16 +40,32 @@ const PRIVATE_DIR = 0o700;
 const isPosix = process.platform !== 'win32';
 
 /** A JSON file readable by the current user only: atomic writes, a cross-process lock. */
+export interface PrivateJsonFileOptions {
+  /** Make an existing parent directory private too (true for the credentials directory). */
+  tightenDir?: boolean;
+  /** Files larger than this are ignored on load. */
+  maxBytes?: number;
+}
+
 export class PrivateJsonFile<T> {
   readonly file: string;
+  readonly #tightenDir: boolean;
+  readonly #maxBytes: number;
 
-  constructor(file: string) {
+  constructor(file: string, { tightenDir = true, maxBytes = 4 * 1024 * 1024 }: PrivateJsonFileOptions = {}) {
     this.file = file;
+    this.#tightenDir = tightenDir;
+    this.#maxBytes = maxBytes;
   }
 
   async load(): Promise<T | undefined> {
     let text: string;
     try {
+      const { size } = await stat(this.file);
+      if (size > this.#maxBytes) {
+        log(`Ignoring ${this.file}: ${size} bytes is more than ${this.#maxBytes}`);
+        return undefined;
+      }
       text = await readFile(this.file, 'utf8');
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
@@ -68,8 +84,9 @@ export class PrivateJsonFile<T> {
   async save(value: T): Promise<void> {
     const dir = dirname(this.file);
     await mkdir(dir, { recursive: true, mode: PRIVATE_DIR });
-    // mkdir's mode only applies to directories it creates; fix a pre-existing one too.
-    if (isPosix) await chmod(dir, PRIVATE_DIR);
+    // mkdir's mode only applies to directories it creates; fix a pre-existing one too
+    // (the credentials directory), but never a folder someone pointed a file into.
+    if (isPosix && this.#tightenDir) await chmod(dir, PRIVATE_DIR);
     const tmp = `${this.file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
     try {
       await writeFile(tmp, `${JSON.stringify(value, null, 2)}\n`, { mode: PRIVATE_FILE, flag: 'wx' });

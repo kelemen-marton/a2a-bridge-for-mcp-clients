@@ -121,10 +121,10 @@ async function main(argv: string[]): Promise<void> {
     case 'login': {
       // An https callback (paste mode) asks for the address the browser was sent to.
       if (process.stdin.isTTY) {
-        signInPrompt.paste = async (question) => {
+        signInPrompt.paste = async (question, signal) => {
           const rl = createInterface({ input: process.stdin, output: process.stderr });
           try {
-            return await rl.question(question);
+            return await rl.question(question, { signal });
           } finally {
             rl.close();
           }

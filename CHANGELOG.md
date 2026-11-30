@@ -4,11 +4,11 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.2.4] - 2026-11-30
 
 ### Added
 
-- `A2A_BRIDGE_LOG_PAYLOADS=1` logs every JSON-RPC request sent to an agent (method, endpoint, routing headers and params, including message text and metadata) to stderr, one line per request, capped at 64 KB. Credentials are never logged. Off by default.
+- `A2A_BRIDGE_LOG_PAYLOADS=1` logs every JSON-RPC request sent to an agent (method, endpoint, routing headers and params, including message text and metadata) to stderr, one line per request, capped at 64 KB. Credentials sent as headers are never logged and the endpoint's query string is hidden; profile `metadata` is logged as is, so it must not hold secrets. Off by default.
 - `A2A_BRIDGE_SESSION_TITLES=0` stops saving the start of each conversation's first message as its title in `_sessions.json`; `list_agent_tasks` then shows the start time, and titles saved earlier are removed on the next write. On by default.
 
 ## [0.2.3] - 2026-11-30

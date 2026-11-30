@@ -86,12 +86,24 @@ jobs:
         run: npm audit --omit=dev --audit-level=high
 
       - name: Publish to npm
+        env:
+          # Bootstrap only: npm attaches a trusted publisher to an existing package, so the very
+          # first publish uses a short-lived granular token stored as the `release` environment's
+          # NPM_TOKEN secret. Without it, npm authenticates through trusted publishing (OIDC).
+          # Provenance is generated either way. Remove the secret (and this fallback) afterwards.
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           name=$(node -p 'require("./package.json").name')
           version=$(node -p 'require("./package.json").version')
           if [ "$(npm view "$name@$version" version 2>/dev/null)" = "$version" ]; then
             echo "$name@$version is already on npm; skipping."
           else
+            if [ -n "${NPM_TOKEN:-}" ]; then
+              echo "Publishing with the bootstrap token (NPM_TOKEN)."
+              export NODE_AUTH_TOKEN="$NPM_TOKEN"
+            else
+              echo "Publishing through trusted publishing (OIDC)."
+            fi
             npm publish --provenance --access public
           fi
 

@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.2.1] - 2026-11-30
+
+Release tooling only; the bridge itself is unchanged from 0.2.0.
+
+### Changed
+
+- Releases publish to npm only through trusted publishing (OIDC), with provenance; the one-time token used to bootstrap the first publish is gone.
+- The release workflow waits until npm serves the new version before publishing to the MCP Registry, which validates the npm package (npm needs a short while to process a publish).
+
 ## [0.2.0] - 2026-11-30
 
 First public release.
@@ -55,4 +64,5 @@ First public release.
 - **Sign-in:** a taken IPv6 port fails a `localhost` callback, and a paste-mode timeout closes the prompt. Lock files carry an owner token, and stale locks are broken by one process at a time.
 - **Releases:** tests run in a job without publishing permissions.
 
+[0.2.1]: https://github.com/kelemen-marton/a2a-bridge-for-mcp-clients/releases/tag/v0.2.1
 [0.2.0]: https://github.com/kelemen-marton/a2a-bridge-for-mcp-clients/releases/tag/v0.2.0

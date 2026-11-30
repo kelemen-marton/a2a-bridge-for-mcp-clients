@@ -86,26 +86,31 @@ jobs:
         run: npm audit --omit=dev --audit-level=high
 
       - name: Publish to npm
-        env:
-          # Bootstrap only: npm attaches a trusted publisher to an existing package, so the very
-          # first publish uses a short-lived granular token stored as the `release` environment's
-          # NPM_TOKEN secret. Without it, npm authenticates through trusted publishing (OIDC).
-          # Provenance is generated either way. Remove the secret (and this fallback) afterwards.
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        # Trusted publishing (OIDC): no npm token exists; provenance is generated automatically.
         run: |
           name=$(node -p 'require("./package.json").name')
           version=$(node -p 'require("./package.json").version')
           if [ "$(npm view "$name@$version" version 2>/dev/null)" = "$version" ]; then
             echo "$name@$version is already on npm; skipping."
           else
-            if [ -n "${NPM_TOKEN:-}" ]; then
-              echo "Publishing with the bootstrap token (NPM_TOKEN)."
-              export NODE_AUTH_TOKEN="$NPM_TOKEN"
-            else
-              echo "Publishing through trusted publishing (OIDC)."
-            fi
             npm publish --provenance --access public
           fi
+
+      - name: Wait until npm serves the new version
+        # The MCP Registry checks the npm package; npm needs a short while to process a publish.
+        run: |
+          name=$(node -p 'require("./package.json").name')
+          version=$(node -p 'require("./package.json").version')
+          for attempt in $(seq 1 30); do
+            if [ "$(npm view "$name@$version" version 2>/dev/null)" = "$version" ]; then
+              echo "$name@$version is on npm."
+              exit 0
+            fi
+            echo "Waiting for npm to serve $name@$version ($attempt/30)..."
+            sleep 10
+          done
+          echo "::error::$name@$version did not appear on npm within 5 minutes"
+          exit 1
 
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4

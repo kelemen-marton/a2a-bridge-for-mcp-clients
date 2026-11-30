@@ -7,13 +7,13 @@
     "url": "https://github.com/kelemen-marton/a2a-bridge-for-mcp-clients",
     "source": "github"
   },
-  "version": "0.2.0",
+  "version": "0.2.1",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "a2a-bridge-for-mcp-clients",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"

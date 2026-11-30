@@ -15,7 +15,9 @@
       "identifier": "a2a-bridge-for-mcp-clients",
       "version": "0.2.0",
       "runtimeHint": "npx",
-      "transport": { "type": "stdio" },
+      "transport": {
+        "type": "stdio"
+      },
       "environmentVariables": [
         {
           "name": "A2A_BRIDGE_PROFILES",
@@ -25,7 +27,7 @@
         },
         {
           "name": "A2A_BRIDGE_CREDENTIALS_DIR",
-          "description": "Directory for per-agent OAuth credentials (files are created with mode 0600).",
+          "description": "Directory for saved sign-ins, one file per agent and site (mode 0600 in a 0700 directory).",
           "format": "filepath",
           "isRequired": false
         },
@@ -41,6 +43,33 @@
           "description": "How long ask_agent waits for an answer before returning a still-running task.",
           "format": "number",
           "default": "180000",
+          "isRequired": false
+        },
+        {
+          "name": "A2A_BRIDGE_REQUEST_TIMEOUT_MS",
+          "description": "Timeout of a single HTTP request to an agent.",
+          "format": "number",
+          "default": "120000",
+          "isRequired": false
+        },
+        {
+          "name": "A2A_BRIDGE_LOGIN_TIMEOUT_MS",
+          "description": "How long a browser sign-in may take.",
+          "format": "number",
+          "default": "300000",
+          "isRequired": false
+        },
+        {
+          "name": "A2A_BRIDGE_CARD_TTL_MS",
+          "description": "How long an agent card is reused before it is fetched again.",
+          "format": "number",
+          "default": "3600000",
+          "isRequired": false
+        },
+        {
+          "name": "A2A_BRIDGE_SESSIONS_FILE",
+          "description": "File for saved conversations. Default _sessions.json in the credentials directory.",
+          "format": "filepath",
           "isRequired": false
         }
       ]

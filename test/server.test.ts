@@ -68,6 +68,16 @@ describe('MCP server', () => {
     await client.close();
   });
 
+  it('lists every configuration variable in server.json for the MCP Registry', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const config = await readFile(new URL('../src/config.ts', import.meta.url), 'utf8');
+    const fromCode = [...new Set(config.match(/A2A_BRIDGE_[A-Z_]+[A-Z]/g))].sort();
+    const server = JSON.parse(await readFile(new URL('../server.json', import.meta.url), 'utf8')) as {
+      packages: Array<{ environmentVariables: Array<{ name: string }> }>;
+    };
+    assert.deepEqual(server.packages[0]!.environmentVariables.map((v) => v.name).sort(), fromCode);
+  });
+
   it('rejects agents that are not configured', async () => {
     const client = await connectClient();
     const result = await client.callTool({ name: 'ask_agent', arguments: { agent: 'evil', message: 'hi' } });

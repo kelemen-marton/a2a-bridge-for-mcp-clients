@@ -1,5 +1,7 @@
 # A2A Bridge for MCP Clients
 
+[![npm](https://img.shields.io/npm/v/a2a-bridge-for-mcp-clients)](https://www.npmjs.com/package/a2a-bridge-for-mcp-clients) [![CI](https://github.com/kelemen-marton/a2a-bridge-for-mcp-clients/actions/workflows/ci.yml/badge.svg)](https://github.com/kelemen-marton/a2a-bridge-for-mcp-clients/actions/workflows/ci.yml) [![A2A Bridge for MCP Clients MCP server](https://glama.ai/mcp/servers/kelemen-marton/a2a-bridge-for-mcp-clients/badges/score.svg)](https://glama.ai/mcp/servers/kelemen-marton/a2a-bridge-for-mcp-clients)
+
 `a2a-bridge-for-mcp-clients` is a local stdio [MCP](https://modelcontextprotocol.io) server that lets MCP clients (Claude Code, Claude Desktop,
 Codex, Cursor, VS Code, Windsurf and others) talk to [A2A](https://a2a-protocol.org) agents through one tool.
 [Atlassian Rovo](https://a2a.atlassian.com/.well-known/agent.json) works out of the box. You can add any other A2A agent in a

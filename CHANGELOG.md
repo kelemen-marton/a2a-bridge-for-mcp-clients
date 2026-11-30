@@ -4,12 +4,17 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.2.3] - 2026-11-30
 
 ### Added
 
 - `siteMetadata` on agents and targets: raw `message.metadata` for one site at a time (for example an app agent's per-site ID), merged over `metadata` for the site that answers. Its sites must be among the agent's `sites`, and every merge must fit in 4 KB.
-- `defaultTarget` on an agent: every message to that agent goes to the named target, including messages without an alias or `target`, follow-ups, `get_agent_task` and `cancel_agent_task`. A different target named by alias or parameter is replaced, and the answer's note says so.
+- `defaultTarget` on an agent: every message to that agent goes to the named target, including messages without an alias or `target` and follow-ups; `get_agent_task` and `cancel_agent_task` use it for tasks without saved routing. A different target named by alias or parameter is replaced, and the answer's note says so.
+
+### Changed
+
+- Saved conversations no longer keep message metadata: follow-ups rebuild it from the current profile for the site that answers, so one site's values never reach another.
+- Profile files are rejected when a target routes to an agent that has a `defaultTarget`, or when two targets with the same name reach the same agent.
 
 ## [0.2.2] - 2026-11-30
 

@@ -12,7 +12,7 @@ import { formatAskResult, formatError, formatTask, wrapUntrusted, type MetaField
 import { SignInRequiredError, withoutSignIn } from './oauth.ts';
 import { errorMessage, sameOrigin } from './http.ts';
 import { log } from './log.ts';
-import { APP_NAME, CLI_NAME, DESCRIPTION, DISPLAY_NAME, REPOSITORY_URL, VERSION } from './meta.ts';
+import { APP_NAME, CLI_NAME, DESCRIPTION, DISPLAY_NAME, ICONS, REPOSITORY_URL, VERSION } from './meta.ts';
 import type { AgentProfile, Profiles } from './profiles.ts';
 import { describeAccount, isAtlassianNetSite, lookupCloudId, matchSite, normaliseSite, sitesMentioned, type SiteIdentity } from './sites.ts';
 import { cleanText, oneLine } from './text.ts';
@@ -418,7 +418,7 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
   };
 
   const server = new McpServer(
-    { name: APP_NAME, title: DISPLAY_NAME, version: VERSION, description: DESCRIPTION, websiteUrl: REPOSITORY_URL },
+    { name: APP_NAME, title: DISPLAY_NAME, version: VERSION, description: DESCRIPTION, websiteUrl: REPOSITORY_URL, icons: ICONS },
     {
       instructions:
         `Tools for talking to A2A agents. Available agents:\n${agentList}\n` +

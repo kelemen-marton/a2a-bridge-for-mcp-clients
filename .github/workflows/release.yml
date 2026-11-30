@@ -59,7 +59,7 @@ jobs:
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          # Node 24 bundles npm 11, which trusted publishing requires (>= 11.5.1).
+          # Trusted publishing needs npm 11.5.1 or later, which Node 24 and later bundle.
           node-version: 26
           registry-url: https://registry.npmjs.org
 

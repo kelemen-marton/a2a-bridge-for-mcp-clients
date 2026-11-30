@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { describe, it } from 'node:test';
-import { APP_NAME, DESCRIPTION, DISPLAY_NAME, REPOSITORY_URL, VERSION } from '../src/meta.ts';
+import { ICON_SVG } from '../src/icon.ts';
+import { APP_NAME, DESCRIPTION, DISPLAY_NAME, ICONS, REPOSITORY_URL, VERSION } from '../src/meta.ts';
 
 const readJson = async (file: string) => JSON.parse(await readFile(new URL(`../${file}`, import.meta.url), 'utf8'));
 
@@ -27,6 +28,27 @@ describe('release metadata', () => {
     assert.equal(server.description, DESCRIPTION);
     assert.ok(server.description.length <= 100, 'registry limit');
     assert.equal(server.repository.url, REPOSITORY_URL);
+  });
+
+  it('keeps the icon in sync across assets/, the server info and server.json', async () => {
+    const svg = await readFile(new URL('../assets/icon.svg', import.meta.url), 'utf8');
+    assert.equal(ICON_SVG, svg.trim(), 'src/icon.ts must be a copy of assets/icon.svg');
+    const [icon, ...more] = ICONS;
+    assert.ok(icon);
+    assert.equal(more.length, 0);
+    assert.equal(icon.mimeType, 'image/svg+xml');
+    assert.equal(Buffer.from(icon.src.replace(/^data:image\/svg\+xml;base64,/, ''), 'base64').toString(), ICON_SVG);
+
+    // The registry takes HTTPS icons only: point at assets/ in the release tag, so the links never change.
+    const server = await readJson('server.json');
+    const raw = REPOSITORY_URL.replace('https://github.com/', 'https://raw.githubusercontent.com/');
+    assert.deepEqual(server.icons, [
+      { src: `${raw}/v${VERSION}/assets/icon.png`, mimeType: 'image/png', sizes: ['512x512'] },
+      { src: `${raw}/v${VERSION}/assets/icon.svg`, mimeType: 'image/svg+xml', sizes: ['any'] },
+    ]);
+    const png = await readFile(new URL('../assets/icon.png', import.meta.url));
+    assert.equal(png.subarray(1, 4).toString(), 'PNG');
+    assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [512, 512], 'IHDR width and height');
   });
 
   it('documents only environment variables the bridge reads', async () => {

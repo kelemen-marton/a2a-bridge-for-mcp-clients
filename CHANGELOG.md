@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.2.2] - 2026-11-30
+
+### Added
+
+- The project icon, "M2A" (MCP-to-A2A), in which the 2 is a bridge:
+  - `assets/icon.svg` and `assets/icon.png` (512 px), also shown in the README;
+  - in the MCP server info, inline as an SVG data URI, so clients that show server icons need not fetch anything;
+  - in the MCP Registry entry, as HTTPS links to both files at the release tag.
+
+### Changed
+
+- The release workflow builds and publishes on Node 26.
+
 ## [0.2.1] - 2026-11-30
 
 Release tooling only; the bridge itself is unchanged from 0.2.0.

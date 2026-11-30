@@ -7,13 +7,29 @@
     "url": "https://github.com/kelemen-marton/a2a-bridge-for-mcp-clients",
     "source": "github"
   },
-  "version": "0.2.1",
+  "icons": [
+    {
+      "src": "https://raw.githubusercontent.com/kelemen-marton/a2a-bridge-for-mcp-clients/v0.2.2/assets/icon.png",
+      "mimeType": "image/png",
+      "sizes": [
+        "512x512"
+      ]
+    },
+    {
+      "src": "https://raw.githubusercontent.com/kelemen-marton/a2a-bridge-for-mcp-clients/v0.2.2/assets/icon.svg",
+      "mimeType": "image/svg+xml",
+      "sizes": [
+        "any"
+      ]
+    }
+  ],
+  "version": "0.2.2",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "a2a-bridge-for-mcp-clients",
-      "version": "0.2.1",
+      "version": "0.2.2",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"

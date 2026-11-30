@@ -23,6 +23,7 @@ describe('MCP server', () => {
     assert.equal(info?.name, 'a2a-bridge-for-mcp-clients');
     assert.equal(info?.title, 'A2A Bridge for MCP Clients');
     assert.match(info?.version ?? '', /^\d+\.\d+\.\d+$/);
+    assert.match(info?.icons?.[0]?.src ?? '', /^data:image\/svg\+xml;base64,/);
     assert.match(client.getInstructions() ?? '', /Available agents:\n- rovo \(default\)/);
     await client.close();
   });

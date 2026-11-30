@@ -278,21 +278,68 @@ const callbackPage = (title: string, detail: string): string =>
  * Listens on 127.0.0.1 for the authorization redirect carrying `expectedState`.
  * When the redirect names its issuer (RFC 9207 `iss`), it must be `expectedIssuer`.
  */
+/** Hosts a loopback callback may use (RFC 8252 §7.3); `localhost` is served on IPv4 and IPv6. */
+const LOOPBACK_CALLBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+
+/** Whether a redirect URI is a loopback callback the bridge listens on itself. */
+export function isLoopbackRedirect(uri: string): boolean {
+  try {
+    const url = new URL(uri);
+    return url.protocol === 'http:' && LOOPBACK_CALLBACK_HOSTS.has(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Checks an authorization response (the callback URL's query): `state` must
+ * match (constant time), `iss` must be the expected issuer when present
+ * (RFC 9207), and there must be a code and no error.
+ */
+export function readAuthorizationResponse(
+  url: URL,
+  expectedState: string,
+  expectedIssuer?: string,
+): { code: string } | { error: string } | undefined {
+  if (!safeEqual(url.searchParams.get('state'), expectedState)) return undefined;
+  const iss = url.searchParams.get('iss');
+  if (iss !== null && expectedIssuer !== undefined && !sameIssuer(iss, expectedIssuer)) return { error: `issuer mismatch (${iss})` };
+  const error = url.searchParams.get('error');
+  if (error) return { error: `${error} ${url.searchParams.get('error_description') ?? ''}`.trim() };
+  const code = url.searchParams.get('code');
+  return code ? { code } : { error: 'no code' };
+}
+
 export async function startCallbackServer(
   port: number,
   expectedState: string,
   timeoutMs: number,
   expectedIssuer?: string,
+  { host = '127.0.0.1', path = '/callback' }: { host?: string; path?: string } = {},
 ): Promise<Callback> {
-  const server = createServer();
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(port, '127.0.0.1', () => {
-      server.off('error', reject);
-      resolve();
+  const listen = (server: ReturnType<typeof createServer>, address: string, p: number): Promise<void> =>
+    new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(p, address, () => {
+        server.off('error', reject);
+        resolve();
+      });
     });
-  });
-  const redirectUri = `http://127.0.0.1:${(server.address() as AddressInfo).port}/callback`;
+  // Loopback only: `localhost` may resolve to either address in the browser.
+  const servers = [createServer()];
+  const primary = host === '[::1]' ? '::1' : '127.0.0.1';
+  await listen(servers[0]!, primary, port);
+  const actualPort = (servers[0]!.address() as AddressInfo).port;
+  if (host === 'localhost') {
+    const v6 = createServer();
+    try {
+      await listen(v6, '::1', actualPort);
+      servers.push(v6);
+    } catch {
+      // No IPv6 loopback here; IPv4 is enough.
+    }
+  }
+  const redirectUri = `http://${host}:${actualPort}${path}`;
 
   let settle: (err: Error | undefined, code?: string) => void = () => {};
   const code = new Promise<string>((resolve, reject) => {
@@ -302,8 +349,10 @@ export async function startCallbackServer(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      server.close();
-      server.closeAllConnections();
+      for (const server of servers) {
+        server.close();
+        server.closeAllConnections();
+      }
       if (err) reject(err);
       else resolve(value ?? '');
     };
@@ -311,17 +360,14 @@ export async function startCallbackServer(
   // Callers may never await `code` if they bail out early; don't let that become an unhandled rejection.
   code.catch(() => {});
 
-  server.on('request', (req, res) => {
+  const onRequest: Parameters<typeof createServer>[1] = (req, res) => {
     const url = new URL(req.url ?? '/', redirectUri);
-    if (req.method !== 'GET' || url.pathname !== '/callback' || !safeEqual(url.searchParams.get('state'), expectedState)) {
+    const response = req.method === 'GET' && url.pathname === path ? readAuthorizationResponse(url, expectedState, expectedIssuer) : undefined;
+    if (!response) {
       res.writeHead(404).end();
       return;
     }
-    const iss = url.searchParams.get('iss');
-    const wrongIssuer = iss !== null && expectedIssuer !== undefined && !sameIssuer(iss, expectedIssuer);
-    const error = wrongIssuer ? `issuer mismatch (${iss})` : url.searchParams.get('error');
-    const authCode = url.searchParams.get('code');
-    const ok = !error && authCode;
+    const ok = 'code' in response;
     res
       .writeHead(ok ? 200 : 400, { 'content-type': 'text/html; charset=utf-8', connection: 'close' })
       .end(
@@ -329,11 +375,66 @@ export async function startCallbackServer(
           ? callbackPage('Signed in', 'You can close this tab and return to your MCP client.')
           : callbackPage('Sign-in failed', 'Check the terminal running the bridge for details.'),
       );
-    if (ok) settle(undefined, authCode);
-    else settle(new Error(`Authorization failed: ${error ?? 'no code'} ${url.searchParams.get('error_description') ?? ''}`.trim()));
-  });
+    if ('code' in response) settle(undefined, response.code);
+    else settle(new Error(`Authorization failed: ${response.error}`));
+  };
+  for (const server of servers) server.on('request', onRequest);
 
   return { redirectUri, code, close: () => settle(new Error('Sign-in aborted')) };
+}
+
+/**
+ * How the CLI asks the user to paste the address a browser was redirected to,
+ * for callbacks the bridge cannot listen on (e.g. an https callback URL
+ * required by the provider). Unset in the MCP server: no terminal there.
+ */
+export const signInPrompt: { paste?: (question: string) => Promise<string> } = {};
+
+/**
+ * "Paste mode" for a non-loopback callback: after consent the browser lands on
+ * the configured URL (the page itself may not exist); the user pastes that
+ * address, and its query is checked like a loopback callback's.
+ */
+function pastedCallback(redirectUri: string, expectedState: string, timeoutMs: number, expectedIssuer?: string): Callback {
+  const ask = signInPrompt.paste;
+  if (!ask) {
+    const code = Promise.reject(
+      new Error(`This agent signs in through ${redirectUri}, which needs a terminal: run the CLI \`login\` command for it`),
+    );
+    code.catch(() => {});
+    return { redirectUri, code, close: () => {} };
+  }
+  const expected = new URL(redirectUri);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  // Asked only when awaited, i.e. after the sign-in URL was shown and the browser opened.
+  const read = async (): Promise<string> => {
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Timed out waiting for the browser sign-in')), timeoutMs);
+    });
+    const pasted = (await Promise.race([ask('After approving, paste the full address your browser was sent to: '), timeout])).trim();
+    let url: URL;
+    try {
+      url = new URL(pasted);
+    } catch {
+      throw new Error('That is not a URL; sign in again and paste the whole address');
+    }
+    if (url.origin !== expected.origin || url.pathname !== expected.pathname) {
+      throw new Error(`That address is not the callback ${redirectUri}`);
+    }
+    const response = readAuthorizationResponse(url, expectedState, expectedIssuer);
+    if (!response) throw new Error('That address belongs to another sign-in attempt (state does not match)');
+    if ('error' in response) throw new Error(`Authorization failed: ${response.error}`);
+    return response.code;
+  };
+  let code: Promise<string> | undefined;
+  return {
+    redirectUri,
+    get code() {
+      code ??= read().finally(() => clearTimeout(timer));
+      return code;
+    },
+    close: () => clearTimeout(timer),
+  };
 }
 
 function safeEqual(actual: string | null, expected: string): boolean {
@@ -381,6 +482,12 @@ export interface OAuthSessionOptions {
   authorizeParams?: Record<string, string>;
   /** The site to choose on the consent screen, mentioned in the sign-in prompt. */
   site?: string;
+  /**
+   * The registered callback URL. A loopback `http://127.0.0.1|localhost|[::1]:<port>/<path>`
+   * is served by the bridge; any other (https) URL uses paste mode (CLI only).
+   * Default: `http://127.0.0.1:<callbackPort>/callback`.
+   */
+  redirectUri?: string;
   fetchFn?: FetchFn;
   openBrowser?: (url: string) => void;
 }
@@ -396,7 +503,8 @@ export class BindingChangedError extends Error {
 /** Hands out access tokens, refreshing or running the browser sign-in as needed. */
 export class OAuthSession {
   readonly as: AuthServer;
-  readonly #opts: Required<Omit<OAuthSessionOptions, 'staticClient' | 'site'>> & Pick<OAuthSessionOptions, 'staticClient' | 'site'>;
+  readonly #opts: Required<Omit<OAuthSessionOptions, 'staticClient' | 'site' | 'redirectUri'>> &
+    Pick<OAuthSessionOptions, 'staticClient' | 'site' | 'redirectUri'>;
   #renewal: Promise<TokenSet> | undefined;
 
   constructor(as: AuthServer, opts: OAuthSessionOptions) {
@@ -425,7 +533,24 @@ export class OAuthSession {
   /** Interactive sign-in: registers a client if needed, then runs the PKCE browser flow. */
   async login(): Promise<TokenSet> {
     const state = randomState();
-    const callback = await startCallbackServer(this.#opts.callbackPort, state, this.#opts.loginTimeoutMs, this.as.issuer);
+    const configured = this.#opts.redirectUri;
+    let callback: Callback;
+    if (configured && !isLoopbackRedirect(configured)) {
+      // Fail before registering or opening a browser when nobody can paste the address.
+      if (!signInPrompt.paste) {
+        throw new Error(`This agent signs in through ${configured}, which needs a terminal: run the CLI \`login\` command for it`);
+      }
+      callback = pastedCallback(configured, state, this.#opts.loginTimeoutMs, this.as.issuer);
+    } else {
+      const loopback = configured ? new URL(configured) : undefined;
+      callback = await startCallbackServer(
+        loopback ? Number(loopback.port) : this.#opts.callbackPort,
+        state,
+        this.#opts.loginTimeoutMs,
+        this.as.issuer,
+        loopback ? { host: loopback.hostname, path: loopback.pathname } : {},
+      );
+    }
     try {
       const saved = await this.#load();
       const { staticClient } = this.#opts;
@@ -441,6 +566,9 @@ export class OAuthSession {
       const url = buildAuthorizeUrl(this.as, client, pkce, state, this.#opts.authorizeParams);
       const site = this.#opts.site ? ` Choose the site ${this.#opts.site} if asked.` : '';
       log(`Sign in to allow the bridge access (opening your browser).${site}\n  ${url}`);
+      if (!isLoopbackRedirect(callback.redirectUri)) {
+        log(`After approving, your browser goes to ${callback.redirectUri}; that page may not load. Copy the whole address from the address bar.`);
+      }
       this.#opts.openBrowser(url);
 
       const code = await callback.code;

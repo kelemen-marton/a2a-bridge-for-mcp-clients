@@ -58,6 +58,26 @@ const OAuthAuth = z
     tokenEndpoint: secureUrl.optional(),
     issuer: secureUrl.optional(),
     resource: secureUrl.optional(),
+    /**
+     * The callback URL registered with the provider. A loopback
+     * `http://127.0.0.1|localhost|[::1]:<port>/<path>` is served by the bridge;
+     * an https URL (for providers that require one) uses paste mode in `login`.
+     * Default: `http://127.0.0.1:<A2A_BRIDGE_CALLBACK_PORT>/callback`.
+     */
+    redirectUri: z
+      .string()
+      .max(500)
+      .refine((u) => {
+        try {
+          const url = new URL(u);
+          if (url.username || url.password || url.hash) return false;
+          if (url.protocol === 'https:') return true;
+          return url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) && url.port !== '';
+        } catch {
+          return false;
+        }
+      }, 'must be http://127.0.0.1|localhost|[::1]:<port>/<path> or an https URL')
+      .optional(),
     /** Extra authorization request parameters, e.g. `prompt` or `audience`. */
     authorizeParams: z
       .record(z.string().regex(/^[a-z_]{1,40}$/), z.string().max(200))

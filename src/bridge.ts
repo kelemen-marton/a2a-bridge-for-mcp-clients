@@ -228,6 +228,7 @@ export async function connect(
     oauth = new OAuthSession(as, {
       store: new AuthStore(credentialsFile(config, profile.name, site)),
       ...(site ? { site } : {}),
+      ...(auth.redirectUri ? { redirectUri: auth.redirectUri } : {}),
       endpoint: endpoint.url,
       callbackPort: config.callbackPort,
       loginTimeoutMs: config.loginTimeoutMs,

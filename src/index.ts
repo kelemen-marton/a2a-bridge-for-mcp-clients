@@ -15,6 +15,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { addSavedSites, connect, type Bridge } from './bridge.ts';
 import { credentialsFile, loadConfig } from './config.ts';
 import { formatError } from './format.ts';
+import { signInPrompt } from './oauth.ts';
 import { helpText } from './help.ts';
 import { log } from './log.ts';
 import { APP_NAME, CLI_NAME, VERSION } from './meta.ts';
@@ -118,6 +119,17 @@ async function main(argv: string[]): Promise<void> {
       return;
     }
     case 'login': {
+      // An https callback (paste mode) asks for the address the browser was sent to.
+      if (process.stdin.isTTY) {
+        signInPrompt.paste = async (question) => {
+          const rl = createInterface({ input: process.stdin, output: process.stderr });
+          try {
+            return await rl.question(question);
+          } finally {
+            rl.close();
+          }
+        };
+      }
       const profile = pickProfile(profiles, agentArg);
       const site = pickSite(profile, siteArg, { allowNew: true });
       // A new site is added by signing in to it; the token check below keeps it honest.

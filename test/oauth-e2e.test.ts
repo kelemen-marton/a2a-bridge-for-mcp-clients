@@ -14,7 +14,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { credentialsFile, loadConfig, type Config } from '../src/config.ts';
-import { browser } from '../src/oauth.ts';
+import { browser, signInPrompt } from '../src/oauth.ts';
 import { parseProfiles } from '../src/profiles.ts';
 import { createServer } from '../src/server.ts';
 import { EXTENDED_SKILL, startTestAgent, type TestAgent } from './fixtures/a2a-test-agent.ts';
@@ -26,6 +26,13 @@ let client: Client;
 let config: Config;
 let dir: string;
 const opened: string[] = [];
+/** A promise with its resolve function (the built-in helper is not in the project's TS lib). */
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => (resolve = r));
+  return { promise, resolve };
+}
+let landedOn = deferred<string>();
 const realOpen = browser.open;
 
 async function freePort(): Promise<number> {
@@ -42,11 +49,14 @@ before(async () => {
   dir = await mkdtemp(join(tmpdir(), 'a2a-oauth-e2e-'));
   mock.method(console, 'error', () => {});
   // The "browser": follow the authorization redirect back to the bridge's loopback callback.
+  // For an https callback it only records where the browser was sent (the page need not exist).
   browser.open = (url: string) => {
     opened.push(url);
     void (async () => {
       const res = await fetch(url, { redirect: 'manual' });
-      await fetch(res.headers.get('location')!);
+      const location = res.headers.get('location')!;
+      if (location.startsWith('https://callback.example/')) landedOn.resolve(location);
+      else await fetch(location);
     })();
   };
   config = loadConfig({
@@ -55,7 +65,14 @@ before(async () => {
     A2A_BRIDGE_LOGIN_TIMEOUT_MS: '10000',
   });
   const profiles = parseProfiles({
-    agents: { secure: { endpoint: { url: agent.oauthUrl, version: '1.0' }, auth: { type: 'oauth', scopes: ['agent'] } } },
+    agents: {
+      secure: { endpoint: { url: agent.oauthUrl, version: '1.0' }, auth: { type: 'oauth', scopes: ['agent'] } },
+      // A provider that only accepts an https callback: paste mode.
+      pasted: {
+        endpoint: { url: agent.oauthUrl, version: '1.0' },
+        auth: { type: 'oauth', scopes: ['agent'], redirectUri: 'https://callback.example/a2a-bridge' },
+      },
+    },
   });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   client = new Client({ name: 'e2e', version: '0' });
@@ -121,5 +138,35 @@ describe('OAuth end to end', () => {
     assert.equal(as.counts.authorizations, 2);
     assert.equal(as.counts.registrations, 1);
     assert.equal(as.counts.refreshReuse, 0, 'a used refresh token is never sent again');
+  });
+});
+
+describe('OAuth with an https callback (paste mode)', () => {
+  it('refuses in a chat, where nobody can paste the address', async () => {
+    delete signInPrompt.paste;
+    const reply = (await client.callTool({ name: 'ask_agent', arguments: { agent: 'pasted', message: 'hi' } })) as CallToolResult;
+    assert.equal(reply.isError, true);
+    assert.match(JSON.stringify(reply.content), /signs in through https:\/\/callback\.example\/a2a-bridge, which needs a terminal/);
+  });
+
+  it('signs in with the address pasted from the browser, checking it', async () => {
+    const questions: string[] = [];
+    landedOn = deferred<string>();
+    let attempt = 0;
+    signInPrompt.paste = async (question) => {
+      questions.push(question);
+      const address = await landedOn.promise;
+      // First a wrong address (another sign-in's state), then the right one.
+      if (attempt++ === 0) return address.replace(/state=[^&]+/, 'state=forged');
+      return address;
+    };
+    const failed = (await client.callTool({ name: 'ask_agent', arguments: { agent: 'pasted', message: 'hi' } })) as CallToolResult;
+    assert.match(JSON.stringify(failed.content), /belongs to another sign-in attempt/);
+    landedOn = deferred<string>();
+    const ok = (await client.callTool({ name: 'ask_agent', arguments: { agent: 'pasted', message: 'pasted hello' } })) as CallToolResult;
+    assert.match(JSON.stringify(ok.content), /Echo: pasted hello/);
+    assert.equal(questions.length, 2);
+    assert.match(questions[0]!, /paste the full address your browser was sent to/);
+    delete signInPrompt.paste;
   });
 });

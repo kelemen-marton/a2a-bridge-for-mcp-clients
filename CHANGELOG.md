@@ -31,6 +31,7 @@ First public release.
 - `get_agent_task` can `wait` until the task settles; a dropped stream is re-attached with `SubscribeToTask` (`tasks/resubscribe`) before polling.
 - Agent cards for agents without a public card (e.g. Forge `apiRoute`): `<endpoint>/.well-known/agent-card.json` fetched with the agent's credentials, then the authenticated extended card (`GetExtendedAgentCard`) when advertised or when there is no card; they supply skills and capabilities, never endpoints.
 - Endpoint URLs may contain `{site}` and `{cloudId}`, filled per site.
+- Configurable OAuth callback (`auth.redirectUri`): loopback on `127.0.0.1`, `localhost` (IPv4 and IPv6) or `[::1]`, or an https callback in paste mode, where `login` asks for the address the browser was sent to.
 - CI on Windows and macOS as well as Linux; an end-to-end OAuth test against a mock authorization server (discovery, registration, PKCE, refresh rotation, re-login).
 
 ### Security

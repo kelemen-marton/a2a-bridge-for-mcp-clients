@@ -182,7 +182,7 @@ Profiles live in `~/.config/a2a-bridge-for-mcp-clients/agents.json`. Use `A2A_BR
 | `cardUrl` | The agent card. It supplies the endpoint, protocol version, streaming support and OAuth hints. |
 | `endpoint` | `{ url, version }` for agents without a public card. Overrides the card. The URL may contain `{site}` and `{cloudId}`, filled per site (see the `forge-app` example). |
 | `streaming` | Overrides the card's streaming capability. |
-| `auth` | Defaults to `{ "type": "oauth" }` (discovery + dynamic client registration). Options: `oauth` with optional `clientId`/`clientSecretEnv` (pre-registered client), `authorizationEndpoint` + `tokenEndpoint` (skips discovery), `scopes`, `issuer`, `resource`, `authorizeParams`; `header` (`name` + `valueEnv`); `none`. |
+| `auth` | Defaults to `{ "type": "oauth" }` (discovery + dynamic client registration). Options: `oauth` with optional `clientId`/`clientSecretEnv` (pre-registered client), `authorizationEndpoint` + `tokenEndpoint` (skips discovery), `scopes`, `issuer`, `resource`, `authorizeParams`, `redirectUri` (see [Callback URLs](#callback-urls)); `header` (`name` + `valueEnv`); `none`. |
 | `quirks.streamDeltasWithoutAppend` | For agents that stream text deltas with `append: false` while the artifact is still open. The A2A spec says such chunks replace the text, so without this flag only the last chunk would remain. It's on for Rovo (its preset, or any profile whose endpoint host is `a2a.atlassian.com`) and off for everyone else. When a stream looks like this but the flag is off, the bridge logs a hint and keeps following the spec. |
 | `forbiddenHint` | Advice appended to 403 errors. |
 | `description` | Shown to the model in the tool description. |
@@ -210,12 +210,21 @@ Forge app REST APIs are called with a pre-registered 3LO client (there is no dyn
 1. **Enable the app's REST APIs** (site or organization admin, once per site): Atlassian Administration → **Apps** → **Sites** → *the site* → **Connected apps** → the Forge app → **View app details** → **App REST APIs**. They are off by default, and turning them off blocks the calls immediately.
 2. **Create the 3LO client** (a member of that site) in the [developer console](https://developer.atlassian.com/console/myapps/): **Create** → **OAuth 2.0 integration**, then
    - **Permissions** → **Add Marketplace or custom app** → choose the site, then the Forge app and environment, and select the scopes its documentation maps to the A2A routes (e.g. `read:agent:custom`). Add the Forge product scope too: `read:forge-app:jira` for Jira (`read:forge-app:confluence` for Confluence). Repeat for each site;
-   - **Authorization** → callback URL `http://127.0.0.1:33418/callback` (the bridge's loopback listener; `A2A_BRIDGE_CALLBACK_PORT` changes the port);
+   - **Authorization** → callback URL: the bridge's loopback listener `http://127.0.0.1:33418/callback` by default. If the console wants another form, set the same URL in the profile's `auth.redirectUri` (see [Callback URLs](#callback-urls));
    - copy the client ID into `clientId`, and keep the secret for the next step.
 3. **Provide the secret** in the environment variable that `clientSecretEnv` names (`A2A_BRIDGE_SECRET_FORGE_APP` above): in your shell for `login`, and in the `env` block of the bridge's entry in your MCP client's configuration. It is never written to disk, and it is only sent to the configured `tokenEndpoint`.
 4. **Sign in per site:** `a2a-bridge login forge-app --site abc.atlassian.net`, choosing that site on the consent screen. `offline_access` gives a refresh token; the bridge refreshes (and rotates) it on its own afterwards.
 
-`audience=api.atlassian.com` and `prompt=consent` in `authorizeParams` are required by Atlassian's 3LO. Not yet verified against a live Forge app: whether the developer console accepts `127.0.0.1` (rather than `localhost`) as the callback host, and whether these tokens name their site the way Rovo's do (if not, the configured site is shown as a label but not checked against the token).
+`audience=api.atlassian.com` and `prompt=consent` in `authorizeParams` are required by Atlassian's 3LO. Not yet verified against a live Forge app: which callback forms the developer console accepts, and whether these tokens name their site the way Rovo's do (if not, the configured site is shown as a label but not checked against the token).
+
+#### Callback URLs
+
+The callback URL registered with the provider and the profile's `auth.redirectUri` must match. The bridge supports:
+
+- **Loopback (default)**: `http://127.0.0.1:<port>/<path>`, `http://localhost:<port>/<path>` or `http://[::1]:<port>/<path>` ([RFC 8252](https://www.rfc-editor.org/rfc/rfc8252#section-7.3)). The bridge listens there itself, on loopback only; for `localhost` on both IPv4 and IPv6, since browsers may resolve it either way. Without `redirectUri` it is `http://127.0.0.1:<A2A_BRIDGE_CALLBACK_PORT>/callback`.
+- **Paste mode**, for providers that only accept https: set `redirectUri` to an https URL the provider accepts, ideally on a domain you control. After consent the browser lands there (the page may show an error, which is fine); `login` then asks you to paste the address from the address bar, checks its `state` and `iss`, and exchanges the code. The code alone is useless without the PKCE verifier (and the client secret). Paste mode only works in the terminal `login`; in a chat the bridge says to run it.
+
+A tunnel (ngrok and the like) is not needed and not recommended: it would expose the local listener to the internet during sign-in and let the tunnel provider see the authorization code.
 
 ## Addressing agents behind an endpoint
 

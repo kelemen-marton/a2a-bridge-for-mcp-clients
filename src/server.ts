@@ -4,7 +4,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { ask, followTask, isSettled, isTaskNotFound, type NormalisedTask, type Routing } from './a2a.ts';
-import { planRoute, resolveAddressing, type Addressed, type RouteKind } from './addressing.ts';
+import { planRoute, resolveAddressing, targetFor, type Addressed, type RouteKind } from './addressing.ts';
 import { addSavedSites, connect, signIns, type Bridge, type SignIn } from './bridge.ts';
 import { fetchAgentCard, tenantEndpoint, type AgentCard } from './card.ts';
 import type { Config } from './config.ts';
@@ -32,7 +32,10 @@ const SKILLS_NOTE =
 export function describeTargets(profiles: Profiles): string {
   return [...profiles.agents.values()]
     .flatMap((p) =>
-      p.targets.map((t) => `- ${t.name} (agent ${p.name}; ${t.aliases.join(', ')})${t.description ? `: ${t.description}` : ''}`),
+      p.targets.map((t) => {
+        const enforced = p.defaultTarget === t.name ? `; every message to ${p.name} goes here` : '';
+        return `- ${t.name} (agent ${p.name}; ${t.aliases.join(', ')}${enforced})${t.description ? `: ${t.description}` : ''}`;
+      }),
     )
     .join('\n');
 }
@@ -47,6 +50,11 @@ export function describeAgents(profiles: Profiles): string {
 }
 
 /** Site lines for the metadata block: the site's URL when known, else its cloud id, plus the organization. */
+function joinNotes(...notes: (string | undefined)[]): string | undefined {
+  const present = notes.filter((n): n is string => Boolean(n));
+  return present.length ? present.join('; ') : undefined;
+}
+
 export function siteMeta(site: SiteIdentity | undefined): MetaFields {
   if (!site) return {};
   const where = site.host ? `https://${site.host}` : site.cloudId ? `cloud id ${site.cloudId}` : undefined;
@@ -379,7 +387,8 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
     let chosen: string | undefined;
     const profile = profiles.agents.get(agent ?? profiles.defaultAgent);
     try {
-      if (targetName) addressed = resolveAddressing(profiles, 'x', { agent, targetName });
+      // An agent's enforced default target routes task calls too.
+      if (targetName || profile?.defaultTarget) addressed = resolveAddressing(profiles, 'x', { agent, targetName });
       const receiver = addressed?.profile ?? profile;
       if (receiver) chosen = await chooseSite(receiver, { site, known: await recall(receiver.name, taskId, undefined, site) });
     } catch (err) {
@@ -411,7 +420,8 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
           throw err;
         }
         await sessions.setTaskState(keyOf(profile, bridge), task.id, task.state);
-        return formatTask(profile.name, task, timedOut, { ...(target ? { target } : {}), ...siteMeta(identity) });
+        const note = addressed?.note && !known ? addressed.note : undefined;
+        return formatTask(profile.name, task, timedOut, { ...(target ? { target } : {}), ...siteMeta(identity), ...(note ? { note } : {}) });
       },
       chosen,
     );
@@ -464,7 +474,7 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
         if (input !== undefined && !skill) throw new Error('input needs skill: name the skill the input is for');
         addressed = resolveAddressing(profiles, message, { agent, targetName: target });
         // A site only one agent lists also picks that agent.
-        if (site && !agent && !addressed.target && !addressed.profile.sites.length) {
+        if (site && !agent && !addressed.asked && !addressed.profile.sites.length) {
           const owners = [...profiles.agents.values()].filter((p) => matchSite(site, p.sites));
           if (owners.length === 1) addressed = resolveAddressing(profiles, message, { agent: owners[0]!.name });
         }
@@ -486,10 +496,19 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
         if (known && (known.site ?? undefined) !== bridge.site) known = undefined;
         // A follow-up without a target continues the conversation's earlier routing.
         const previous = addressed.target ? undefined : known;
-        const plan = planRoute(addressed, { card, endpoint: bridge.endpoint });
+        // Per-site metadata follows the site that answers (as confirmed at sign-in), else the chosen one.
+        const answeringHost = identity?.host ?? bridge.site;
+        const answeringSite = answeringHost ? normaliseSite(answeringHost) : undefined;
+        const plan = planRoute(addressed, { card, endpoint: bridge.endpoint, ...(answeringSite ? { site: answeringSite } : {}) });
         for (const note of plan.notes) log(`${profile.name}/${addressed.target?.name}: ${note}; trying the next route`);
+        // Metadata is never replayed from the saved conversation: it is rebuilt from the current
+        // profile for the site that answers now, so one site's values cannot reach another.
+        const previousTarget = previous?.target ? targetFor(profiles, profile, previous.target) : undefined;
+        const previousMetadata = previousTarget
+          ? planRoute({ profile, target: previousTarget, text: '' }, { card, endpoint: bridge.endpoint, ...(answeringSite ? { site: answeringSite } : {}) }).metadata
+          : undefined;
         const entry: Remembered = previous
-          ? { route: previous.route, routing: await routingFor(bridge, previous.routing), ...(previous.target ? { target: previous.target } : {}), metadata: { ...previous.metadata, ...plan.metadata } }
+          ? { route: previous.route, routing: await routingFor(bridge, previous.routing), ...(previous.target ? { target: previous.target } : {}), metadata: { ...previousMetadata, ...plan.metadata } }
           : { route: plan.route, routing: plan.routing, ...(addressed.target ? { target: addressed.target.name } : {}), ...(plan.metadata ? { metadata: plan.metadata } : {}) };
         if (chosen) entry.site = chosen;
 
@@ -497,7 +516,7 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
         // an answer to an interrupted task carries its taskId, and an ended task is never resumed.
         let sendTaskId = taskId;
         let sendContextId = contextId ?? known?.contextId;
-        let note: string | undefined;
+        let note: string | undefined = addressed.note;
         const open = known && currentTask(known);
         if (!taskId && contextId && open && isInterruptedState(open.state)) {
           // The saved state may be stale (answered elsewhere, expired): ask the agent first.
@@ -506,7 +525,7 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
             await sessions.setTaskState(keyOf(profile, bridge), open.id, live.state);
             if (isInterruptedState(live.state)) {
               sendTaskId = open.id;
-              note = `answering task ${open.id}, which is waiting for input (${live.state})`;
+              note = joinNotes(note, `answering task ${open.id}, which is waiting for input (${live.state})`);
             }
           } catch (err) {
             if (isTaskNotFound(err)) await sessions.markLost(keyOf(profile, bridge), open.id, 'the agent no longer knows this task');
@@ -517,7 +536,7 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
         if (ended) {
           sendTaskId = undefined;
           sendContextId = known!.contextId;
-          note = `task ${ended.id} had ended (${ended.state}), so this starts a new task in the same conversation`;
+          note = joinNotes(note, `task ${ended.id} had ended (${ended.state}), so this starts a new task in the same conversation`);
         }
         if (!contextId && !taskId) sendContextId = undefined;
         const metadata = entry.metadata && Object.keys(entry.metadata).length ? entry.metadata : undefined;
@@ -559,7 +578,6 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
             ...(entry.target ? { target: entry.target } : {}),
             route: entry.route,
             routing: entry.routing,
-            ...(entry.metadata && Object.keys(entry.metadata).length ? { metadata: entry.metadata } : {}),
           });
         }
         return formatAskResult(profile.name, result, {
@@ -696,7 +714,7 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
     },
     ({ agent, target }) => {
       let profileName = agent;
-      if (target) {
+      if (target || profiles.agents.get(agent ?? profiles.defaultAgent)?.defaultTarget) {
         try {
           profileName = resolveAddressing(profiles, 'x', { agent, targetName: target }).profile.name;
         } catch (err) {

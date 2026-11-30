@@ -140,6 +140,12 @@ const RawMetadata = z
     }
   }, { message: `must be JSON of at most ${MAX_TARGET_METADATA_BYTES} bytes` });
 
+/** Raw metadata per site (`abc` is short for `abc.atlassian.net`), merged over `metadata` for the site that answers. */
+const SiteMetadata = z
+  .record(z.string().max(253).refine((s) => normaliseSite(s) !== undefined, 'must be a hostname such as abc.atlassian.net'), RawMetadata)
+  .refine((m) => Object.keys(m).length > 0, { message: 'must not be empty' })
+  .refine((m) => Object.keys(m).length <= 20, { message: 'at most 20 sites' });
+
 /** An absolute URI identifying an A2A extension (as declared in agent cards). */
 const extensionUri = z.string().max(500).regex(/^[a-z][a-z0-9+.-]*:\/\/\S+$/i, 'must be an absolute URI');
 
@@ -171,6 +177,8 @@ const TargetSchema = z
       .optional(),
     /** Added to `message.metadata` as-is, whichever route applies. */
     metadata: RawMetadata.optional(),
+    /** Like `metadata`, but only for the named site; merged over it. */
+    siteMetadata: SiteMetadata.optional(),
     /** Defaults to `/<name>` and `@<name>`. */
     aliases: z.array(z.string().regex(ALIAS, 'aliases look like /name or @name (lowercase)')).min(1).max(10).optional(),
     description: z.string().max(300).optional(),
@@ -200,6 +208,13 @@ const ProfileSchema = z
     targets: z.record(z.string(), TargetSchema).optional(),
     /** Raw, non-standard `message.metadata` added to every message for this agent. */
     metadata: RawMetadata.optional(),
+    /** Like `metadata`, but only for the named site; merged over it. */
+    siteMetadata: SiteMetadata.optional(),
+    /**
+     * A target every message to this agent goes to, whatever the message's alias or the
+     * `target` parameter says. Must be one of this agent's targets.
+     */
+    defaultTarget: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/).optional(),
     /**
      * Sites (e.g. Atlassian Cloud sites) to sign in to separately, each with its
      * own credentials. Hostnames; `abc` is short for `abc.atlassian.net`.
@@ -231,6 +246,8 @@ export interface Target {
   extension?: { uri: string; data?: Record<string, unknown> };
   instruction?: string;
   metadata?: Record<string, unknown>;
+  /** Per-site metadata, keyed by normalised hostname. */
+  siteMetadata?: Record<string, Record<string, unknown>>;
   description?: string;
   keepAlias: boolean;
 }
@@ -249,6 +266,10 @@ export interface AgentProfile {
   targets: Target[];
   /** Raw metadata added to every message for this agent. */
   metadata?: Record<string, unknown>;
+  /** Per-site metadata, keyed by normalised hostname. */
+  siteMetadata?: Record<string, Record<string, unknown>>;
+  /** The target every message to this agent is sent to, if set (enforced). */
+  defaultTarget?: string;
   /** Normalised hostnames of the sites signed in to separately; empty for one sign-in. */
   sites: string[];
 }
@@ -295,6 +316,8 @@ export function resolveProfile(name: string, input: ProfileInput): AgentProfile 
     quirks: merged.quirks ?? {},
     forbiddenHint: merged.forbiddenHint,
     ...(merged.metadata ? { metadata: merged.metadata } : {}),
+    ...(merged.siteMetadata ? { siteMetadata: normaliseSiteKeys(`Agent "${name}"`, merged.siteMetadata) } : {}),
+    ...(merged.defaultTarget ? { defaultTarget: merged.defaultTarget } : {}),
     sites: uniqueSites(name, merged.sites ?? []),
     targets: Object.entries(merged.targets ?? {}).map(([targetName, t]) => {
       if (!AGENT_NAME.test(targetName)) {
@@ -308,6 +331,7 @@ export function resolveProfile(name: string, input: ProfileInput): AgentProfile 
         ...(t.extension ? { extension: t.extension } : {}),
         ...(t.instruction ? { instruction: t.instruction } : {}),
         ...(t.metadata ? { metadata: t.metadata } : {}),
+        ...(t.siteMetadata ? { siteMetadata: normaliseSiteKeys(`Target ${name}/${targetName}`, t.siteMetadata) } : {}),
         description: t.description,
         keepAlias: t.keepAlias ?? false,
       };
@@ -320,6 +344,31 @@ function uniqueSites(agent: string, sites: string[]): string[] {
   const duplicate = hosts.find((h, i) => hosts.indexOf(h) !== i);
   if (duplicate) throw new Error(`Agent "${agent}": site ${duplicate} is listed twice`);
   return hosts;
+}
+
+function normaliseSiteKeys(owner: string, bySite: Record<string, Record<string, unknown>>): Record<string, Record<string, unknown>> {
+  const out: Record<string, Record<string, unknown>> = Object.create(null);
+  for (const [site, metadata] of Object.entries(bySite)) {
+    const host = normaliseSite(site)!;
+    if (Object.hasOwn(out, host)) throw new Error(`${owner}: siteMetadata lists ${host} twice`);
+    out[host] = metadata;
+  }
+  return out;
+}
+
+/**
+ * The raw `message.metadata` for a message to `profile` (the agent that receives it), optionally
+ * through `target`, answered by `site`. Later entries win: the agent's metadata, its per-site
+ * metadata, the target's metadata, the target's per-site metadata.
+ */
+export function rawMetadata(profile: AgentProfile, target: Target | undefined, site: string | undefined): Record<string, unknown> {
+  const forSite = (bySite: Record<string, Record<string, unknown>> | undefined) =>
+    site && bySite && Object.hasOwn(bySite, site) ? bySite[site] : undefined;
+  return { ...profile.metadata, ...forSite(profile.siteMetadata), ...target?.metadata, ...forSite(target?.siteMetadata) };
+}
+
+function metadataBytes(m: Record<string, unknown>): number {
+  return Buffer.byteLength(JSON.stringify(m));
 }
 
 function formatIssues(error: z.ZodError): string {
@@ -345,6 +394,56 @@ export function parseProfiles(raw: unknown, source = 'profiles'): Profiles {
       if (target.agent === profile.name) {
         throw new Error(`Invalid ${source}: target ${profile.name}/${target.name} routes to its own agent; omit "agent"`);
       }
+      // Enforcement must not be bypassed by reaching the agent through another agent's target.
+      const routedTo = target.agent ? agents.get(target.agent) : undefined;
+      if (routedTo?.defaultTarget) {
+        throw new Error(
+          `Invalid ${source}: target ${profile.name}/${target.name} routes to agent ${routedTo.name}, which has an enforced default target; address agent ${routedTo.name} directly`,
+        );
+      }
+    }
+    if (profile.defaultTarget && !profile.targets.some((t) => t.name === profile.defaultTarget)) {
+      throw new Error(`Invalid ${source}: default target "${profile.defaultTarget}" of agent ${profile.name} is not one of its targets`);
+    }
+  }
+
+  // Per-site metadata must name a site the receiving agent signs in to (when it lists sites),
+  // and every merge must stay within the metadata size limit.
+  for (const profile of agents.values()) {
+    const checkSites = (owner: string, receiver: AgentProfile, bySite: Record<string, unknown> | undefined) => {
+      for (const site of Object.keys(bySite ?? {})) {
+        if (receiver.sites.length && !receiver.sites.includes(site)) {
+          throw new Error(`Invalid ${source}: ${owner} has siteMetadata for ${site}, which is not one of agent ${receiver.name}'s sites`);
+        }
+      }
+    };
+    checkSites(`agent ${profile.name}`, profile, profile.siteMetadata);
+    const routes: { owner: string; receiver: AgentProfile; target?: Target }[] = [{ owner: `agent ${profile.name}`, receiver: profile }];
+    for (const target of profile.targets) {
+      const receiver = target.agent ? agents.get(target.agent)! : profile;
+      checkSites(`target ${profile.name}/${target.name}`, receiver, target.siteMetadata);
+      routes.push({ owner: `target ${profile.name}/${target.name}`, receiver, target });
+    }
+    for (const { owner, receiver, target } of routes) {
+      const sites = new Set([...Object.keys(receiver.siteMetadata ?? {}), ...Object.keys(target?.siteMetadata ?? {})]);
+      for (const site of [undefined, ...sites]) {
+        if (metadataBytes(rawMetadata(receiver, target, site)) > MAX_TARGET_METADATA_BYTES) {
+          throw new Error(`Invalid ${source}: ${owner}: merged metadata${site ? ` for ${site}` : ''} exceeds ${MAX_TARGET_METADATA_BYTES} bytes`);
+        }
+      }
+    }
+  }
+
+  // Conversations remember a target by name, so a name must identify one target per receiving agent.
+  const reaching = new Map<string, string>();
+  for (const profile of agents.values()) {
+    for (const target of profile.targets) {
+      const key = `${target.agent ?? profile.name}\u0000${target.name}`;
+      const existing = reaching.get(key);
+      if (existing) {
+        throw new Error(`Invalid ${source}: targets ${existing} and ${profile.name}/${target.name} both reach agent ${target.agent ?? profile.name} under the same name; rename one`);
+      }
+      reaching.set(key, `${profile.name}/${target.name}`);
     }
   }
 

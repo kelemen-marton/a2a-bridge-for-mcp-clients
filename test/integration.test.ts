@@ -3,7 +3,7 @@
  * to a real A2A agent built on the official SDK over loopback HTTP.
  */
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it, mock } from 'node:test';
@@ -83,6 +83,32 @@ before(async () => {
         streaming: true,
         auth: { type: 'none' },
         sites: ['alpha.example.com', 'beta.example.com'],
+      },
+      // Every message goes to one target; its metadata differs per site.
+      pinned: {
+        endpoint: { url: agent.openUrl, version: '1.0' },
+        streaming: true,
+        auth: { type: 'none' },
+        sites: ['north.example.com', 'south.example.com'],
+        defaultTarget: 'brain',
+        metadata: { agentId: 'pinned-default' },
+        targets: {
+          brain: {
+            instruction: '@{target} Use the {target} agent: {message}',
+            siteMetadata: { 'south.example.com': { agentId: 'brain-beta' } },
+          },
+          sidekick: {},
+        },
+      },
+      // Its enforced default target is another agent.
+      funnel: { cardUrl: agent.cardUrl, auth: { type: 'none' }, defaultTarget: 'onward', targets: { onward: { agent: 'keyed', aliases: ['/onward'] } } },
+      // Per-site target metadata, without enforcement: follow-ups rebuild it for the answering site.
+      sited: {
+        endpoint: { url: agent.openUrl, version: '1.0' },
+        streaming: true,
+        auth: { type: 'none' },
+        sites: ['east.example.com', 'west.example.com'],
+        targets: { scout: { siteMetadata: { 'east.example.com': { agentId: 'scout-east' }, 'west.example.com': { agentId: 'scout-west' } } } },
       },
       badkey: {
         endpoint: { url: agent.keyedUrl, version: '1.0' },
@@ -210,6 +236,58 @@ describe('protocol v0.3', () => {
 
   it('follows the spec for deltas without the quirk', async () => {
     assert.equal((await ask('v03', 'deltas please')).answer, ' five');
+  });
+});
+
+describe('enforced default target and per-site metadata', () => {
+  it('sends every message to the default target, with the metadata of the site that answers', async () => {
+    const alpha = await ask('pinned', 'status?', { site: 'north.example.com' });
+    assert.equal(alpha.answer, 'Echo: @brain Use the brain agent: status? [agentId=pinned-default]');
+    assert.equal(alpha.meta('target'), 'brain');
+    assert.equal(alpha.meta('route'), 'instruction');
+    const beta = await ask('pinned', 'status?', { site: 'south.example.com' });
+    assert.equal(beta.answer, 'Echo: @brain Use the brain agent: status? [agentId=brain-beta]');
+  });
+
+  it('overrides another target asked for, and says so in the note', async () => {
+    const byParam = await call('ask_agent', { agent: 'pinned', target: 'sidekick', message: 'hi', site: 'south.example.com' });
+    assert.equal(byParam.answer, 'Echo: @brain Use the brain agent: hi [agentId=brain-beta]');
+    assert.equal(byParam.meta('target'), 'brain');
+    assert.match(byParam.meta('note') ?? '', /target "sidekick" was replaced by agent pinned's enforced default target "brain"/);
+    const byAlias = await call('ask_agent', { message: '/sidekick hi', site: 'north.example.com' });
+    assert.equal(byAlias.meta('agent'), 'pinned');
+    assert.equal(byAlias.answer, 'Echo: @brain Use the brain agent: /sidekick hi [agentId=pinned-default]');
+  });
+
+  it('keeps enforcing the default target on follow-ups', async () => {
+    const first = await ask('pinned', 'first', { site: 'south.example.com' });
+    const second = await ask('pinned', 'second', { contextId: first.meta('contextId')! });
+    assert.equal(second.answer, 'Echo: @brain Use the brain agent: second [agentId=brain-beta]');
+    assert.equal(second.meta('site'), 'https://south.example.com');
+  });
+
+  it('follows an enforced default target that is another agent', async () => {
+    const reply = await ask('funnel', 'hi');
+    assert.equal(reply.meta('agent'), 'keyed');
+    assert.equal(reply.meta('route'), 'agent');
+    assert.equal(reply.answer, 'Echo: hi [agentId=keyed-default]');
+  });
+
+  it('rebuilds per-site metadata for follow-ups instead of replaying saved metadata', async () => {
+    const first = await call('ask_agent', { message: '/scout first', site: 'west.example.com' });
+    assert.equal(first.answer, 'Echo: @scout first [agentId=scout-west]');
+    const second = await ask('sited', 'second', { contextId: first.meta('contextId')! });
+    assert.equal(second.answer, 'Echo: second [agentId=scout-west]');
+    assert.equal(second.meta('target'), 'scout');
+    // Saved conversations keep routing, not metadata.
+    const saved = await readFile(config.sessionsFile, 'utf8');
+    assert.doesNotMatch(saved, /scout-west/);
+  });
+
+  it('marks the enforced default target in the ask_agent description', async () => {
+    const { tools } = await client.listTools();
+    const description = tools.find((t) => t.name === 'ask_agent')?.description ?? '';
+    assert.match(description, /- brain \(agent pinned; \/brain, @brain; every message to pinned goes here\)/);
   });
 });
 

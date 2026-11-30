@@ -191,8 +191,10 @@ Profiles live in `~/.config/a2a-bridge-for-mcp-clients/agents.json`. Use `A2A_BR
 | `quirks.streamDeltasWithoutAppend` | For agents that stream text deltas with `append: false` while the artifact is still open. The A2A spec says such chunks replace the text, so without this flag only the last chunk would remain. It's on for Rovo (its preset, or any profile whose endpoint host is `a2a.atlassian.com`) and off for everyone else. When a stream looks like this but the flag is off, the bridge logs a hint and keeps following the spec. |
 | `forbiddenHint` | Advice appended to 403 errors. |
 | `description` | Shown to the model in the tool description. |
-| `targets` | Agents or sub-agents behind this endpoint, each with optional `agent`, `tenant`, `extension`, `instruction`, `metadata`, `aliases`, `keepAlias` and `description`. See [Addressing agents behind an endpoint](#addressing-agents-behind-an-endpoint). |
+| `targets` | Agents or sub-agents behind this endpoint, each with optional `agent`, `tenant`, `extension`, `instruction`, `metadata`, `siteMetadata`, `aliases`, `keepAlias` and `description`. See [Addressing agents behind an endpoint](#addressing-agents-behind-an-endpoint). |
+| `defaultTarget` | A target every message to this agent goes to, whatever alias or `target` the message names. See [Enforced default target](#enforced-default-target). |
 | `metadata` | Raw `message.metadata` added to every message to this agent (non-standard; see [Raw metadata](#raw-metadata)). |
+| `siteMetadata` | Raw metadata for one site only, merged over `metadata`. See [Raw metadata](#raw-metadata). |
 | `sites` | Optional: sites (e.g. `abc.atlassian.net`) to sign in to separately; sites signed in to with `login --site` are added automatically. See [Sites](#sites-which-atlassian-site-answered). |
 
 Secrets never go in the profile file. `clientSecretEnv` and `valueEnv` name environment variables, and those names must start with `A2A_BRIDGE_SECRET_`. That way a hostile profile can't send arbitrary environment secrets to its endpoint.
@@ -268,7 +270,44 @@ A configured route that the card does not advertise is skipped (the log says why
 
 ### Raw metadata
 
-`metadata` on a profile or a target is added to `message.metadata` on every addressed or unaddressed message of that agent, whatever route applies (target values win over profile values). This is a non-standard, last-resort channel for routers that expect fields such as `agentId`; prefer an extension where you control the receiving side.
+`metadata` on a profile or a target is added to `message.metadata` on every addressed or unaddressed message of that agent, whatever route applies. This is a non-standard, last-resort channel for routers that expect fields such as `agentId`; prefer an extension where you control the receiving side.
+
+**Per site.** `siteMetadata` (on a profile or a target) holds metadata for one site at a time, keyed by site (`abc` is short for `abc.atlassian.net`). The keys must be among the agent's `sites` when it lists any. It applies to the site that answers, as confirmed at sign-in, and suits values that differ per installation, such as the ID an app's agent gets on each site:
+
+```json
+"engram": {
+  "metadata": { "agentKey": "engram-agent" },
+  "siteMetadata": {
+    "abc.atlassian.net": { "agentId": "…" },
+    "xyz.atlassian.net": { "agentId": "…" }
+  }
+}
+```
+
+**Merge order**, later values winning: the agent's `metadata`, the agent's `siteMetadata` for the site, the target's `metadata`, the target's `siteMetadata` for the site. A site without an entry gets only the site-independent values. Every merge must fit in 4 KB of JSON; the profile file is rejected otherwise.
+
+Metadata is not saved with conversations: follow-ups rebuild it from the current profile for the site that answers them.
+
+### Enforced default target
+
+`defaultTarget` on a profile names one of its targets. Every message to that agent then goes to that target:
+- **Messages without an alias or `target`** go there too, so its `instruction` and metadata apply to everything sent to the agent.
+- **Another target named** by alias or by the `target` parameter is replaced. The answer's `note:` says so, and the other alias stays part of the message text.
+- **Follow-ups** use it as well. `get_agent_task` and `cancel_agent_task` use it for tasks without saved routing; a task the bridge saved keeps the routing it was created with, since that is where the agent keeps it.
+
+It is per agent: an alias of another agent's target still selects that agent. A target of another agent may not route to an agent with a `defaultTarget` (the profile file is rejected), so the enforcement cannot be bypassed that way. For example, to make every Rovo message go through one Rovo agent:
+
+```json
+"rovo": {
+  "preset": "rovo",
+  "defaultTarget": "engram",
+  "targets": {
+    "engram": { "instruction": "@{target} Use the {target} agent to accomplish the following task: {message}" }
+  }
+}
+```
+
+An instruction is only a request to the receiving agent's model; whether Rovo hands the work to a named agent is up to Rovo.
 
 ### Rules
 
@@ -276,7 +315,8 @@ A configured route that the card does not advertise is skipped (the log says why
 - **Custom aliases** go in `"aliases": ["/mem", "@memory"]`, which replace the defaults.
 - **Unknown `/…` or `@…` prefixes** are sent unchanged, since they may be the receiving agent's own commands.
 - **Aliases are unique across all profiles**, so an alias also selects its agent when `agent` is omitted.
-- **Metadata is sent as-is** (up to 4 KB of JSON per object), so don't put secrets in it; secrets belong in `A2A_BRIDGE_SECRET_*` variables.
+- **Target names are unique per receiving agent**: two targets that reach the same agent (one of its own, one routed to it from another profile) can't share a name, since conversations remember the target by name.
+- **Metadata is sent as-is** (up to 4 KB of JSON per object and per merge), so don't put secrets in it; secrets belong in `A2A_BRIDGE_SECRET_*` variables.
 
 ## How it works
 

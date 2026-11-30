@@ -8,13 +8,13 @@
  *   3. an extension declared in `capabilities.extensions` — A2A extensions
  *   4. a text instruction in the message                  — works with any agent
  *
- * Raw profile/target `metadata` (a non-standard, last-resort custom extension)
- * is added on top, whichever route applies.
+ * Raw profile/target `metadata` (a non-standard, last-resort custom extension),
+ * with its per-site `siteMetadata`, is added on top, whichever route applies.
  */
 import type { Routing } from './a2a.ts';
 import { declaredExtensions, isV1, tenantEndpoint, type AgentCard, type Endpoint } from './card.ts';
 import { sameOrigin } from './http.ts';
-import type { AgentProfile, Profiles, Target } from './profiles.ts';
+import { rawMetadata, type AgentProfile, type Profiles, type Target } from './profiles.ts';
 
 export interface Addressed {
   /** The agent that receives the message (a target's `agent` route already applied). */
@@ -22,6 +22,12 @@ export interface Addressed {
   target?: Target;
   /** The text to send: the alias is removed unless the target keeps it. */
   text: string;
+  /** True when the target is the agent's enforced default target. */
+  enforced?: boolean;
+  /** True when the message asked for a target itself (by alias or `targetName`). */
+  asked?: boolean;
+  /** Set when the agent's enforced default target replaced the target the message asked for. */
+  note?: string;
 }
 
 /** A leading `/name` or `@name` token, followed by whitespace or the end of the message. */
@@ -50,6 +56,8 @@ function receiver(profiles: Profiles, owner: AgentProfile, target: Target): Agen
  * - An explicit `targetName` wins; without `agent` it must be unique across profiles.
  * - Otherwise a leading alias selects a target (and, without `agent`, its agent).
  * - Unknown `/…` or `@…` prefixes are left alone: they may be the agent's own commands.
+ * - An agent with a `defaultTarget` sends every message to that target, whatever the
+ *   alias or `targetName` asked for (the agent itself is still chosen as above).
  */
 export function resolveAddressing(
   profiles: Profiles,
@@ -58,7 +66,44 @@ export function resolveAddressing(
 ): Addressed {
   const fallback = profiles.agents.get(agent ?? profiles.defaultAgent);
   if (!fallback) throw new Error(`Unknown agent "${agent}"`);
+  const chosen = chooseTarget(profiles, message, { agent, targetName });
+  const owner = chosen?.owner ?? fallback;
+  const enforced = owner.defaultTarget ? owner.targets.find((t) => t.name === owner.defaultTarget) : undefined;
+  if (enforced && enforced !== chosen?.target) {
+    // Only the enforced target's own alias is stripped; any other alias stays part of the message.
+    const lead = leadingAlias(message);
+    const text = lead && enforced.aliases.includes(lead.alias) && !enforced.keepAlias ? lead.rest : message;
+    return {
+      profile: receiver(profiles, owner, enforced),
+      target: enforced,
+      enforced: true,
+      ...(chosen ? { asked: true } : {}),
+      text: requireText(text, enforced),
+      ...(chosen ? { note: `target "${chosen.target.name}" was replaced by agent ${owner.name}'s enforced default target "${enforced.name}"` } : {}),
+    };
+  }
+  if (!chosen) return { profile: fallback, text: message };
+  const enforcedToo = enforced === chosen.target ? { enforced: true } : {};
+  return { profile: receiver(profiles, chosen.owner, chosen.target), target: chosen.target, text: chosen.text, asked: true, ...enforcedToo };
+}
 
+/** The configured target named `name` whose messages are received by `profile` (its own, or one routed to it). */
+export function targetFor(profiles: Profiles, profile: AgentProfile, name: string): Target | undefined {
+  const own = profile.targets.find((t) => t.name === name && !t.agent);
+  if (own) return own;
+  for (const owner of profiles.agents.values()) {
+    const routed = owner.targets.find((t) => t.name === name && t.agent === profile.name);
+    if (routed) return routed;
+  }
+  return undefined;
+}
+
+/** The target a message asks for, by `targetName` or a leading alias, with the agent that owns it. */
+function chooseTarget(
+  profiles: Profiles,
+  message: string,
+  { agent, targetName }: { agent?: string; targetName?: string },
+): { owner: AgentProfile; target: Target; text: string } | undefined {
   if (targetName) {
     const found = findTarget(profiles, agent, (t) => t.name === targetName);
     if (found.length === 0) throw new Error(`Unknown target "${targetName}"${agent ? ` for agent "${agent}"` : ''}`);
@@ -69,7 +114,7 @@ export function resolveAddressing(
     // A leading alias of the same target is redundant; drop it the same way.
     const lead = leadingAlias(message);
     const text = lead && target.aliases.includes(lead.alias) && !target.keepAlias ? lead.rest : message;
-    return { profile: receiver(profiles, profile, target), target, text: requireText(text, target) };
+    return { owner: profile, target, text: requireText(text, target) };
   }
 
   const lead = leadingAlias(message);
@@ -77,14 +122,10 @@ export function resolveAddressing(
     const found = findTarget(profiles, agent, (t) => t.aliases.includes(lead.alias));
     if (found.length === 1) {
       const { profile, target } = found[0]!;
-      return {
-        profile: receiver(profiles, profile, target),
-        target,
-        text: requireText(target.keepAlias ? message : lead.rest, target),
-      };
+      return { owner: profile, target, text: requireText(target.keepAlias ? message : lead.rest, target) };
     }
   }
-  return { profile: fallback, text: message };
+  return undefined;
 }
 
 function requireText(text: string, target: Target): string {
@@ -117,16 +158,17 @@ export function renderInstruction(template: string, target: string, message: str
  * Picks the route for an addressed message from what the receiving agent
  * advertises. `card` is undefined for profiles with an explicit endpoint:
  * then a configured `tenant` (v1.0) is trusted as is, while an extension,
- * which must be declared, is not used.
+ * which must be declared, is not used. `site` (the hostname that answers)
+ * selects per-site metadata.
  */
 export function planRoute(
   addressed: Addressed,
-  { card, endpoint }: { card: AgentCard | undefined; endpoint: Endpoint },
+  { card, endpoint, site }: { card: AgentCard | undefined; endpoint: Endpoint; site?: string },
 ): RoutePlan {
   const { profile, target, text } = addressed;
   const notes: string[] = [];
-  // Raw metadata: the receiving agent's profile, then the target's (target wins on conflicts).
-  const raw = { ...profile.metadata, ...target?.metadata };
+  // Raw metadata: the receiving agent's, then the target's (target wins), each with its per-site part.
+  const raw = rawMetadata(profile, target, site);
   const finish = (plan: Omit<RoutePlan, 'notes' | 'metadata'>, extensionData: Record<string, unknown> = {}): RoutePlan => {
     const metadata = { ...extensionData, ...raw };
     return { ...plan, notes, ...(Object.keys(metadata).length ? { metadata } : {}) };

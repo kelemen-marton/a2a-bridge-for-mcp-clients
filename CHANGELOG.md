@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `A2A_BRIDGE_LOG_PAYLOADS=1` logs every JSON-RPC request sent to an agent (method, endpoint, routing headers and params, including message text and metadata) to stderr, one line per request, capped at 64 KB. Credentials are never logged. Off by default.
+
 ## [0.2.3] - 2026-11-30
 
 ### Added

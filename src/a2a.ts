@@ -585,6 +585,8 @@ export interface A2AClientOptions {
   label?: string;
   /** Retry behaviour (tests shorten the waits). */
   retry?: Partial<RetryPolicy>;
+  /** Log each JSON-RPC request (method, endpoint, routing headers, params), never credentials. */
+  logPayloads?: boolean;
 }
 
 export class A2AClient {
@@ -597,6 +599,7 @@ export class A2AClient {
   readonly #quirks: Quirks;
   readonly #label: string;
   readonly #retry: RetryPolicy;
+  readonly #logPayloads: boolean;
   #nextId = 1;
   #hintedDeltas = false;
 
@@ -613,6 +616,7 @@ export class A2AClient {
     this.#quirks = opts.quirks ?? {};
     this.#label = opts.label ?? endpoint.url;
     this.#retry = { ...DEFAULT_RETRY, ...opts.retry };
+    this.#logPayloads = opts.logPayloads ?? false;
   }
 
   async sendMessage(msg: OutgoingMessage, routing: Routing = {}): Promise<SendResult> {
@@ -756,6 +760,7 @@ export class A2AClient {
     routing: Routing,
   ): Promise<Response> {
     const target = this.#target(params, routing);
+    if (this.#logPayloads) log(payloadLine(this.#label, method, target));
     // Reading or cancelling a task is safe to repeat; sending a message is retried only on 429.
     const idempotent = [this.#methods.get, this.#methods.cancel, this.#methods.extendedCard, this.#methods.subscribe].includes(method);
     const post = (credentials: Record<string, string>): Promise<Response> =>
@@ -829,6 +834,33 @@ export class A2AClient {
       signal,
     });
   }
+}
+
+/** The URL without its query or fragment, which some gateways use for keys. */
+function withoutQuery(url: string): string {
+  try {
+    const u = new URL(url);
+    return `${u.origin}${u.pathname}${u.search || u.hash ? '?…' : ''}`;
+  } catch {
+    return '(unparseable URL)';
+  }
+}
+
+/** At most this much of one logged request, so a large data part cannot flood the log. */
+export const PAYLOAD_LOG_LIMIT = 64 * 1024;
+
+/**
+ * One log line for an outgoing request. Only the routing headers (extensions) are
+ * included: credentials are added later, from a separate set, and never reach here.
+ */
+export function payloadLine(
+  label: string,
+  method: string,
+  target: { url: string; params: Record<string, unknown>; headers: Record<string, string> },
+): string {
+  const json = JSON.stringify({ method, url: withoutQuery(target.url), headers: target.headers, params: target.params });
+  const body = json.length > PAYLOAD_LOG_LIMIT ? `${json.slice(0, PAYLOAD_LOG_LIMIT)}… (${json.length - PAYLOAD_LOG_LIMIT} more characters)` : json;
+  return `${label} request: ${body}`;
 }
 
 function tryParse(text: string, url: string): JsonRpcResponse | undefined {

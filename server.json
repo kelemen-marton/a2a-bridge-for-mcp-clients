@@ -87,6 +87,12 @@
           "description": "File for saved conversations. Default _sessions.json in the credentials directory.",
           "format": "filepath",
           "isRequired": false
+        },
+        {
+          "name": "A2A_BRIDGE_LOG_PAYLOADS",
+          "description": "Set to 1 to log every request sent to an agent (message text and metadata, never credentials) to stderr. Off by default.",
+          "format": "boolean",
+          "isRequired": false
         }
       ]
     }

@@ -253,6 +253,7 @@ export async function connect(
     quirks,
     label: site ? `${profile.name}@${site}` : profile.name,
     ...(headers ? { headers } : {}),
+    ...(config.logPayloads ? { logPayloads: true } : {}),
   });
   log(
     `${profile.name}${site ? `@${site}` : ''}: ${card.name ?? 'agent'} at ${endpoint.url} (A2A ${endpoint.version}, ` +

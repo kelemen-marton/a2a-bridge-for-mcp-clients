@@ -19,6 +19,8 @@ export interface Config {
   cardTtlMs: number;
   /** The conversations this client started, kept across restarts. */
   sessionsFile: string;
+  /** Log every JSON-RPC request sent to an agent (method, endpoint, params; never credentials). Off by default. */
+  logPayloads: boolean;
 }
 
 function positiveInt(env: NodeJS.ProcessEnv, name: string, fallback: number, max = Number.MAX_SAFE_INTEGER): number {
@@ -29,6 +31,13 @@ function positiveInt(env: NodeJS.ProcessEnv, name: string, fallback: number, max
     throw new Error(`${name} must be a positive integer${max < Number.MAX_SAFE_INTEGER ? ` <= ${max}` : ''}, got "${raw}"`);
   }
   return value;
+}
+
+function flag(env: NodeJS.ProcessEnv, name: string): boolean {
+  const raw = (env[name] ?? '').trim().toLowerCase();
+  if (raw === '' || raw === '0' || raw === 'false' || raw === 'no' || raw === 'off') return false;
+  if (raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on') return true;
+  throw new Error(`${name} must be 1/true/yes/on or 0/false/no/off, got "${env[name]}"`);
 }
 
 export function configDir(env: NodeJS.ProcessEnv = process.env): string {
@@ -48,6 +57,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     cardTtlMs: positiveInt(env, 'A2A_BRIDGE_CARD_TTL_MS', 3_600_000),
     // In the private credentials directory; `_` keeps it apart from agent names.
     sessionsFile: env['A2A_BRIDGE_SESSIONS_FILE'] || join(credentialsDir, '_sessions.json'),
+    logPayloads: flag(env, 'A2A_BRIDGE_LOG_PAYLOADS'),
   };
 }
 

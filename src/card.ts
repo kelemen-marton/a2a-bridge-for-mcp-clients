@@ -19,6 +19,12 @@ export interface Endpoint {
    * to that interface (spec §8.3.2); it routes to one agent behind a shared endpoint.
    */
   tenant?: string;
+  /**
+   * `mcp-tools`: the URL is an MCP server whose tools implement the A2A methods,
+   * so only message text, contextId and taskId reach the agent (no tenant,
+   * extension headers or data parts). Absent: A2A JSON-RPC over HTTP.
+   */
+  transport?: 'mcp-tools';
 }
 
 interface AuthorizationCodeFlow {

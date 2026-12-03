@@ -739,7 +739,7 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
           answer: wrapUntrusted(describeSkills(catalog), SKILLS_NOTE),
           meta: [
             `agent: ${profile.name}`,
-            `protocol: A2A ${endpoint.version}`,
+            `protocol: A2A ${endpoint.version}${endpoint.transport === 'mcp-tools' ? ' over MCP tools' : ''}`,
             `skills: ${catalog.length}`,
             `structured input: ${typed ? `yes (${MEDIA_TYPE_SCHEMAS})` : 'no'}`,
           ].join('\n'),

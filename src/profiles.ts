@@ -7,6 +7,7 @@
 import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
 import { assertSecureUrl } from './http.ts';
+import { A2A_METHODS, TOOL_NAME, toolNames, type ToolMap } from './mcp-tools.ts';
 import { normaliseSite, sampleEndpoint } from './sites.ts';
 
 export const DEFAULT_AGENT = 'rovo';
@@ -187,6 +188,30 @@ const TargetSchema = z
   })
   .strict();
 
+/** Tool name fragments: letters, digits, `_`, `-` and `.`, as in MCP tool names. */
+const toolAffix = z.string().regex(/^[A-Za-z0-9_.-]{0,100}$/, 'may contain only letters, digits, _, - and .');
+
+/**
+ * A2A carried over MCP tools: a remote MCP server whose tools implement the A2A
+ * methods (e.g. a Forge app exposing them as `rovo:mcp` tools). Polling only.
+ */
+const McpToolsSchema = z
+  .object({
+    /** The MCP server (Streamable HTTP). */
+    url: secureUrl,
+    /** A2A version of the objects the tools return. */
+    version: z.enum(['1.0', '1.1']).optional(),
+    /** Default tool names are `<toolPrefix><stem><toolSuffix>`, e.g. `my-app-send-message_development`. */
+    toolPrefix: toolAffix.optional(),
+    toolSuffix: toolAffix.optional(),
+    /** Explicit tool names per A2A method, overriding the defaults. */
+    tools: z
+      .object(Object.fromEntries(A2A_METHODS.map((m) => [m, z.string().regex(TOOL_NAME, 'must be an MCP tool name').optional()])) as Record<(typeof A2A_METHODS)[number], z.ZodOptional<z.ZodString>>)
+      .strict()
+      .optional(),
+  })
+  .strict();
+
 const ProfileSchema = z
   .object({
     preset: z.enum(['rovo']).optional(),
@@ -198,6 +223,8 @@ const ProfileSchema = z
       .object({ url: z.string().refine((u) => secureUrl.safeParse(sampleEndpoint(u)).success, 'must be an https URL (http only for loopback hosts); {site} and {cloudId} may be used'), version: z.enum(['0.3', '1.0', '1.1']) })
       .strict()
       .optional(),
+    /** Instead of `cardUrl`/`endpoint`: reach the agent through an MCP server's tools. */
+    mcpTools: McpToolsSchema.optional(),
     /** Overrides the card's `capabilities.streaming`. */
     streaming: z.boolean().optional(),
     auth: Auth.optional(),
@@ -259,6 +286,8 @@ export interface AgentProfile {
   description?: string;
   cardUrl?: string;
   endpoint?: { url: string; version: '0.3' | '1.0' | '1.1' };
+  /** Set when the agent is reached through an MCP server's tools instead of A2A over HTTP. */
+  mcpTools?: { url: string; version: '1.0' | '1.1'; tools: ToolMap };
   streaming?: boolean;
   auth: AuthConfig;
   quirks: { streamDeltasWithoutAppend?: boolean };
@@ -303,14 +332,21 @@ export function resolveProfile(name: string, input: ProfileInput): AgentProfile 
     quirks: { ...preset.quirks, ...input.quirks },
     auth: input.auth ?? preset.auth,
   };
-  if (!merged.cardUrl && !merged.endpoint) {
-    throw new Error(`Agent "${name}": set cardUrl, endpoint or a preset`);
+  if (merged.mcpTools) {
+    if (merged.cardUrl || merged.endpoint) throw new Error(`Agent "${name}": mcpTools replaces cardUrl and endpoint; set only one of them`);
+    if (merged.streaming) throw new Error(`Agent "${name}": streaming is not available over MCP tools`);
+  } else if (!merged.cardUrl && !merged.endpoint) {
+    throw new Error(`Agent "${name}": set cardUrl, endpoint, mcpTools or a preset`);
   }
+  const mcp = merged.mcpTools;
   return {
     name,
     description: merged.description,
     cardUrl: merged.cardUrl,
     endpoint: merged.endpoint,
+    ...(mcp
+      ? { mcpTools: { url: mcp.url, version: mcp.version ?? '1.0', tools: toolNames(mcp.toolPrefix, mcp.toolSuffix, mcp.tools) } }
+      : {}),
     streaming: merged.streaming,
     auth: merged.auth ?? { type: 'oauth' },
     quirks: merged.quirks ?? {},

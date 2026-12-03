@@ -1,11 +1,12 @@
-/** Wires one agent profile (and site) to card discovery, authentication and an A2A client. */
+/** Wires one agent profile (and site) to card discovery, authentication and an A2A client (or MCP tools). */
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { A2AClient, JsonRpcError, type Quirks } from './a2a.ts';
+import { A2AClient, JsonRpcError, type AgentClient, type Quirks } from './a2a.ts';
 import { advertisesExtendedCard, fetchAgentCard, mergeCards, oauthHints, selectEndpoint, type AgentCard, type Endpoint } from './card.ts';
 import { credentialsFile, type Config } from './config.ts';
 import { assertNoDowngrade, assertSecureUrl, errorMessage, HttpError, type FetchFn } from './http.ts';
 import { log } from './log.ts';
+import { McpToolError, McpToolsClient } from './mcp-tools.ts';
 import { configuredAuthServer, discoverAuthServer, OAuthSession } from './oauth.ts';
 import { readSecret, ROVO_HOST, type AgentProfile, type Profiles } from './profiles.ts';
 import { atlassianTokenSites, fillEndpoint, identifySite, isAtlassianIssuer, lookupCloudId, normaliseSite, SiteMismatchError, type SiteIdentity } from './sites.ts';
@@ -17,12 +18,12 @@ export interface Bridge {
   site?: string;
   card: AgentCard;
   endpoint: Endpoint;
-  /** Whether ask_agent streams (card capability, unless the profile overrides it). */
+  /** Whether ask_agent streams (card capability, unless the profile overrides it; never over MCP tools). */
   streaming: boolean;
   quirks: Quirks;
   /** Present for OAuth agents. */
   oauth?: OAuthSession;
-  client: A2AClient;
+  client: AgentClient;
   /**
    * Which site the current sign-in belongs to (may sign in first). Throws when
    * it is not the configured site, after dropping the wrong tokens.
@@ -198,12 +199,19 @@ export async function connect(
 ): Promise<Bridge> {
   if (site && !profile.sites.includes(site)) throw new Error(`Agent "${profile.name}" has no site ${site}`);
   const card: AgentCard = profile.cardUrl ? await fetchAgentCard(profile.cardUrl, fetchFn) : {};
-  // A per-site endpoint ({site}/{cloudId}) is filled for this site.
-  const endpoint = profile.endpoint ? { ...profile.endpoint, url: await fillEndpoint(profile.endpoint.url, site, fetchFn) } : selectEndpoint(card);
-  assertSecureUrl(endpoint.url, `A2A endpoint of "${profile.name}"`);
+  const { mcpTools } = profile;
+  // A per-site endpoint ({site}/{cloudId}) is filled for this site. Over MCP tools, the endpoint is the MCP server.
+  const endpoint = mcpTools
+    ? { url: mcpTools.url, version: mcpTools.version, transport: 'mcp-tools' as const }
+    : profile.endpoint
+      ? { ...profile.endpoint, url: await fillEndpoint(profile.endpoint.url, site, fetchFn) }
+      : selectEndpoint(card);
+  assertSecureUrl(endpoint.url, `${mcpTools ? 'MCP server' : 'A2A endpoint'} of "${profile.name}"`);
   // An endpoint from an HTTPS card must be HTTPS too (no cleartext loopback).
   if (!profile.endpoint && profile.cardUrl) assertNoDowngrade(endpoint.url, profile.cardUrl, `A2A endpoint of "${profile.name}"`);
-  const streaming = profile.streaming ?? card.capabilities?.streaming === true;
+  // Tool calls are request/response: nothing to stream.
+  const canStream = !mcpTools;
+  const streaming = canStream && (profile.streaming ?? card.capabilities?.streaming === true);
   const quirks = resolveQuirks(profile, endpoint);
 
   let oauth: OAuthSession | undefined;
@@ -247,17 +255,20 @@ export async function connect(
     headers = { [auth.name]: readSecret(auth.valueEnv, env) };
   }
 
-  const client = new A2AClient(endpoint, oauth, {
+  const clientOptions = {
     fetchFn,
     requestTimeoutMs: config.requestTimeoutMs,
-    quirks,
     label: site ? `${profile.name}@${site}` : profile.name,
     ...(headers ? { headers } : {}),
     ...(config.logPayloads ? { logPayloads: true } : {}),
-  });
+  };
+  const client: AgentClient = mcpTools
+    ? new McpToolsClient(endpoint, mcpTools.tools, oauth, clientOptions)
+    : new A2AClient(endpoint, oauth, { ...clientOptions, quirks });
   log(
-    `${profile.name}${site ? `@${site}` : ''}: ${card.name ?? 'agent'} at ${endpoint.url} (A2A ${endpoint.version}, ` +
-      `${streaming ? 'streaming' : 'polling'}, auth ${auth.type}${quirks.streamDeltasWithoutAppend ? ', delta quirk' : ''})`,
+    `${profile.name}${site ? `@${site}` : ''}: ${card.name ?? 'agent'} at ${endpoint.url} (A2A ${endpoint.version}` +
+      `${mcpTools ? ' over MCP tools' : ''}, ${streaming ? 'streaming' : 'polling'}, auth ${auth.type}` +
+      `${quirks.streamDeltasWithoutAppend && !mcpTools ? ', delta quirk' : ''})`,
   );
 
   /**
@@ -266,9 +277,10 @@ export async function connect(
    *   1. the profile's `cardUrl`, fetched publicly (already in `card`);
    *   2. without one, `<endpoint>/.well-known/agent-card.json` with the
    *      agent's credentials (e.g. a Forge apiRoute GET route, which always
-   *      needs a token);
+   *      needs a token); not over MCP tools;
    *   3. the authenticated extended card (`GetExtendedAgentCard`), when the
-   *      card so far advertises it, or when there is no card at all.
+   *      card so far advertises it, or when there is no card at all (over
+   *      MCP tools: always, from the card tool).
    * Cards from 2 and 3 contribute skills, capabilities and descriptions only:
    * endpoints and security schemes come from the profile or the public card.
    * An HTTP or JSON-RPC error answer means that card does not exist; any
@@ -277,13 +289,14 @@ export async function connect(
    */
   let resolving: Promise<AgentCard | undefined> | undefined;
   let fetchedValue: AgentCard | undefined;
-  const isNoCard = (err: unknown): boolean => err instanceof HttpError || err instanceof JsonRpcError;
+  // A JSON-RPC error includes A2A and MCP errors from tools; a failed card tool means no card either.
+  const isNoCard = (err: unknown): boolean => err instanceof HttpError || err instanceof JsonRpcError || err instanceof McpToolError;
   const fetchCards = (): Promise<AgentCard | undefined> => {
     resolving ??= (async () => {
       const asCard = (raw: unknown): AgentCard | undefined =>
         typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? (raw as AgentCard) : undefined;
       let fetched: AgentCard | undefined;
-      if (!profile.cardUrl) {
+      if (!profile.cardUrl && client.getEndpointCard) {
         try {
           fetched = asCard(await client.getEndpointCard());
         } catch (err) {
@@ -292,7 +305,7 @@ export async function connect(
         }
       }
       const known = mergeCards(card, fetched);
-      const wanted = advertisesExtendedCard(known) || (!profile.cardUrl && !fetched && auth.type !== 'none');
+      const wanted = advertisesExtendedCard(known) || (!profile.cardUrl && !fetched && (auth.type !== 'none' || Boolean(mcpTools)));
       if (wanted) {
         try {
           const extended = asCard(await client.getExtendedCard());
@@ -315,7 +328,7 @@ export async function connect(
     return {
       card: effective,
       hasCard: Boolean(profile.cardUrl) || fetched !== undefined,
-      streaming: profile.streaming ?? (fetched ? effective.capabilities?.streaming === true : streaming),
+      streaming: canStream && (profile.streaming ?? (fetched ? effective.capabilities?.streaming === true : streaming)),
     };
   };
 

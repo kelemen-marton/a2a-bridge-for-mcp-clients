@@ -70,7 +70,7 @@ describe('profiles', () => {
     ['unknown keys', { agents: { a: { cardUrl: 'https://x', script: 'rm -rf /' } } }, /script|Unrecognized/i],
     ['bad agent names', { agents: { '../escape': { cardUrl: 'https://x' } } }, /agent names/],
     ['unknown default', { default: 'nope', agents: { a: { cardUrl: 'https://x' } } }, /default agent "nope"/],
-    ['no card or endpoint', { agents: { a: { description: 'x' } } }, /set cardUrl, endpoint or a preset/],
+    ['no card or endpoint', { agents: { a: { description: 'x' } } }, /set cardUrl, endpoint, mcpTools or a preset/],
     ['no agents', { agents: {} }, /no agents/],
   ];
   for (const [label, raw, pattern] of invalid) {

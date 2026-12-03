@@ -178,6 +178,13 @@ export function planRoute(
   // 1. own card/URL: already resolved to another profile.
   if (target.agent) return finish({ route: 'agent', routing: {}, text });
 
+  // Tool calls carry only the message text and ids: no tenant, no extension headers.
+  if (endpoint.transport === 'mcp-tools') {
+    if (target.tenant) notes.push('tenant routing cannot be carried over MCP tools');
+    if (target.extension) notes.push(`extension ${target.extension.uri} cannot be activated over MCP tools`);
+    return finish({ route: 'instruction', routing: {}, text: renderInstruction(target.instruction ?? DEFAULT_INSTRUCTION, target.name, text) });
+  }
+
   // 2. tenant: declared on the card, by the configured value or the target's name.
   if (isV1(endpoint.version)) {
     const wanted = target.tenant ?? target.name;

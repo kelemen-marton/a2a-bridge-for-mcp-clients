@@ -284,7 +284,7 @@ export function normaliseSendResult(raw: unknown): SendResult {
 }
 
 /** GetTask/CancelTask return a bare Task, but tolerate a `{task}` wrapper too. */
-function unwrapTask(raw: unknown): NormalisedTask {
+export function unwrapTask(raw: unknown): NormalisedTask {
   return normaliseTask(isObject(raw) && isObject(raw['task']) ? raw['task'] : raw);
 }
 
@@ -589,7 +589,27 @@ export interface A2AClientOptions {
   logPayloads?: boolean;
 }
 
-export class A2AClient {
+/**
+ * What the rest of the bridge needs from a connection to an agent: A2A
+ * JSON-RPC over HTTP (`A2AClient`), or A2A carried over MCP tools
+ * (`McpToolsClient`, polling only).
+ */
+export interface AgentClient {
+  readonly endpoint: Endpoint;
+  sendMessage(msg: OutgoingMessage, routing?: Routing): Promise<SendResult>;
+  streamMessage(msg: OutgoingMessage, opts: { timeoutMs: number; routing?: Routing }): Promise<AskResult>;
+  resubscribe?(taskId: string, opts: { timeoutMs: number; routing?: Routing }): Promise<AskResult>;
+  getTask(id: string, routing?: Routing, opts?: { timeoutMs?: number }): Promise<NormalisedTask>;
+  cancelTask(id: string, routing?: Routing): Promise<NormalisedTask>;
+  /** The authenticated (extended) agent card. */
+  getExtendedCard(routing?: Routing): Promise<unknown>;
+  /** A card served next to the endpoint, behind the same sign-in; absent when the transport has none. */
+  getEndpointCard?(): Promise<unknown>;
+  /** Where `getEndpointCard` looks, for log messages. */
+  readonly endpointCardUrl?: string;
+}
+
+export class A2AClient implements AgentClient {
   readonly endpoint: Endpoint;
   readonly #auth: TokenProvider | undefined;
   readonly #headers: Record<string, string>;

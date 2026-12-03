@@ -189,7 +189,9 @@ export function planSkill(
   const id = info?.id ?? skill;
 
   if (info?.input && input !== undefined) {
-    if (isV1(endpoint.version)) {
+    if (endpoint.transport === 'mcp-tools') {
+      notes.push('typed input cannot be sent over MCP tools, so it is sent as text');
+    } else if (isV1(endpoint.version)) {
       return {
         mode: 'typed',
         skill: id,
@@ -201,8 +203,9 @@ export function planSkill(
         acceptedOutputModes: info.output ? [info.output.mediaType] : [],
         notes,
       };
+    } else {
+      notes.push(`typed input needs A2A v1.0 or later, but the agent speaks v${endpoint.version}`);
     }
-    notes.push(`typed input needs A2A v1.0 or later, but the agent speaks v${endpoint.version}`);
   } else if (info?.input) {
     notes.push(`skill "${id}" accepts structured input (${info.input.mediaType}); pass input to send it typed`);
   }

@@ -176,6 +176,16 @@ Profiles live in `~/.config/a2a-bridge-for-mcp-clients/agents.json`. Use `A2A_BR
         "scopes": ["read:agent:custom", "read:forge-app:jira", "offline_access"],
         "authorizeParams": { "audience": "api.atlassian.com", "prompt": "consent" }
       }
+    },
+
+    "forge-tools": {
+      "description": "A Forge app that exposes A2A methods as rovo:mcp tools",
+      "mcpTools": {
+        "url": "https://mcp.atlassian.com/forge/<app-id>",
+        "toolPrefix": "my-app-",
+        "toolSuffix": "_development"
+      },
+      "sites": ["abc.atlassian.net"]
     }
   }
 }
@@ -186,6 +196,7 @@ Profiles live in `~/.config/a2a-bridge-for-mcp-clients/agents.json`. Use `A2A_BR
 | `preset` | `"rovo"` fills in Rovo's card, auth, quirk and hints. Other fields override it. |
 | `cardUrl` | The agent card. It supplies the endpoint, protocol version, streaming support and OAuth hints. |
 | `endpoint` | `{ url, version }` for agents without a public card. Overrides the card. The URL may contain `{site}` and `{cloudId}`, filled per site (see the `forge-app` example). |
+| `mcpTools` | Instead of `cardUrl` and `endpoint`: reach the agent through a remote MCP server whose tools implement the A2A methods. `{ url, toolPrefix?, toolSuffix?, tools?, version? }`; see [A2A over MCP tools](#a2a-over-mcp-tools). |
 | `streaming` | Overrides the card's streaming capability. |
 | `auth` | Defaults to `{ "type": "oauth" }` (discovery + dynamic client registration). Options: `oauth` with optional `clientId`/`clientSecretEnv` (pre-registered client), `authorizationEndpoint` + `tokenEndpoint` (skips discovery), `scopes`, `issuer`, `resource`, `authorizeParams`, `redirectUri` (see [Callback URLs](#callback-urls)); `header` (`name` + `valueEnv`); `none`. |
 | `quirks.streamDeltasWithoutAppend` | For agents that stream text deltas with `append: false` while the artifact is still open. The A2A spec says such chunks replace the text, so without this flag only the last chunk would remain. It's on for Rovo (its preset, or any profile whose endpoint host is `a2a.atlassian.com`) and off for everyone else. When a stream looks like this but the flag is off, the bridge logs a hint and keeps following the spec. |
@@ -223,6 +234,24 @@ Forge app REST APIs are called with a pre-registered 3LO client (there is no dyn
 4. **Sign in per site:** `a2a-bridge login forge-app --site abc.atlassian.net`, choosing that site on the consent screen. `offline_access` gives a refresh token; the bridge refreshes (and rotates) it on its own afterwards.
 
 `audience=api.atlassian.com` and `prompt=consent` in `authorizeParams` are required by Atlassian's 3LO. Not yet verified against a live Forge app: which callback forms the developer console accepts, and whether these tokens name their site the way Rovo's do (if not, the configured site is shown as a label but not checked against the token).
+
+#### A2A over MCP tools
+
+Some agents can't be reached with A2A JSON-RPC over HTTP, but sit behind a remote MCP server whose tools implement the A2A methods. A Forge app, for example, can expose A2A methods as `rovo:mcp` tools at `https://mcp.atlassian.com/forge/<app-id>`; that needs no developer-console app or client secret, only standard MCP authorization. With `mcpTools` in a profile, the bridge runs its usual A2A flow (send, poll, answer an input-required task, cancel, read the card) by calling those tools:
+
+| A2A method | Default tool name | Arguments | Tool result |
+| --- | --- | --- | --- |
+| `SendMessage` | `<toolPrefix>send-message<toolSuffix>` | `message` (text), `contextId`, `taskId` (to answer a task that needs input) | `{ "task": <Task> }` (or `{ "message": <Message> }`) |
+| `GetTask` | `<toolPrefix>get-task<toolSuffix>` | `taskId` | the Task |
+| `CancelTask` | `<toolPrefix>cancel-task<toolSuffix>` | `taskId` | the Task |
+| `GetExtendedAgentCard` | `<toolPrefix>describe<toolSuffix>` | none | the AgentCard |
+
+- **Tool names.** Gateways often add an app prefix and an environment suffix (`_development`). `toolPrefix` and `toolSuffix` (letters, digits, `_`, `-`, `.`) build the defaults above; `tools` names any of them explicitly, e.g. `"tools": { "GetExtendedAgentCard": "my-app-agent-card" }`. When a tool is missing, the error lists the tools the server does offer.
+- **Results.** A tool returns its A2A object (v1.0 by default; `"version": "1.1"` for 1.1 objects) as JSON text or as `structuredContent`. A gateway's wrapping as `{"content": "<the object as a JSON string>"}` is unwrapped, as Atlassian's Forge gateway adds it. Errors come back as `{ "error": { "code": "TASK_NOT_FOUND", "message": "…" } }`; A2A's error names (`TASK_NOT_FOUND`, `TASK_NOT_CANCELABLE`, `UNSUPPORTED_OPERATION`, …) are treated like the matching JSON-RPC errors, so a task the agent no longer knows is marked lost in [saved conversations](#conversations-and-task-lifecycle). Other codes (an agent's own, such as `TASK_ENDED`) are shown as they are.
+- **Polling only.** A tool call is one request and one response, so there is no streaming (`streaming: true` is rejected) and no MCP task to wait on: the send tool should return the task at once and do the work in the background.
+- **Only text and ids reach the agent.** Tool arguments carry no `tenant`, `A2A-Extensions` header or data part, so [targets](#addressing-agents-behind-an-endpoint) fall back to their text instruction, typed skill input is sent as text, and `metadata` is sent only when the send tool's input schema declares a `metadata` argument (tools usually refuse unknown arguments). The bridge logs each of these once.
+- **Sign-in.** `auth` defaults to OAuth with discovery: the MCP server answers `401` with `WWW-Authenticate: Bearer resource_metadata=…`, its protected-resource metadata names the authorization server, and the bridge registers a client dynamically. `a2a-bridge login forge-tools --site abc.atlassian.net` signs in; pick the site on the consent screen. The scopes requested are the ones the protected-resource metadata lists, unless `auth.scopes` names others.
+- **MCP.** The bridge speaks MCP over Streamable HTTP (JSON or SSE responses), keeps one MCP session per connection and starts a new one when the server drops it. Requests never follow redirects, responses are size-limited, and a 401 renews the token once, as for A2A endpoints.
 
 #### Callback URLs
 
@@ -320,7 +349,7 @@ An instruction is only a request to the receiving agent's model; whether Rovo ha
 
 ## How it works
 
-1. **Endpoint.** Reads the agent card, or the profile's `endpoint`, to pick the JSON-RPC endpoint and the protocol version (v0.3, v1.0 or v1.1; later 1.x minors are spoken as 1.1). For v1.1 it sends `A2A-Version: 1.1`, reads the task `timeline` when there is no `history`, uses `generation` to tell task snapshots apart, records `messageUpdate` events, reports a `StreamError` as a failure, and skips stream payloads it does not know.
+1. **Endpoint.** Reads the agent card, or the profile's `endpoint`, to pick the JSON-RPC endpoint and the protocol version (or, with `mcpTools`, calls an MCP server's tools instead; see [A2A over MCP tools](#a2a-over-mcp-tools)) (v0.3, v1.0 or v1.1; later 1.x minors are spoken as 1.1). For v1.1 it sends `A2A-Version: 1.1`, reads the task `timeline` when there is no `history`, uses `generation` to tell task snapshots apart, records `messageUpdate` events, reports a `StreamError` as a failure, and skips stream payloads it does not know.
 2. **OAuth discovery.** For OAuth agents, it reads RFC 9728 protected-resource metadata, then RFC 8414 authorization-server metadata, checking the issuer and resource. If that metadata is missing, it falls back to the card's `securitySchemes` and its DCR extension. A profile can also set the OAuth endpoints directly.
 3. **Sign-in.** Registers a public client via dynamic client registration, unless the profile names a pre-registered client. Then it runs authorization code + PKCE (S256), with a loopback redirect to `http://127.0.0.1:33418/callback`.
 4. **Streaming.** Uses `message/stream` (SSE) when the agent supports it. Streaming keeps each exchange in one request, which avoids per-conversation limits on asynchronous tasks (Rovo has one) and proxy timeouts. If the stream drops before the task settles, the bridge re-attaches with `SubscribeToTask` (`tasks/resubscribe` in v0.3) up to twice, then follows the task with `GetTask`. Otherwise it sends a non-blocking `message/send` and polls.
@@ -348,7 +377,7 @@ Agents may create, edit and delete content with your permissions, and their answ
 | `A2A_BRIDGE_CARD_TTL_MS` | `3600000` (how long an agent card, and the endpoint and OAuth settings from it, is reused) |
 | `A2A_BRIDGE_SESSIONS_FILE` | `<credentials dir>/_sessions.json` (saved conversations) |
 | `A2A_BRIDGE_SESSION_TITLES` | on. `0` saves no message text in saved conversations (see [Conversations](#conversations-and-task-lifecycle)) |
-| `A2A_BRIDGE_LOG_PAYLOADS` | off. `1` logs every JSON-RPC request sent to an agent; see [Inspecting what is sent](#inspecting-what-is-sent) |
+| `A2A_BRIDGE_LOG_PAYLOADS` | off. `1` logs every JSON-RPC request (or MCP tool call) sent to an agent; see [Inspecting what is sent](#inspecting-what-is-sent) |
 | `A2A_BRIDGE_SECRET_*` | Secrets referenced by profiles |
 
 ### Inspecting what is sent

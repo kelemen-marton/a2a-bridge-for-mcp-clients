@@ -1,6 +1,6 @@
 /**
- * Agent addressing: a message that starts with a configured alias (`/engram`,
- * `@engram`) or names a target explicitly is routed to that agent or
+ * Agent addressing: a message that starts with a configured alias (`/my-awesome-agent`,
+ * `@my-awesome-agent`) or names a target explicitly is routed to that agent or
  * sub-agent, using the most standard mechanism the receiving agent supports:
  *
  *   1. its own Agent Card / URL (another profile)         — A2A multi-tenancy guidance

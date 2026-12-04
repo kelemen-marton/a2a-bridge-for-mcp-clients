@@ -28,7 +28,7 @@ beforeEach(() => {
 });
 afterEach(() => mock.restoreAll());
 
-const message = { text: '@engram Use the engram agent: hello', metadata: { agentKey: 'engram-agent', tenant: 'engram' } };
+const message = { text: '@my-awesome-agent Use the my-awesome-agent agent: hello', metadata: { agentKey: 'my-awesome-agent-key', tenant: 'my-awesome-agent' } };
 
 describe('payload logging', () => {
   it('is off by default and accepts the usual on/off spellings', () => {
@@ -56,8 +56,8 @@ describe('payload logging', () => {
     await client.sendMessage(message);
     assert.equal(seen[0]?.['X-Api-Key'], API_KEY, 'the key is still sent');
     assert.match(logged, /agent request: \{"method":"message\/send","url":"https:\/\/agents\.example\/a2a"/);
-    assert.match(logged, /"text":"@engram Use the engram agent: hello"/);
-    assert.match(logged, /"metadata":\{"agentKey":"engram-agent","tenant":"engram"\}/);
+    assert.match(logged, /"text":"@my-awesome-agent Use the my-awesome-agent agent: hello"/);
+    assert.match(logged, /"metadata":\{"agentKey":"my-awesome-agent-key","tenant":"my-awesome-agent"\}/);
     assert.ok(!logged.includes(API_KEY), 'the API key must not be logged');
   });
 

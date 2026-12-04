@@ -45,7 +45,7 @@ before(async () => {
         auth: { type: 'none' },
         targets: {
           // No standard route available: text instruction, plus raw metadata.
-          engram: { metadata: { agentId: 'engram-agent', agentName: 'Engram' } },
+          'my-awesome-agent': { metadata: { agentId: 'my-awesome-agent-key', agentName: 'My awesome agent' } },
           // The card declares a `billing` tenant: tenant route (by the target's name).
           billing: {},
           // The card declares the routing extension: extension route.
@@ -314,8 +314,8 @@ describe('agent routing (card/URL → tenant → extension → instruction, plus
   });
 
   it('falls back to a text instruction and still sends raw metadata', async () => {
-    const reply = await call('ask_agent', { message: '/engram what did we decide?' });
-    assert.equal(reply.answer, 'Echo: @engram what did we decide? [agentId=engram-agent]');
+    const reply = await call('ask_agent', { message: '/my-awesome-agent what did we decide?' });
+    assert.equal(reply.answer, 'Echo: @my-awesome-agent what did we decide? [agentId=my-awesome-agent-key]');
     assert.equal(reply.meta('route'), 'instruction');
   });
 

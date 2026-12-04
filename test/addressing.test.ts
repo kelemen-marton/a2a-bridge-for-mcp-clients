@@ -10,7 +10,7 @@ const profiles = parseProfiles({
     rovo: {
       preset: 'rovo',
       targets: {
-        engram: { metadata: { agentId: 'X', agentName: 'Y' }, description: 'Engram memory agent' },
+        'my-awesome-agent': { metadata: { agentId: 'X', agentName: 'Y' }, description: 'My awesome agent' },
         keeper: { metadata: { agentId: 'K' }, aliases: ['/keep'], keepAlias: true },
       },
     },
@@ -23,25 +23,25 @@ const profiles = parseProfiles({
 
 describe('leadingAlias', () => {
   it('finds a leading /name or @name and the rest of the message', () => {
-    assert.deepEqual(leadingAlias('/engram summarise DEMO'), { alias: '/engram', rest: 'summarise DEMO' });
-    assert.deepEqual(leadingAlias('  @Engram\n  hi'), { alias: '@engram', rest: 'hi' });
-    assert.deepEqual(leadingAlias('/engram'), { alias: '/engram', rest: '' });
+    assert.deepEqual(leadingAlias('/my-awesome-agent summarise DEMO'), { alias: '/my-awesome-agent', rest: 'summarise DEMO' });
+    assert.deepEqual(leadingAlias('  @My-Awesome-Agent\n  hi'), { alias: '@my-awesome-agent', rest: 'hi' });
+    assert.deepEqual(leadingAlias('/my-awesome-agent'), { alias: '/my-awesome-agent', rest: '' });
   });
 
   it('ignores aliases that are not at the start or not separated', () => {
-    assert.equal(leadingAlias('ask /engram later'), undefined);
-    assert.equal(leadingAlias('/engram,please'), undefined);
-    assert.equal(leadingAlias('email me@engram.io'), undefined);
-    assert.equal(leadingAlias('/ engram'), undefined);
+    assert.equal(leadingAlias('ask /my-awesome-agent later'), undefined);
+    assert.equal(leadingAlias('/my-awesome-agent,please'), undefined);
+    assert.equal(leadingAlias('email me@my-awesome-agent.io'), undefined);
+    assert.equal(leadingAlias('/ my-awesome-agent'), undefined);
   });
 });
 
 describe('resolveAddressing', () => {
   it('maps /name and @name to the target, picks its agent, and strips the alias', () => {
-    for (const message of ['/engram what changed?', '@engram what changed?', '@ENGRAM what changed?']) {
+    for (const message of ['/my-awesome-agent what changed?', '@my-awesome-agent what changed?', '@MY-AWESOME-AGENT what changed?']) {
       const r = resolveAddressing(profiles, message);
       assert.equal(r.profile.name, 'rovo');
-      assert.equal(r.target?.name, 'engram');
+      assert.equal(r.target?.name, 'my-awesome-agent');
       assert.deepEqual(r.target?.metadata, { agentId: 'X', agentName: 'Y' });
       assert.equal(r.text, 'what changed?');
     }
@@ -75,16 +75,16 @@ describe('resolveAddressing', () => {
   });
 
   it('accepts an explicit target and drops its redundant alias', () => {
-    assert.equal(resolveAddressing(profiles, 'hello', { targetName: 'engram' }).text, 'hello');
-    const r = resolveAddressing(profiles, '@engram hello', { targetName: 'engram' });
+    assert.equal(resolveAddressing(profiles, 'hello', { targetName: 'my-awesome-agent' }).text, 'hello');
+    const r = resolveAddressing(profiles, '@my-awesome-agent hello', { targetName: 'my-awesome-agent' });
     assert.equal(r.text, 'hello');
     assert.equal(r.profile.name, 'rovo');
   });
 
   it('rejects unknown targets and empty messages after an alias', () => {
     assert.throws(() => resolveAddressing(profiles, 'hi', { targetName: 'nope' }), /Unknown target "nope"/);
-    assert.throws(() => resolveAddressing(profiles, 'hi', { agent: 'helper', targetName: 'engram' }), /Unknown target "engram" for agent "helper"/);
-    assert.throws(() => resolveAddressing(profiles, '/engram   '), /Add a message after the \/engram alias/);
+    assert.throws(() => resolveAddressing(profiles, 'hi', { agent: 'helper', targetName: 'my-awesome-agent' }), /Unknown target "my-awesome-agent" for agent "helper"/);
+    assert.throws(() => resolveAddressing(profiles, '/my-awesome-agent   '), /Add a message after the \/my-awesome-agent alias/);
   });
 
   it('asks for the agent when a target name exists for several agents', () => {
@@ -103,17 +103,17 @@ describe('target validation', () => {
   const agent = (targets: unknown) => ({ agents: { a: { cardUrl: 'https://a.example/card', targets } } });
 
   it('defaults aliases to /name and @name', () => {
-    const p = parseProfiles(agent({ engram: { metadata: { agentId: 'X' } } }));
-    assert.deepEqual(p.agents.get('a')!.targets[0]!.aliases, ['/engram', '@engram']);
+    const p = parseProfiles(agent({ 'my-awesome-agent': { metadata: { agentId: 'X' } } }));
+    assert.deepEqual(p.agents.get('a')!.targets[0]!.aliases, ['/my-awesome-agent', '@my-awesome-agent']);
   });
 
   const invalid: Array<[string, unknown, RegExp]> = [
-    ['empty metadata', agent({ engram: { metadata: {} } }), /must not be empty/],
-    ['oversized metadata', agent({ engram: { metadata: { blob: 'x'.repeat(5000) } } }), /at most 4096 bytes/],
-    ['malformed aliases', agent({ engram: { metadata: { a: 1 }, aliases: ['engram'] } }), /look like \/name or @name/],
-    ['uppercase aliases', agent({ engram: { metadata: { a: 1 }, aliases: ['/Engram'] } }), /look like \/name or @name/],
+    ['empty metadata', agent({ 'my-awesome-agent': { metadata: {} } }), /must not be empty/],
+    ['oversized metadata', agent({ 'my-awesome-agent': { metadata: { blob: 'x'.repeat(5000) } } }), /at most 4096 bytes/],
+    ['malformed aliases', agent({ 'my-awesome-agent': { metadata: { a: 1 }, aliases: ['my-awesome-agent'] } }), /look like \/name or @name/],
+    ['uppercase aliases', agent({ 'my-awesome-agent': { metadata: { a: 1 }, aliases: ['/My-Awesome-Agent'] } }), /look like \/name or @name/],
     ['bad target names', agent({ 'En gram': { metadata: { a: 1 } } }), /target names must be lowercase/],
-    ['unknown keys', agent({ engram: { metadata: { a: 1 }, route: 'x' } }), /route|Unrecognized/i],
+    ['unknown keys', agent({ 'my-awesome-agent': { metadata: { a: 1 }, route: 'x' } }), /route|Unrecognized/i],
   ];
   for (const [label, raw, pattern] of invalid) {
     it(`rejects ${label}`, () => assert.throws(() => parseProfiles(raw), pattern));
@@ -124,11 +124,11 @@ describe('target validation', () => {
       () =>
         parseProfiles({
           agents: {
-            a: { cardUrl: 'https://a.example/card', targets: { engram: { metadata: { id: 1 } } } },
-            b: { cardUrl: 'https://b.example/card', targets: { engram: { metadata: { id: 2 } } } },
+            a: { cardUrl: 'https://a.example/card', targets: { 'my-awesome-agent': { metadata: { id: 1 } } } },
+            b: { cardUrl: 'https://b.example/card', targets: { 'my-awesome-agent': { metadata: { id: 2 } } } },
           },
         }),
-      /alias \/engram is used by both a\/engram and b\/engram/,
+      /alias \/my-awesome-agent is used by both a\/my-awesome-agent and b\/my-awesome-agent/,
     );
   });
 });
@@ -321,8 +321,8 @@ describe('per-site metadata', () => {
         metadata: { layer: 'agent', agent: 'rovo' },
         siteMetadata: { abc: { layer: 'agent-site', cloud: 'abc' } },
         targets: {
-          engram: {
-            metadata: { layer: 'target', agentKey: 'engram-agent' },
+          'my-awesome-agent': {
+            metadata: { layer: 'target', agentKey: 'my-awesome-agent-key' },
             siteMetadata: { 'https://ABC.atlassian.net/wiki': { layer: 'target-site', agentId: 'id-abc' }, xyz: { agentId: 'id-xyz' } },
           },
         },
@@ -334,23 +334,23 @@ describe('per-site metadata', () => {
     planRoute(resolveAddressing(siteProfiles, message), { card: undefined, endpoint, ...(site ? { site } : {}) });
 
   it('merges agent, agent-site, target and target-site metadata, later ones winning', () => {
-    assert.deepEqual(planFor('@engram hi', 'abc.atlassian.net').metadata, {
-      layer: 'target-site', agent: 'rovo', cloud: 'abc', agentKey: 'engram-agent', agentId: 'id-abc',
+    assert.deepEqual(planFor('@my-awesome-agent hi', 'abc.atlassian.net').metadata, {
+      layer: 'target-site', agent: 'rovo', cloud: 'abc', agentKey: 'my-awesome-agent-key', agentId: 'id-abc',
     });
-    assert.deepEqual(planFor('@engram hi', 'xyz.atlassian.net').metadata, {
-      layer: 'target', agent: 'rovo', agentKey: 'engram-agent', agentId: 'id-xyz',
+    assert.deepEqual(planFor('@my-awesome-agent hi', 'xyz.atlassian.net').metadata, {
+      layer: 'target', agent: 'rovo', agentKey: 'my-awesome-agent-key', agentId: 'id-xyz',
     });
   });
 
   it('sends only the site-independent metadata when the site is unknown or not listed', () => {
-    const general = { layer: 'target', agent: 'rovo', agentKey: 'engram-agent' };
-    assert.deepEqual(planFor('@engram hi').metadata, general);
-    assert.deepEqual(planFor('@engram hi', 'other.atlassian.net').metadata, general);
+    const general = { layer: 'target', agent: 'rovo', agentKey: 'my-awesome-agent-key' };
+    assert.deepEqual(planFor('@my-awesome-agent hi').metadata, general);
+    assert.deepEqual(planFor('@my-awesome-agent hi', 'other.atlassian.net').metadata, general);
     assert.deepEqual(planFor('no target', 'abc.atlassian.net').metadata, { layer: 'agent-site', agent: 'rovo', cloud: 'abc' });
   });
 
   it('cannot be reached through prototype keys', () => {
-    assert.deepEqual(planFor('@engram hi', '__proto__').metadata, { layer: 'target', agent: 'rovo', agentKey: 'engram-agent' });
+    assert.deepEqual(planFor('@my-awesome-agent hi', '__proto__').metadata, { layer: 'target', agent: 'rovo', agentKey: 'my-awesome-agent-key' });
   });
 
   const card = 'https://a.example/card';
@@ -387,9 +387,9 @@ describe('enforced default target', () => {
     agents: {
       rovo: {
         preset: 'rovo',
-        defaultTarget: 'engram',
+        defaultTarget: 'my-awesome-agent',
         targets: {
-          engram: { instruction: '@{target} Use the {target} agent: {message}' },
+          'my-awesome-agent': { instruction: '@{target} Use the {target} agent: {message}' },
           other: {},
         },
       },
@@ -399,27 +399,27 @@ describe('enforced default target', () => {
 
   it('sends a message without alias or target to the default target', () => {
     const a = resolveAddressing(enforced, 'summarise PROJ-1');
-    assert.equal(a.target?.name, 'engram');
+    assert.equal(a.target?.name, 'my-awesome-agent');
     assert.equal(a.enforced, true);
     assert.equal(a.note, undefined);
     assert.equal(a.text, 'summarise PROJ-1');
   });
 
   it("strips the default target's own alias, without a note", () => {
-    const a = resolveAddressing(enforced, '@engram summarise PROJ-1');
-    assert.equal(a.target?.name, 'engram');
+    const a = resolveAddressing(enforced, '@my-awesome-agent summarise PROJ-1');
+    assert.equal(a.target?.name, 'my-awesome-agent');
     assert.equal(a.text, 'summarise PROJ-1');
     assert.equal(a.note, undefined);
   });
 
   it('replaces another target asked for by alias or parameter, and says so', () => {
     const byAlias = resolveAddressing(enforced, '/other do it');
-    assert.equal(byAlias.target?.name, 'engram');
+    assert.equal(byAlias.target?.name, 'my-awesome-agent');
     // The other target's alias is not honoured, so it stays part of the message.
     assert.equal(byAlias.text, '/other do it');
-    assert.match(byAlias.note ?? '', /target "other" was replaced by agent rovo's enforced default target "engram"/);
+    assert.match(byAlias.note ?? '', /target "other" was replaced by agent rovo's enforced default target "my-awesome-agent"/);
     const byParam = resolveAddressing(enforced, 'do it', { agent: 'rovo', targetName: 'other' });
-    assert.equal(byParam.target?.name, 'engram');
+    assert.equal(byParam.target?.name, 'my-awesome-agent');
     assert.equal(byParam.text, 'do it');
     assert.match(byParam.note ?? '', /replaced/);
   });
@@ -428,7 +428,7 @@ describe('enforced default target', () => {
     const endpoint = { url: 'https://a2a.atlassian.com/a2a', version: '0.3' as const };
     const p = planRoute(resolveAddressing(enforced, 'hello'), { card: undefined, endpoint });
     assert.equal(p.route, 'instruction');
-    assert.equal(p.text, '@engram Use the engram agent: hello');
+    assert.equal(p.text, '@my-awesome-agent Use the my-awesome-agent agent: hello');
   });
 
   it('leaves other agents alone, including ones picked by their own alias', () => {
@@ -441,8 +441,8 @@ describe('enforced default target', () => {
 
   it('records whether the message asked for a target itself', () => {
     assert.equal(resolveAddressing(enforced, 'plain').asked, undefined);
-    assert.equal(resolveAddressing(enforced, 'x', { agent: 'rovo', targetName: 'engram' }).asked, true);
-    assert.equal(resolveAddressing(enforced, '@engram x').asked, true);
+    assert.equal(resolveAddressing(enforced, 'x', { agent: 'rovo', targetName: 'my-awesome-agent' }).asked, true);
+    assert.equal(resolveAddressing(enforced, '@my-awesome-agent x').asked, true);
     assert.equal(resolveAddressing(enforced, '/other x').asked, true);
   });
 
@@ -451,7 +451,7 @@ describe('enforced default target', () => {
       () =>
         parseProfiles({
           agents: {
-            rovo: { preset: 'rovo', defaultTarget: 'engram', targets: { engram: {} } },
+            rovo: { preset: 'rovo', defaultTarget: 'my-awesome-agent', targets: { 'my-awesome-agent': {} } },
             ops: { cardUrl: 'https://ops.example/card', targets: { sneak: { agent: 'rovo' } } },
           },
         }),

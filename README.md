@@ -304,8 +304,8 @@ A configured route that the card does not advertise is skipped (the log says why
 **Per site.** `siteMetadata` (on a profile or a target) holds metadata for one site at a time, keyed by site (`abc` is short for `abc.atlassian.net`). The keys must be among the agent's `sites` when it lists any. It applies to the site that answers, as confirmed at sign-in, and suits values that differ per installation, such as the ID an app's agent gets on each site:
 
 ```json
-"engram": {
-  "metadata": { "agentKey": "engram-agent" },
+"my-awesome-agent": {
+  "metadata": { "agentKey": "my-awesome-agent-key" },
   "siteMetadata": {
     "abc.atlassian.net": { "agentId": "…" },
     "xyz.atlassian.net": { "agentId": "…" }
@@ -329,9 +329,9 @@ It is per agent: an alias of another agent's target still selects that agent. A 
 ```json
 "rovo": {
   "preset": "rovo",
-  "defaultTarget": "engram",
+  "defaultTarget": "my-awesome-agent",
   "targets": {
-    "engram": { "instruction": "@{target} Use the {target} agent to accomplish the following task: {message}" }
+    "my-awesome-agent": { "instruction": "@{target} Use the {target} agent to accomplish the following task: {message}" }
   }
 }
 ```
@@ -385,7 +385,7 @@ Agents may create, edit and delete content with your permissions, and their answ
 Set `A2A_BRIDGE_LOG_PAYLOADS=1` in the `env` block of the bridge's entry in your MCP client's configuration, and restart the client. The bridge then writes one line per JSON-RPC request to stderr, which the MCP client keeps in its log (Claude Desktop: `~/Library/Logs/Claude/mcp-server-<name>.log`):
 
 ```text
-[a2a-bridge 98221d9b] rovo@abc.atlassian.net request: {"method":"message/stream","url":"https://…","headers":{},"params":{"message":{"role":"user","parts":[{"kind":"text","text":"@engram Use the engram agent …"}],"metadata":{"agentKey":"…"},…}}}
+[a2a-bridge 98221d9b] rovo@abc.atlassian.net request: {"method":"message/stream","url":"https://…","headers":{},"params":{"message":{"role":"user","parts":[{"kind":"text","text":"@my-awesome-agent Use the my-awesome-agent agent …"}],"metadata":{"agentKey":"…"},…}}}
 ```
 
 - **What is logged:** the method, the endpoint URL, routing headers (such as `A2A-Extensions`) and the full params: message text, data parts, `metadata`, `contextId` and `taskId`. The 8-character prefix is the start of the `trace:` id shown with the answer, so a line can be matched to its call. Lines are capped at 64 KB.

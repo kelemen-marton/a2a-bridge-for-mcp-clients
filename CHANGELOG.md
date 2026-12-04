@@ -11,6 +11,10 @@ All notable changes to this project are documented here. The format follows
 - `get_agent_task` takes `history: true` to show the task's messages, oldest first, as the agent keeps them (`history`, or the A2A 1.1 `timeline`): the newest 50, each cut at 4,000 characters, and together with the answer within one answer's 100k-character limit (the oldest messages are dropped first). Agents that keep their questions and replies only in the task's status, not in its history (A2A allows both), still show their side: the current status message is added as the latest turn, labelled `[agent, current status]`, unless it is already in the history. Earlier status messages are gone at the agent and are not stored by the bridge. Messages are marked as agent output like answers, and message text cannot pose as a `[user]` or `[agent]` turn. After following a stream, the task is read again so the history is complete.
 - `forget_agent_conversation` removes saved conversations from `list_agent_tasks`: one by `contextId`, or with `finished: true` every conversation whose last task has ended or that the agent no longer knows, optionally for one agent or site. Which conversations have ended is decided again under the file's lock, so one that another process just continued is kept. Only the bridge's record is removed; the agent keeps its tasks.
 
+### Changed
+
+- The docs present generic patterns for connecting agents (agents without a public card, per-site endpoints, polling, pre-registered OAuth clients, several sign-ins per agent); Atlassian Forge apps appear only as marked examples, and the Rovo preset stays the one built-in Atlassian feature. The package and MCP Registry descriptions say so too.
+
 ## [0.2.6] - 2026-12-04
 
 ### Changed

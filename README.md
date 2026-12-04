@@ -79,7 +79,7 @@ Each tool except `list_agents` takes an optional `agent` parameter. It lists the
 | Tool | Purpose |
 | --- | --- |
 | `ask_agent(agent?, target?, message, contextId?, taskId?, skill?, input?, site?)` | Sends a message and waits until the task finishes, needs input, or `A2A_BRIDGE_ASK_TIMEOUT_MS` elapses. Returns the answer plus `agent`/`target`/`route`/`skill`/`site`/`organization`/`account`/`contextId`/`taskId`/`trace`. |
-| `list_agents()` | Lists the configured agents with their skill names, sites and sign-in state (site URL, Atlassian cloud id, organization and account). Reads saved sign-ins and fetches public agent cards; it never signs in or sends credentials. |
+| `list_agents()` | Lists the configured agents with their skill names, sites and sign-in state (the site, and for Atlassian sign-ins its cloud id, organization and account). Reads saved sign-ins and fetches public agent cards; it never signs in or sends credentials. |
 | `list_agent_tasks(agent?, site?, unfinished?, refresh?, limit?)` | Lists the conversations this client started, newest first, kept across restarts: agent, site, title, `contextId`, and the last task's state, refreshed from the agent where a sign-in exists. |
 | `get_agent_skills(agent?, target?)` | Lists the agent's skills from its card (including an authenticated extended card), with the input schema of skills that take structured input. |
 | `get_agent_task(agent?, target?, site?, taskId, wait?, history?)` | Checks a task that was still running. With `wait: true` it waits until the task finishes or needs input (up to the ask timeout), following the agent's stream where it streams, else polling. With `history: true` it also shows the task's messages, oldest first, as the agent keeps them, plus the agent's current status message when the agent keeps it only there: the newest 50, each cut at 4,000 characters, and together with the answer at most 100k characters. |
@@ -95,15 +95,19 @@ The agent owns its tasks' lifecycle and is asked for their current state; the br
 - **Every conversation it starts is saved**: agent, site, routing (target, tenant, extension), the first 80 characters of the first message as a title (`A2A_BRIDGE_SESSION_TITLES=0` turns titles off: conversations are then listed by start time, and titles saved earlier are removed on the next write), and each task's last known state. Follow-ups, `get_agent_task` and `cancel_agent_task` reuse it after a restart too, on the same site only, and `list_agent_tasks` lists them. Each MCP client lists only the conversations it started.
 - **An answer goes to the waiting task**: a message with only the `contextId` of a conversation whose task waits for input (`input-required`, `auth-required`) is sent with that task's `taskId`, after the agent confirms (`GetTask`) that it still waits.
 - **Listing never signs in**: `list_agent_tasks` refreshes states with saved or refreshable credentials only; a site whose sign-in has lapsed is shown as not refreshed.
-- **An ended task is never resumed**: a message naming a task that completed, failed, was canceled or rejected starts a new task in the same conversation, as A2A requires (Jira's "retry via chat" works the same way).
+- **An ended task is never resumed**: a message naming a task that completed, failed, was canceled or rejected starts a new task in the same conversation, as A2A requires.
 - **Lost conversations are marked**: when the agent no longer knows a task (A2A `TaskNotFound`, e.g. after an app was reinstalled), the conversation is marked lost instead of being retried.
 - **Forgetting is local**: `forget_agent_conversation` removes conversations from the saved list (one by `contextId`, or all finished or lost ones with `finished: true`). A2A has no way to delete a task, so the agent keeps its copy, and a running task keeps running: cancel it first if it should stop. Asking again with a forgotten `contextId` saves the conversation again.
 
 The answer's metadata explains such adjustments in a `note:` line.
 
-### Sites: which Atlassian site answered
+### Sites: one agent, several sign-ins
 
-A Rovo sign-in is bound to the Atlassian site you pick on the consent screen. Every answer therefore names its site in the metadata block, for example:
+One agent can serve several sites (installations, tenants), each with its own sign-in. List them in the profile's `sites`, or sign in with `login <agent> --site <host>`: a site you've signed in to counts as one of the agent's sites. Answers name their site in the metadata block, and per-site endpoints (`{site}`) and per-site metadata (`siteMetadata`) follow the site that answers. For most agents a site is a label for a separate sign-in. For **Atlassian sign-ins** (Rovo, and any agent whose authorization server is Atlassian's), the bridge also checks which site a sign-in belongs to, as described below.
+
+#### Atlassian sites
+
+An Atlassian sign-in is bound to the site you pick on the consent screen. Every answer therefore names its site, organization and account, for example:
 
 ```
 agent: rovo
@@ -112,7 +116,7 @@ organization: 065fd618-…
 account: Ada Lovelace (5eaf95b4…)
 ```
 
-The bridge reads the site's cloud id, the organization id and the account id (`sub`) from the access token itself, and compares the cloud id with the site's public `https://<site>/_edge/tenant_info`. The account's display name comes from Atlassian's `https://api.atlassian.com/me` (the `read:me` scope Rovo sign-ins include); that is the only call besides the agent that carries the token, and only the id and name are kept. The result is stored next to the tokens, so this happens once per sign-in. Without a configured site, `login` asks which site you chose (in a terminal); otherwise answers show `site: cloud id …` until you add `sites` to the profile.
+The bridge reads the site's cloud id, the organization id and the account id (`sub`) from the access token itself, and compares the cloud id with the site's public `https://<site>/_edge/tenant_info`. The account's display name comes from Atlassian's `https://api.atlassian.com/me` (the `read:me` scope Rovo sign-ins include); that is the only call besides the agent that carries the token, and only the id and name are kept. The result is stored next to the tokens, so this happens once per sign-in. Without a configured site, `login` asks which site you chose (in a terminal); otherwise answers show `site: cloud id …` until you add `sites` to the profile. A bare name such as `abc` is short for `abc.atlassian.net`.
 
 **Several sites.** Sign in to each one; each gets its own sign-in, and a site you've signed in to counts as one of the agent's sites (no profile change needed):
 
@@ -130,7 +134,7 @@ Sites can be custom domains (`login rovo --site jira.acme.com`); each is checked
 
 `ask_agent` then picks the site from, in order: the `site` parameter (`abc`, `abc.atlassian.net` or a URL), the conversation's site for follow-ups (`contextId`/`taskId`), the only site, or the one configured site named in the message ("Ask Rovo on abc.atlassian.net …"). Otherwise the user is asked: through an MCP elicitation prompt where the client supports it, else the tool returns the list of sites and the model asks. A `site` that only one agent lists also picks that agent.
 
-If a sign-in turns out to be for another site than the configured one, the bridge refuses to send the message, drops those tokens, and the next call opens the sign-in page again. An earlier single sign-in is moved to the matching site's credentials on first use, so you don't have to sign in again. Sites of non-Atlassian agents work the same way, as labels for separate sign-ins, without the check.
+If a sign-in turns out to be for another site than the configured one, the bridge refuses to send the message, drops those tokens, and the next call opens the sign-in page again. An earlier single sign-in is moved to the matching site's credentials on first use, so you don't have to sign in again. Sites of other agents work the same way, as labels for separate sign-ins, without these checks.
 
 ### Skills and structured input
 
@@ -165,7 +169,7 @@ Profiles live in `~/.config/a2a-bridge-for-mcp-clients/agents.json`. Use `A2A_BR
     },
 
     "forge-app": {
-      "description": "A Forge app's agent exposed through apiRoute",
+      "description": "Example: an Atlassian Forge app's agent exposed through apiRoute",
       "endpoint": { "url": "https://api.atlassian.com/svc/jira/{cloudId}/apps/<app-id>_<env-id>/a2a", "version": "1.0" },
       "streaming": false,
       "sites": ["abc.atlassian.net"],
@@ -181,7 +185,7 @@ Profiles live in `~/.config/a2a-bridge-for-mcp-clients/agents.json`. Use `A2A_BR
     },
 
     "forge-tools": {
-      "description": "A Forge app that exposes A2A methods as rovo:mcp tools",
+      "description": "Example: an Atlassian Forge app that exposes A2A methods as rovo:mcp tools",
       "mcpTools": {
         "url": "https://mcp.atlassian.com/forge/<app-id>",
         "toolPrefix": "my-app-",
@@ -208,22 +212,35 @@ Profiles live in `~/.config/a2a-bridge-for-mcp-clients/agents.json`. Use `A2A_BR
 | `defaultTarget` | A target every message to this agent goes to, whatever alias or `target` the message names. See [Enforced default target](#enforced-default-target). |
 | `metadata` | Raw `message.metadata` added to every message to this agent (non-standard; see [Raw metadata](#raw-metadata)). |
 | `siteMetadata` | Raw metadata for one site only, merged over `metadata`. See [Raw metadata](#raw-metadata). |
-| `sites` | Optional: sites (e.g. `abc.atlassian.net`) to sign in to separately; sites signed in to with `login --site` are added automatically. See [Sites](#sites-which-atlassian-site-answered). |
+| `sites` | Optional: sites (e.g. `abc.atlassian.net`) to sign in to separately; sites signed in to with `login --site` are added automatically. See [Sites](#sites-one-agent-several-sign-ins). |
 
 Secrets never go in the profile file. `clientSecretEnv` and `valueEnv` name environment variables, and those names must start with `A2A_BRIDGE_SECRET_`. That way a hostile profile can't send arbitrary environment secrets to its endpoint.
 
-The `forge-app` entry illustrates a Forge app that exposes A2A JSON-RPC through `apiRoute` (a Forge Preview feature), a design that hasn't been tested end to end against Forge yet:
+#### Agents without a public card
 
-- **Per site.** An `apiRoute` URL belongs to one site, so the endpoint is a template: `{cloudId}` is filled from each site's public `tenant_info`, or use `https://{site}/gateway/api/svc/jira/apps/<app-id>_<env-id>/a2a` with `{site}`. Each site has its own sign-in (`login forge-app --site abc.atlassian.net`), and a site admin must enable the app's REST APIs in Connected apps first.
-- **No public card.** Every `apiRoute` call needs a token, including a GET, so the card comes after sign-in. The bridge resolves it along a fallback chain, once per connection:
-  1. the profile's `cardUrl`, fetched publicly (only if the app publishes a card elsewhere, e.g. on the vendor's site);
-  2. `<endpoint>/.well-known/agent-card.json`, fetched with the agent's credentials, on the endpoint's origin only and without redirects (an app can serve it with a `GET` `apiRoute` next to `POST /a2a`). A2A's standard location is the domain root, which an `apiRoute` app cannot own, so this is a convention;
-  3. the authenticated extended card (A2A `GetExtendedAgentCard`, one more JSON-RPC method on the same `POST` route), when the card so far advertises it (`capabilities.extendedAgentCard`) or there is no card at all.
+Some agents publish no card that anyone can fetch, for example when every request to them, a GET included, needs a token. Give such an agent an `endpoint` (URL and protocol version); the bridge then resolves its card after sign-in, along a fallback chain, once per connection:
 
-  Cards from steps 2 and 3 supply skills, capabilities (including streaming) and descriptions; the endpoint and security schemes always come from the profile.
-- **Polling.** Forge functions return a single response, so `streaming` is off; the agent should accept the message, return the task at once, and do the work asynchronously. Long tasks are followed with `get_agent_task` and `wait: true`, and survive restarts (see [Conversations](#conversations-and-task-lifecycle)).
+1. the profile's `cardUrl`, fetched publicly, if the agent also publishes a card elsewhere (e.g. on the vendor's site);
+2. `<endpoint>/.well-known/agent-card.json`, fetched with the agent's credentials, on the endpoint's origin only and without redirects. A2A's standard location is the domain root, which an agent on a shared host can't own, so this is a convention;
+3. the authenticated extended card (A2A `GetExtendedAgentCard`, on the same endpoint), when the card so far advertises it (`capabilities.extendedAgentCard`) or there is no card at all.
 
-#### Setting up OAuth 2.0 (3LO) for a Forge app's REST APIs
+Cards from steps 2 and 3 supply skills, capabilities (including streaming) and descriptions; the endpoint and security schemes always come from the profile.
+
+Patterns that often come with such agents:
+
+- **Per-site endpoints.** When each installation (site, tenant) of an agent has its own URL, the endpoint is a template: `{site}` is replaced with the site's hostname, and each site gets its own sign-in (`login <agent> --site <host>`). `{cloudId}` is Atlassian-specific: it is filled from an Atlassian site's public `tenant_info`.
+- **Polling.** An agent whose platform returns one response per request can't stream; set `"streaming": false`. It should accept the message, return the task at once, and do the work in the background. Long tasks are followed with `get_agent_task` and `wait: true`, and survive restarts (see [Conversations](#conversations-and-task-lifecycle)).
+- **Pre-registered OAuth clients.** When the authorization server offers no dynamic client registration, set `auth.clientId`, the `authorizationEndpoint` and `tokenEndpoint`, `scopes`, any `authorizeParams` the provider requires, and `clientSecretEnv` for a confidential client. The secret is only sent to the configured `tokenEndpoint`.
+
+#### Example: a Forge app's REST API
+
+The `forge-app` profile above applies these patterns to an Atlassian Forge app that exposes A2A JSON-RPC through `apiRoute` (a Forge Preview feature). This design hasn't been tested end to end against Forge yet.
+
+- **Per site.** An `apiRoute` URL belongs to one site: `https://api.atlassian.com/svc/jira/{cloudId}/apps/<app-id>_<env-id>/a2a`, or `https://{site}/gateway/api/svc/jira/apps/<app-id>_<env-id>/a2a`. A site admin must enable the app's REST APIs in Connected apps first.
+- **No public card.** The app can serve its card with a `GET` `apiRoute` next to `POST /a2a`, and answer `GetExtendedAgentCard` on the same `POST` route.
+- **Polling.** Forge functions return a single response.
+
+##### Setting up OAuth 2.0 (3LO) for a Forge app's REST APIs
 
 Forge app REST APIs are called with a pre-registered 3LO client (there is no dynamic client registration), following Atlassian's [Access REST APIs exposed by a Forge app](https://developer.atlassian.com/platform/forge/access-rest-apis-exposed-by-a-forge-app/):
 
@@ -303,7 +320,7 @@ A configured route that the card does not advertise is skipped (the log says why
 
 `metadata` on a profile or a target is added to `message.metadata` on every addressed or unaddressed message of that agent, whatever route applies. This is a non-standard, last-resort channel for routers that expect fields such as `agentId`; prefer an extension where you control the receiving side.
 
-**Per site.** `siteMetadata` (on a profile or a target) holds metadata for one site at a time, keyed by site (`abc` is short for `abc.atlassian.net`). The keys must be among the agent's `sites` when it lists any. It applies to the site that answers, as confirmed at sign-in, and suits values that differ per installation, such as the ID an app's agent gets on each site:
+**Per site.** `siteMetadata` (on a profile or a target) holds metadata for one site at a time, keyed by site hostname (a bare name such as `abc` is short for `abc.atlassian.net`). The keys must be among the agent's `sites` when it lists any. It applies to the site that answers, as confirmed at sign-in, and suits values that differ per installation, such as the ID an agent gets on each site:
 
 ```json
 "my-awesome-agent": {
@@ -352,7 +369,7 @@ An instruction is only a request to the receiving agent's model; whether Rovo ha
 ## How it works
 
 1. **Endpoint.** Reads the agent card, or the profile's `endpoint`, to pick the JSON-RPC endpoint and the protocol version (or, with `mcpTools`, calls an MCP server's tools instead; see [A2A over MCP tools](#a2a-over-mcp-tools)) (v0.3, v1.0 or v1.1; later 1.x minors are spoken as 1.1). For v1.1 it sends `A2A-Version: 1.1`, reads the task `timeline` when there is no `history`, uses `generation` to tell task snapshots apart, records `messageUpdate` events, reports a `StreamError` as a failure, and skips stream payloads it does not know.
-2. **OAuth discovery.** For OAuth agents, it reads RFC 9728 protected-resource metadata, then RFC 8414 authorization-server metadata, checking the issuer and resource. If that metadata is missing, it falls back to the card's `securitySchemes` and its DCR extension. A profile can also set the OAuth endpoints directly.
+2. **OAuth discovery.** For OAuth agents, it reads RFC 9728 protected-resource metadata, then RFC 8414 authorization-server metadata, checking the issuer and resource. If that metadata is missing, it falls back to the card's `securitySchemes`, and to a registration endpoint that a card extension names in a `target_url` param (as Atlassian's cards do). A profile can also set the OAuth endpoints directly.
 3. **Sign-in.** Registers a public client via dynamic client registration, unless the profile names a pre-registered client. Then it runs authorization code + PKCE (S256), with a loopback redirect to `http://127.0.0.1:33418/callback`.
 4. **Streaming.** Uses `message/stream` (SSE) when the agent supports it. Streaming keeps each exchange in one request, which avoids per-conversation limits on asynchronous tasks (Rovo has one) and proxy timeouts. If the stream drops before the task settles, the bridge re-attaches with `SubscribeToTask` (`tasks/resubscribe` in v0.3) up to twice, then follows the task with `GetTask`. Otherwise it sends a non-blocking `message/send` and polls.
 5. **Credentials.** Keeps credentials per agent in `~/.config/a2a-bridge-for-mcp-clients/credentials/<agent>[@<site>].json` (mode 0600). They are bound to the agent's issuer, token endpoint and A2A endpoint, refreshed automatically, and retried once after a 401.

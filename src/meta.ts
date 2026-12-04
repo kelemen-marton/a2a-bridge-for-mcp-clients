@@ -11,7 +11,7 @@ export const DISPLAY_NAME = 'A2A Bridge for MCP Clients';
 export const CLI_NAME = 'a2a-bridge';
 /** From package.json (one level above both `src/` and `dist/`), so a release bumps it in one place. */
 export const VERSION: string = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
-export const DESCRIPTION = 'Talk to A2A agents (Atlassian Rovo and others) from any MCP client.';
+export const DESCRIPTION = 'Talk to any A2A agent from your MCP client, with a built-in Atlassian Rovo preset.';
 export const REPOSITORY_URL = 'https://github.com/kelemen-marton/a2a-bridge-for-mcp-clients';
 
 /** Icons sent in the MCP server info. The SVG is inline, so clients that show it fetch nothing. */

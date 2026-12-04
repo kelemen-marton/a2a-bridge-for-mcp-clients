@@ -1,7 +1,7 @@
 {
   "name": "a2a-bridge-for-mcp-clients",
   "version": "0.2.6",
-  "description": "Local stdio MCP server that lets MCP clients talk to A2A agents, with an Atlassian Rovo preset",
+  "description": "Local stdio MCP server that lets MCP clients talk to any A2A agent, with a built-in Atlassian Rovo preset",
   "mcpName": "io.github.kelemen-marton/a2a-bridge-for-mcp-clients",
   "keywords": [
     "mcp",

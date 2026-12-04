@@ -396,7 +396,7 @@ describe('account', () => {
   });
 });
 
-describe('per-site endpoint templates (Forge apiRoute)', () => {
+describe('per-site endpoint templates ({site}, {cloudId})', () => {
   it('fills {cloudId} from tenant_info and {site} from the hostname', async () => {
     const { fillEndpoint } = await import('../src/sites.ts');
     const { fetchFn } = tenantFetch();

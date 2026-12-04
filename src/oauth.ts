@@ -1,5 +1,5 @@
 /**
- * OAuth 2.0 for the Rovo A2A gateway: RFC 9728 / RFC 8414 discovery, RFC 7591
+ * OAuth 2.0 for A2A agents and MCP servers: RFC 9728 / RFC 8414 discovery, RFC 7591
  * dynamic client registration, authorization code + PKCE (S256) through a
  * loopback redirect, and refresh-token renewal.
  */
@@ -64,7 +64,8 @@ export function authServerMetadataUrls(issuer: string): string[] {
 
 /**
  * RFC 9728 §3.3: the protected-resource metadata must describe the resource we
- * are calling. Atlassian names the origin, so a path prefix match is accepted.
+ * are calling. A resource may name an origin or a path prefix of the endpoint
+ * (Atlassian's names the origin).
  */
 export function resourceCovers(resource: string, endpoint: string): boolean {
   let r: URL;
@@ -621,7 +622,7 @@ export class OAuthSession {
   }
 
   async #refreshOrLogin(rejectedToken: string | undefined): Promise<TokenSet> {
-    // Every MCP client starts its own bridge process, and Atlassian rotates
+    // Every MCP client starts its own bridge process, and many providers rotate
     // refresh tokens: refresh under a file lock so only one process uses each.
     const refreshed = await this.#opts.store.withLock(async () => {
       const saved = await this.#load();

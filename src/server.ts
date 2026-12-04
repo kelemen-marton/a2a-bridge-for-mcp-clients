@@ -601,8 +601,8 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
     {
       title: 'List agents and sign-ins',
       description:
-        'List the configured A2A agents with their skill names, sites and sign-in state (site URL, Atlassian cloud ' +
-        'id, organization and account). It reads saved sign-ins and fetches public agent cards; it never signs in ' +
+        'List the configured A2A agents with their skill names, sites and sign-in state (the site, and for Atlassian ' +
+        'sign-ins its cloud id, organization and account). It reads saved sign-ins and fetches public agent cards; it never signs in ' +
         'or sends credentials. Use get_agent_skills for skill details.',
       inputSchema: {},
       annotations: { readOnlyHint: true, openWorldHint: false },

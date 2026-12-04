@@ -43,13 +43,32 @@ The mode decides which server gets the user's credentials and which tools a mode
 ### Tool names
 
 - Each forwarded tool is named `<agent>__<tool>`, for example `report-writer__start-report`. Agent names already match `[a-z0-9][a-z0-9_-]{0,63}`, so the double underscore keeps names unambiguous.
-- Names must fit the strictest common client limit, `^[A-Za-z0-9_-]{1,64}$`. A tool whose prefixed name is longer, or contains other characters, is skipped and logged once. A profile can set a shorter `plainPrefix` to make room.
+- Names must fit the strictest common client limit, `^[A-Za-z0-9_-]{1,64}$`. A tool whose prefixed name is longer, or contains other characters, is skipped and logged once. A profile can set a shorter prefix in `tools.prefix` to make room.
 - The agent's A2A tools (the binding's `send-message`, `get-task`, `cancel-task`, `describe`) are hidden. They belong to A2A mode.
 
 ### Which tools are forwarded
 
 - By default, every tool the server lists except the A2A set, up to 100 tools per agent. Over the cap, the rest are skipped and logged.
-- `plainTools: { "include": [...], "exclude": [...] }` filters by exact tool name. `include` wins when both are set.
+- The profile's `tools` object holds the plain mode settings:
+
+  ```json
+  "mcpMode": "plain",
+  "tools": {
+    "include": ["start-report", "get-report"],
+    "prefix": "rw"
+  }
+  ```
+
+  `include` keeps only the named tools, `exclude` drops the named ones (exact names; `include` wins when both are set), and `prefix` replaces the agent name in forwarded tool names (`rw__start-report`).
+- `tools` is used only with `"mcpMode": "plain"`. A profile that sets it with any other mode is refused at startup, so the setting is never silently ignored. It is unrelated to `mcpTools.tools`, which names the agent's A2A tools on its server.
+
+### Why A2A mode has no tool filter
+
+In A2A mode, native or over MCP, the client never sees the agent's tools. It sees the bridge's fixed tools, and the agent does whatever a message asks within its own permissions.
+
+- A native agent's skills only describe what it can do. A message is free text and can ask for anything, so hiding skills would not stop the agent from doing that work. It would look like a control without being one. The real limit is the agent's permissions and OAuth scopes.
+- An A2A-over-MCP agent's A2A tools are the fixed set the protocol needs. Filtering them would break A2A, not restrict the agent.
+- In plain MCP mode each tool is a separate action, and the bridge refuses calls to tools it doesn't forward. There the filter is a real limit.
 
 ### Sites
 
@@ -105,7 +124,7 @@ This is separate from the README section on agents that offer A2A tools next to 
 
 ## Testing
 
-- Unit tests: name prefixing and the 64-character limit, include and exclude filters, the 100-tool cap, hiding of the A2A set, `bridge_site` values per tool, the first-site rule for differing definitions, description cutting, schema size limits, dropping non-text content with a note, and the error for `mcpMode` on a JSON-RPC agent.
+- Unit tests: name prefixing and the 64-character limit, include and exclude filters, the 100-tool cap, hiding of the A2A set, `bridge_site` values per tool, the first-site rule for differing definitions, description cutting, schema size limits, dropping non-text content with a note, the error for `mcpMode` on a JSON-RPC agent, and the error for `tools` without `"mcpMode": "plain"`.
 - Integration test: the existing MCP tools fixture agent, connected once with `"mcpMode": "a2a"` and once with `"mcpMode": "plain"`, through the same bridge and a real MCP client. A second fixture site with a different tool list covers `bridge_site`. This replaces the separate plain MCP test client.
 
 ## Alternatives considered
@@ -116,6 +135,9 @@ This is separate from the README section on agents that offer A2A tools next to 
 - **One tool set per site** (`<agent>__<site>__<tool>`). Rejected: names would often exceed 64 characters, and the tool list would grow with every site.
 - **The union of all sites' tools, failing at call time.** Rejected: the schema can say in advance which sites have a tool.
 
-## Open question
+## Settings
 
-1. Names: `mcpMode` with `"a2a"` and `"plain"`, `plainTools` and `plainPrefix`. Is that clear enough?
+- `mcpMode`: `"a2a"` (default) or `"plain"`. Only for agents behind an MCP server.
+- `tools`: `{ include?, exclude?, prefix? }`. Only with `"mcpMode": "plain"`.
+
+No open questions remain.

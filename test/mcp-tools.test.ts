@@ -467,7 +467,7 @@ describe('MCP tools: finding the tools', () => {
     for (let i = 0; i < 2; i++) {
       await assert.rejects(client.getTask('t1'), (e: unknown) => {
         assert.ok(e instanceof DiscoveryError);
-        assert.match(e.message, /several sets of A2A tools \(.*send-message.*\); name one with mcpTools\.toolPrefix and toolSuffix/);
+        assert.match(e.message, /several sets of A2A tools \(.*send-message.*\); name one with mcpTools \(url, toolPrefix and toolSuffix\) instead of url/);
         return true;
       });
     }

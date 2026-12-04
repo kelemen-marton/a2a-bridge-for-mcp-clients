@@ -83,8 +83,67 @@ export interface CardOAuthHints {
   scopes: string[];
 }
 
-export function fetchAgentCard(url: string, fetchFn: FetchFn = fetch): Promise<AgentCard> {
-  return getJson<AgentCard>(url, fetchFn);
+export async function fetchAgentCard(url: string, fetchFn: FetchFn = fetch): Promise<AgentCard> {
+  const card = cardShape(await getJson<unknown>(url, fetchFn));
+  if (!card) throw new Error(`${url} did not return an agent card`);
+  return card;
+}
+
+type Fields = Record<string, unknown>;
+const isObject = (v: unknown): v is Fields => typeof v === 'object' && v !== null && !Array.isArray(v);
+/** `obj` with each listed field kept only when `ok` accepts it. */
+function typed(obj: Fields, fields: string[], ok: (v: unknown) => boolean): Fields {
+  const out = { ...obj };
+  for (const f of fields) if (f in out && !ok(out[f])) delete out[f];
+  return out;
+}
+const isString = (v: unknown): boolean => typeof v === 'string';
+const isBoolean = (v: unknown): boolean => typeof v === 'boolean';
+const strings = (v: unknown): string[] | undefined => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : undefined);
+const objects = (v: unknown, each: (o: Fields) => Fields = (o) => o): Fields[] | undefined =>
+  Array.isArray(v) ? v.filter(isObject).map(each) : undefined;
+
+/**
+ * An agent card as the bridge reads it: an object whose known fields have the
+ * types the bridge expects. Fields of the wrong type are dropped (agents and
+ * MCP tools are untrusted, and a malformed field must not break every call).
+ * Undefined when `raw` is not an object.
+ */
+export function cardShape(raw: unknown): AgentCard | undefined {
+  if (!isObject(raw)) return undefined;
+  const card = typed(raw, ['name', 'description', 'version', 'url', 'protocolVersion', 'preferredTransport'], isString);
+  if ('supportsAuthenticatedExtendedCard' in card && !isBoolean(card['supportsAuthenticatedExtendedCard'])) delete card['supportsAuthenticatedExtendedCard'];
+  const iface = (o: Fields) => typed(o, ['url', 'transport', 'protocolBinding', 'protocolVersion', 'tenant'], isString);
+  for (const key of ['supportedInterfaces', 'additionalInterfaces']) {
+    if (key in card) card[key] = objects(card[key], iface) ?? [];
+  }
+  if ('securitySchemes' in card) {
+    card['securitySchemes'] = isObject(card['securitySchemes'])
+      ? Object.fromEntries(Object.entries(card['securitySchemes']).filter(([, s]) => isObject(s)))
+      : {};
+  }
+  if ('capabilities' in card) {
+    if (!isObject(card['capabilities'])) delete card['capabilities'];
+    else {
+      const caps = typed(card['capabilities'], ['streaming', 'extendedAgentCard'], isBoolean);
+      if ('extensions' in caps) {
+        caps['extensions'] = objects(caps['extensions'], (e) => {
+          const ext = typed(e, ['uri'], isString);
+          if ('params' in ext && !isObject(ext['params'])) delete ext['params'];
+          return ext;
+        }) ?? [];
+      }
+      card['capabilities'] = caps;
+    }
+  }
+  if ('skills' in card) {
+    card['skills'] = objects(card['skills'], (s) => {
+      const skill = typed(s, ['id', 'name', 'description'], isString);
+      for (const key of ['tags', 'inputModes', 'outputModes', 'examples']) if (key in skill) skill[key] = strings(skill[key]) ?? [];
+      return skill;
+    }) ?? [];
+  }
+  return card as AgentCard;
 }
 
 /**

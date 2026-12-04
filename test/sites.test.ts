@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { after, describe, it } from 'node:test';
-import { addSavedSites, connect, savedSites } from '../src/bridge.ts';
+import { after, describe, it, mock } from 'node:test';
+import { addSavedSites, connect, savedSites, signIns } from '../src/bridge.ts';
 import { credentialsFile, loadConfig } from '../src/config.ts';
 import { formatError } from '../src/format.ts';
 import { parseProfiles } from '../src/profiles.ts';
@@ -144,6 +144,23 @@ describe('identifySite', () => {
     assert.deepEqual(await identifySite(sign, { fetchFn }), { host: 'abc.atlassian.net', cloudId: ABC, orgId: ORG });
     await assert.rejects(confirmSite(sign, 'xyz.atlassian.net', fetchFn), SiteMismatchError);
     assert.deepEqual(lookups, ['abc.atlassian.net', 'xyz.atlassian.net']);
+  });
+
+  it('keeps a site it cannot check as a label, says so once, and records nothing', async () => {
+    const errors = mock.method(console, 'error', () => {});
+    try {
+      const { sign, store } = memoryStore('opaque-atlassian-token');
+      const { fetchFn, lookups } = tenantFetch();
+      assert.deepEqual(await identifySite(sign, { host: 'unread.atlassian.net', fetchFn }), { host: 'unread.atlassian.net' });
+      assert.deepEqual(await identifySite(sign, { host: 'unread.atlassian.net', fetchFn }), { host: 'unread.atlassian.net' });
+      assert.deepEqual(lookups, []);
+      assert.equal(store.saved.length, 0, 'an unchecked site is never recorded as confirmed');
+      const said = errors.mock.calls.map((c) => c.arguments.join(' ')).filter((l) => l.includes('unread.atlassian.net'));
+      assert.equal(said.length, 1);
+      assert.match(said[0]!, /is not checked; it is a label only/);
+    } finally {
+      errors.mock.restore();
+    }
   });
 
   it('labels non-Atlassian sign-ins with the configured site only', async () => {
@@ -312,6 +329,22 @@ describe('per-site sign-ins', () => {
     await new AuthStore(credentialsFile(config, 'rovo', 'new.atlassian.net')).save(record(atlassianToken(ABC)));
     assert.deepEqual(await savedSites(config, 'rovo'), ['new.atlassian.net']);
     assert.deepEqual(await savedSites(config, 'rovo', ATLASSIAN_SITES), [], 'with the hook it must be confirmed first');
+  });
+
+  it("reads token claims only from sign-ins issued by the hook's provider", async () => {
+    const { dir, config, profile, record } = await setup();
+    const foreign = (token: string) => ({ ...record(token), issuer: 'https://idp.example' });
+    await new AuthStore(credentialsFile(config, 'rovo')).save(foreign(atlassianToken(ABC)));
+    await new AuthStore(credentialsFile(config, 'rovo', 'xyz.atlassian.net')).save(foreign(atlassianToken(ABC)));
+    await new AuthStore(credentialsFile(config, 'rovo', 'new.atlassian.net')).save(foreign(atlassianToken(XYZ)));
+    const { fetchFn, lookups } = tenantFetch();
+    await connect(profile, config, fetchFn, {}, 'abc.atlassian.net');
+    assert.deepEqual(lookups, [], 'no site lookups for another provider\'s sign-in');
+    assert.ok(!(await readdir(dir)).includes('rovo@abc.atlassian.net.json'), 'the single sign-in is not moved by its token claims');
+    // Unread, the sign-in counts as the site it was saved under, as without the hook.
+    assert.deepEqual(await savedSites(config, 'rovo', ATLASSIAN_SITES), ['new.atlassian.net', 'xyz.atlassian.net']);
+    const xyz = (await signIns(config, profile)).find((s) => s.site === 'xyz.atlassian.net');
+    assert.deepEqual(xyz, { site: 'xyz.atlassian.net', state: 'signed-in' }, 'no identity taken from the token');
   });
 
   it('refuses sites the profile does not list', async () => {

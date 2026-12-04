@@ -110,6 +110,16 @@ const V1_TASK = {
 };
 
 describe('response normalisation', () => {
+  it('indents data parts only when small and shallow', () => {
+    const deep = JSON.parse(`${'['.repeat(5_000)}${']'.repeat(5_000)}`) as unknown;
+    const started = Date.now();
+    const task = normaliseTask({ id: 't', status: { state: 'completed' }, artifacts: [{ artifactId: 'a', parts: [{ kind: 'data', data: deep }, { kind: 'data', data: { a: [1] } }] }] });
+    assert.ok(Date.now() - started < 500);
+    assert.ok(task.artifactText.includes(`\`\`\`json\n${'['.repeat(5_000)}`), 'deep data on one line');
+    assert.ok(task.artifactText.includes('```json\n{\n  "a": [\n    1\n  ]\n}\n```'), 'small data indented');
+    assert.ok(task.artifactText.length < 11_000);
+  });
+
   it('normalises a v0.3 task with text, data and file parts', () => {
     const task = normaliseTask(V03_TASK);
     assert.equal(task.id, 't1');

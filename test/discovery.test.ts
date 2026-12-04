@@ -104,13 +104,44 @@ describe('discovery: step 1, static card', () => {
     });
   }
 
-  it('counts a timeout as no card', async () => {
+  it('stops, unsure, after a timeout', async () => {
     const hang = (async (_url: string, init?: RequestInit) =>
       new Promise((_, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal!.reason)))) as FetchFn;
     // AbortSignal.timeout does not keep the event loop alive on its own.
     const alive = setTimeout(() => {}, 5_000);
     const found = await findStaticCard(base, hang, 30).finally(() => clearTimeout(alive));
-    assert.deepEqual(found.tried, [`${cardJson} (timed out)`, `${agentJson} (timed out)`]);
+    assert.deepEqual(found, { tried: [`${cardJson} (timed out)`], unsure: true });
+  });
+
+  for (const status of [503, 429, 408]) {
+    it(`stops, unsure, after HTTP ${status} (it may pass)`, async () => {
+      const busy = () => new Response('busy', { status, headers: { 'retry-after': '0' } });
+      const found = await findStaticCard(base, table({ [cardJson]: busy, [agentJson]: json(jsonRpcCard('https://x/a2a')) }).fetchFn);
+      assert.deepEqual(found, { tried: [`${cardJson} (HTTP ${status})`], unsure: true });
+    });
+  }
+
+  it('drops wrong-typed card fields instead of failing on them', async () => {
+    const odd = { name: 'Odd', capabilities: { extensions: 'nope', streaming: 'yes' }, supportedInterfaces: [{ url: 'https://x/a2a', protocolBinding: 'JSONRPC', protocolVersion: 1 }], skills: 'many' };
+    const found = await findStaticCard(base, table({ [cardJson]: json(odd) }).fetchFn);
+    assert.deepEqual(found.card, { name: 'Odd', capabilities: { extensions: [] }, supportedInterfaces: [{ url: 'https://x/a2a', protocolBinding: 'JSONRPC' }], skills: [] });
+  });
+});
+
+describe('discovery: credentials never follow a card host failure', () => {
+  it('does not treat a url as an MCP server while its card host is failing', async () => {
+    const base = 'https://cards.example/agents/a';
+    const [cardJson] = staticCardUrls(base) as [string, string];
+    const { fetchFn, seen } = table({ [cardJson]: () => new Response('down', { status: 503, headers: { 'retry-after': '0' } }) });
+    const profile = parseProfiles({
+      agents: { a: { url: base, auth: { type: 'header', name: 'X-Key', valueEnv: 'A2A_BRIDGE_SECRET_K' } } },
+    }).agents.get('a')!;
+    const config = loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: join(tmpdir(), 'a2a-unused-creds') });
+    await assert.rejects(
+      connect(profile, config, fetchFn, { A2A_BRIDGE_SECRET_K: 'secret' }).then((b) => b.resolved()),
+      (err: Error) => err instanceof DiscoveryError && /could not check for a static agent card/.test(err.message),
+    );
+    assert.ok(seen.every(({ init }) => (init?.method ?? 'GET') === 'GET' && !new Headers(init?.headers).has('x-key')), 'no credentialed request');
   });
 });
 
@@ -201,6 +232,13 @@ describe('discovery: step 2, A2A tools over MCP', () => {
   it('finds the one set of default-stem tools', () => {
     const names = ['x-send-message_dev', 'x-get-task_dev', 'x-cancel-task_dev', 'x-describe_dev', 'x-unrelated', 'send-message-help'];
     assert.deepEqual(findToolBindings(names), [toolNames('x-', '_dev')]);
+  });
+
+  it('skips invalid tool names, quickly, whatever their length', () => {
+    const huge = 'send-message'.repeat(50_000);
+    const started = Date.now();
+    assert.deepEqual(findToolBindings([huge, `x${huge}`, 'send-message', 'get-task', 'cancel-task', 'describe']), [toolNames()]);
+    assert.ok(Date.now() - started < 500, 'linear in the names, not quadratic');
   });
 
   it('finds no set when a tool is missing, and every complete set otherwise', () => {

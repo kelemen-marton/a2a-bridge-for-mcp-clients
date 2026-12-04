@@ -209,6 +209,14 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
   /** A site as typed, normalised the way its agent's profile does (bare names only with a site identity hook). */
   const siteOf = (input: string, agent: string): string | undefined =>
     normaliseSite(input, siteIdentityHook(profiles.agents.get(agent)?.siteIdentity));
+  /** Whether `input` names a site for `agent` (or for any agent): else a site filter would match only site-less records. */
+  const anySiteOf = (input: string, agent: string | undefined): boolean =>
+    (agent ? [agent] : [...profiles.agents.keys()]).some((a) => siteOf(input, a) !== undefined);
+  /** A saved conversation on the site `input` names; never one without a site. */
+  const sameSite = (input: string, s: SessionRecord): boolean => {
+    const host = siteOf(input, s.agent);
+    return host !== undefined && s.site === host;
+  };
   /** The MCP client this server talks to; each client lists only the conversations it started. */
   const clientName = (): string | undefined => oneLine(server.server.getClientVersion()?.name ?? '', 100) || undefined;
   /**
@@ -646,9 +654,10 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
     },
     traced(async ({ agent, site, unfinished, refresh = true, limit = 20 }) => {
       // Only this MCP client's conversations (and ones saved before clients were recorded).
+      if (site && !anySiteOf(site, agent)) return errorResult(`"${oneLine(site, 100)}" is not a site hostname.`);
       const me = clientName();
       let list = (await sessions.all()).filter(
-        (s) => (!s.client || s.client === me) && (!agent || s.agent === agent) && (!site || s.site === siteOf(site, s.agent)),
+        (s) => (!s.client || s.client === me) && (!agent || s.agent === agent) && (!site || sameSite(site, s)),
       );
       const isOpen = (s: SessionRecord): boolean => {
         const task = currentTask(s);
@@ -835,10 +844,11 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
     },
     traced(async ({ agent, site, contextId, finished = false }) => {
       if (Boolean(contextId) === finished) return errorResult('Pass either contextId or finished: true.');
+      if (site && !anySiteOf(site, agent)) return errorResult(`"${oneLine(site, 100)}" is not a site hostname.`);
       const me = clientName();
       // Only this MCP client's conversations, as list_agent_tasks shows them.
       const isMine = (s: SessionRecord): boolean =>
-        (!s.client || s.client === me) && (!agent || s.agent === agent) && (!site || s.site === siteOf(site, s.agent));
+        (!s.client || s.client === me) && (!agent || s.agent === agent) && (!site || sameSite(site, s));
       const mine = (await sessions.all()).filter(isMine);
       const ended = (s: SessionRecord): boolean => {
         const task = currentTask(s);

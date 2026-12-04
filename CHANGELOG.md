@@ -8,7 +8,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- `get_agent_task` takes `history: true` to show the task's messages, oldest first, as the agent keeps them (`history`, or the A2A 1.1 `timeline`): the newest 50, each cut at 4,000 characters, and together with the answer within one answer's 100k-character limit (the oldest messages are dropped first). Agents that keep their questions and replies only in the task's status, not in its history (A2A allows both), still show their side: the current status message is added as the latest turn, labelled `[agent, current status]`, unless it is already in the history. Earlier status messages are gone at the agent and are not stored by the bridge. Messages are marked as agent output like answers, and message text cannot pose as a `[user]` or `[agent]` turn. After following a stream, the task is read again so the history is complete.
+- `get_agent_task` takes `history: true` to show the task's messages, oldest first, as the agent keeps them (`history`, or the A2A 1.1 `timeline`): the newest 50, each cut at 4,000 characters, and together with the answer within one answer's 100k-character limit (the oldest messages are dropped first). Agents that keep their questions and replies only in the task's status, not in its history (A2A allows both), still show their side: the current status message is added as the latest turn, labelled `[agent, current status #tag]`, unless it is already in the history. Earlier status messages are gone at the agent and are not stored by the bridge. Messages are marked as agent output like answers, and labelled `[user #tag]` or `[agent #tag]` with a random tag that is new for every answer, so message text cannot pose as another turn. After following a stream, the task is read again so the history is complete.
 - Finding an agent from one URL: a profile's `url` replaces `cardUrl`, `endpoint` and `mcpTools`, and the bridge finds the rest along a fallback chain: a static card fetched publicly (`url` itself if it ends in `.json`, else `<url>/.well-known/agent-card.json`, then `agent.json`, never the host root of a URL with a path), else A2A tools over MCP at `url`, found by their default names (exactly one set of `send-message`, `get-task`, `cancel-task` and `describe` with a shared prefix and suffix) with the card from the `describe` tool. The card's binding is then used: the new MCP tools binding extension, else its JSON-RPC interface. When nothing is found, the error lists what was tried, and the next call looks again.
 - The MCP tools binding, an A2A extension (`tag:kelemen-marton.github.io,2026:a2a-bridge-for-mcp-clients/mcp-tools-binding/v1`, described in the README): an agent card names the MCP server (`mcpUrl`), A2A `version`, `tools` and `resultEnvelope` through which its agent is reached. It's also honoured in cards that `cardUrl` names. A card fetched over MCP may only confirm its own server; its interfaces and other MCP URLs are ignored.
 - URLs in agent cards may contain `{site}`, and with the profile's `siteIdentity` `{cloudId}`, filled per site as in a profile's `endpoint`.
@@ -22,6 +22,16 @@ All notable changes to this project are documented here. The format follows
 - The Rovo stream-delta quirk comes only from the Rovo preset or the profile's `quirks`, no longer from the endpoint's host.
 - The client registration endpoint a card extension names in `target_url` is described as a generic card hint.
 - A card refresh no longer adopts an endpoint on another path of the same origin, or another transport: saved sign-ins are bound to the exact URL, so the current connection is kept (and the change logged), as for another origin.
+
+### Security
+
+- A profile `url` is treated as an MCP server only when the static card is certainly absent (a 4xx other than 408 or 429, or a body that is not a card). A timeout, network error, 5xx, 408 or 429 stops discovery with an error and the next call tries again, so a header secret is never sent to the card host because its card could not be read.
+- Agent cards are checked field by field: values of the wrong type are dropped, so a malformed card cannot break later steps.
+- The MCP tool scan for A2A tool sets ignores tool names that are not valid names before matching, so a server listing many long names cannot make it slow.
+- Task history labels carry a random tag per answer, and invisible format characters and unusual line breaks are removed from agent output (see the history entry above).
+- Data parts are indented only when small and shallow; deeply nested or large JSON is shown compact.
+- `list_agent_tasks` and `forget_agent_conversation` refuse a `site` that is not a hostname, instead of matching conversations without a site.
+- With a site identity hook, saved sign-ins are read for their site only when they come from the hook's own authorization server. A site that cannot be checked because the token names none is logged and kept as a label, never recorded as confirmed.
 
 ## [0.2.6] - 2026-12-04
 

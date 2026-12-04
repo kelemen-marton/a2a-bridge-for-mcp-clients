@@ -16,7 +16,7 @@
  * from: its interfaces and any other MCP URL are ignored.
  */
 import { z } from 'zod';
-import { findEndpoint, type AgentCard, type Endpoint } from './card.ts';
+import { cardShape, findEndpoint, type AgentCard, type Endpoint } from './card.ts';
 import { assertNoDowngrade, assertSecureUrl, errorMessage, readTextLimited, type FetchFn } from './http.ts';
 import { A2A_METHODS, TOOL_NAME, type ToolMap } from './mcp-tools.ts';
 import { DEFAULT_RETRY, withRetries } from './retry.ts';
@@ -85,12 +85,22 @@ const looksLikeCard = (raw: unknown): raw is AgentCard =>
   !Array.isArray(raw) &&
   (Array.isArray((raw as AgentCard).supportedInterfaces) || typeof (raw as AgentCard).url === 'string' || typeof (raw as AgentCard).name === 'string');
 
+/** A probe that found no card: `absent` when the answer says so, else it may be a passing failure. */
+interface NoCard {
+  reason: string;
+  absent: boolean;
+}
+/** Statuses that say there is no card here; others (408, 429, 5xx) may pass. */
+const definitelyNoCard = (status: number): boolean => status >= 400 && status < 500 && status !== 408 && status !== 429;
+
 /**
  * One public GET for a card, without credentials or redirects. Anything that
- * is not a card (an error status, HTML, an SSE stream, non-JSON, a timeout)
- * comes back as the reason, never as an exception.
+ * is not a card comes back as the reason, never as an exception: `absent`
+ * for an answer that says so (a 4xx, HTML, an SSE stream, non-JSON, JSON that
+ * is not a card), not for one that may pass (a timeout, a network error,
+ * 408, 429 or 5xx after retries).
  */
-async function probe(url: string, fetchFn: FetchFn, timeoutMs: number): Promise<AgentCard | string> {
+async function probe(url: string, fetchFn: FetchFn, timeoutMs: number): Promise<{ card: AgentCard } | NoCard> {
   const signal = AbortSignal.timeout(timeoutMs);
   let res: Response;
   try {
@@ -101,18 +111,22 @@ async function probe(url: string, fetchFn: FetchFn, timeoutMs: number): Promise<
       policy: DEFAULT_RETRY,
     });
   } catch (err) {
-    return signal.aborted ? 'timed out' : oneLine(errorMessage(err), 200);
+    return { reason: signal.aborted ? 'timed out' : oneLine(errorMessage(err), 200), absent: false };
   }
   const type = (res.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase();
   if (!res.ok || type === 'text/event-stream' || type === 'text/html') {
     await res.body?.cancel().catch(() => {});
-    return res.ok ? `not a card (${oneLine(type, 60)})` : `HTTP ${res.status}`;
+    if (res.ok) return { reason: `not a card (${oneLine(type, 60)})`, absent: true };
+    return { reason: `HTTP ${res.status}`, absent: definitelyNoCard(res.status) };
   }
   try {
     const raw: unknown = JSON.parse(await readTextLimited(res));
-    return looksLikeCard(raw) ? raw : 'not an agent card';
+    const card = looksLikeCard(raw) ? cardShape(raw) : undefined;
+    return card ? { card } : { reason: 'not an agent card', absent: true };
   } catch (err) {
-    return signal.aborted ? 'timed out' : err instanceof SyntaxError ? 'not JSON' : oneLine(errorMessage(err), 200);
+    if (signal.aborted) return { reason: 'timed out', absent: false };
+    // Not JSON, or larger than any card: not a card. Other read errors may pass.
+    return err instanceof SyntaxError ? { reason: 'not JSON', absent: true } : { reason: oneLine(errorMessage(err), 200), absent: /too large|exceeded/i.test(errorMessage(err)) };
   }
 }
 
@@ -122,6 +136,8 @@ export interface StaticCardSearch {
   cardUrl?: string;
   /** What was tried and why it was not a card, one entry per URL. */
   tried: string[];
+  /** Set when a probe failed in a way that may pass, so the absence of a card is not known. */
+  unsure?: boolean;
 }
 
 /** Step 1: the first static card found for `url`, publicly. */
@@ -129,8 +145,10 @@ export async function findStaticCard(url: string, fetchFn: FetchFn = fetch, time
   const tried: string[] = [];
   for (const candidate of staticCardUrls(url)) {
     const result = await probe(candidate, fetchFn, timeoutMs);
-    if (typeof result !== 'string') return { card: result, cardUrl: candidate, tried };
-    tried.push(`${candidate} (${result})`);
+    if ('card' in result) return { card: result.card, cardUrl: candidate, tried };
+    tried.push(`${candidate} (${result.reason})`);
+    // A failure that may pass leaves open whether there is a card: stop rather than guess.
+    if (!result.absent) return { tried, unsure: true };
   }
   return { tried };
 }

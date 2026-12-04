@@ -179,6 +179,34 @@ const optionalInt = (v: unknown): number | undefined => {
   return typeof n === 'number' && Number.isSafeInteger(n) ? n : undefined;
 };
 
+/** Data parts are indented only when small and shallow: indentation grows with depth squared. */
+const MAX_PRETTY_JSON_CHARS = 20_000;
+const MAX_PRETTY_JSON_DEPTH = 20;
+
+/** A data part's JSON: indented when small and shallow, else on one line. */
+function dataJson(data: unknown): string {
+  const compact = JSON.stringify(data) ?? 'null';
+  if (compact.length > MAX_PRETTY_JSON_CHARS || jsonDepth(compact) > MAX_PRETTY_JSON_DEPTH) return compact;
+  return JSON.stringify(data, null, 2);
+}
+
+/** The deepest nesting of brackets in a JSON text (outside strings). */
+function jsonDepth(json: string): number {
+  let depth = 0;
+  let max = 0;
+  let inString = false;
+  for (let i = 0; i < json.length; i++) {
+    const c = json[i];
+    if (inString) {
+      if (c === '\\') i++;
+      else if (c === '"') inString = false;
+    } else if (c === '"') inString = true;
+    else if (c === '{' || c === '[') max = Math.max(max, ++depth);
+    else if (c === '}' || c === ']') depth--;
+  }
+  return max;
+}
+
 /**
  * Renders one part as text. v0.3 parts carry `kind` (`text`/`data`/`file`);
  * v1.0 parts are a oneof of `text`/`data`/`url`/`raw`.
@@ -190,7 +218,7 @@ function partToText(part: unknown): string | undefined {
     // A schema-described media type (v1.x `mediaType`) tells the reader what the JSON is.
     const mediaType = optionalString(part['mediaType']);
     const label = mediaType && !/^application\/json$/i.test(mediaType) ? `${mediaType}:\n` : '';
-    return `${label}\`\`\`json\n${JSON.stringify(part['data'], null, 2)}\n\`\`\``;
+    return `${label}\`\`\`json\n${dataJson(part['data'])}\n\`\`\``;
   }
 
   const file = isObject(part['file']) ? part['file'] : undefined;

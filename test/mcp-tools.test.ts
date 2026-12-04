@@ -143,6 +143,19 @@ describe('MCP tools: profiles', () => {
     it(`rejects ${label}`, () => assert.throws(() => parseProfiles({ agents: { a: { mcpTools } } }), pattern));
   }
 
+  it('fills {site} in the MCP URL for each site, and needs a site to do so', async () => {
+    const profile = parseProfiles({
+      agents: { a: { mcpTools: { url: 'https://{site}/mcp/app' }, auth: { type: 'none' }, sites: ['north.example.com', 'south.example.com'] } },
+    }).agents.get('a')!;
+    const config = loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: join(tmpdir(), 'a2a-unused') });
+    const neverFetch = (async () => {
+      throw new Error('no network');
+    }) as FetchFn;
+    const south = await connect(profile, config, neverFetch, {}, 'south.example.com');
+    assert.equal(south.endpoint.url, 'https://south.example.com/mcp/app');
+    await assert.rejects(connect(profile, config, neverFetch, {}), /per site.*choose a site/);
+  });
+
   it('rejects mcpTools together with a card, an endpoint or streaming', () => {
     const mcpTools = { url: 'https://mcp.example.com/app' };
     assert.throws(() => parseProfiles({ agents: { a: { mcpTools, cardUrl: 'https://x/card' } } }), /mcpTools replaces cardUrl and endpoint/);

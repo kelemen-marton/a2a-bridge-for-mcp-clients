@@ -203,8 +203,8 @@ const toolAffix = z.string().regex(/^[A-Za-z0-9_.-]{0,100}$/, 'may contain only 
  */
 const McpToolsSchema = z
   .object({
-    /** The MCP server (Streamable HTTP). */
-    url: secureUrl,
+    /** The MCP server (Streamable HTTP). `{site}` and `{cloudId}` make it per site, as in `endpoint`. */
+    url: z.string().refine((u) => secureUrl.safeParse(sampleEndpoint(u)).success, 'must be an https URL (http only for loopback hosts); {site} and {cloudId} may be used'),
     /** A2A version of the objects the tools return. */
     version: z.enum(['1.0', '1.1']).optional(),
     /** Default tool names are `<toolPrefix><stem><toolSuffix>`, e.g. `my-app-send-message_development`. */

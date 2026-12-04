@@ -264,7 +264,7 @@ export async function connect(
   const { card, cardUrl: publicCardUrl } = found;
   // A per-site endpoint ({site}/{cloudId}) is filled for this site. Over MCP tools, the endpoint is the MCP server.
   const endpoint: Endpoint = mcpTools
-    ? { url: mcpTools.url, version: mcpTools.version, transport: 'mcp-tools' as const }
+    ? { url: await fillEndpoint(mcpTools.url, site, fetchFn, siteIdentityHook(profile.siteIdentity)), version: mcpTools.version, transport: 'mcp-tools' as const }
     : profile.endpoint
       ? { ...profile.endpoint, url: await fillEndpoint(profile.endpoint.url, site, fetchFn, siteIdentityHook(profile.siteIdentity)) }
       : found.binding!.endpoint;

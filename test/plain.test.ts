@@ -409,6 +409,13 @@ describe('plain MCP mode: end to end', () => {
       assert.deepEqual(agent.calls.at(-1), { tool: 'stats', args: { path: '/mcp/south.example.com' } });
     });
 
+    it('reaches a per-site MCP URL from mcpTools too', async () => {
+      await open({ kb: { mcpTools: { url: agent.url.replace('/mcp/app', '/mcp/{site}') }, mcpMode: 'plain', auth: { type: 'none' }, sites } });
+      await call('kb__connect', { [SITE_ARG]: 'south.example.com' });
+      const south = await call('kb__south-only');
+      assert.match(south.text, /south at \/mcp\/south\.example\.com/);
+    });
+
     it('asks for the site when several offer the tool', async () => {
       await open(profile(), { elicit: (offered) => offered.at(-1)! });
       await call('kb__connect', { [SITE_ARG]: 'north.example.com' });

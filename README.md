@@ -5,9 +5,25 @@
 [![npm](https://img.shields.io/npm/v/a2a-bridge-for-mcp-clients)](https://www.npmjs.com/package/a2a-bridge-for-mcp-clients) [![CI](https://github.com/kelemen-marton/a2a-bridge-for-mcp-clients/actions/workflows/ci.yml/badge.svg)](https://github.com/kelemen-marton/a2a-bridge-for-mcp-clients/actions/workflows/ci.yml) [![A2A Bridge for MCP Clients MCP server](https://glama.ai/mcp/servers/kelemen-marton/a2a-bridge-for-mcp-clients/badges/score.svg)](https://glama.ai/mcp/servers/kelemen-marton/a2a-bridge-for-mcp-clients)
 
 `a2a-bridge-for-mcp-clients` is a local stdio [MCP](https://modelcontextprotocol.io) server that lets MCP clients (Claude Code, Claude Desktop,
-Codex, Cursor, VS Code, Windsurf and others) talk to [A2A](https://a2a-protocol.org) agents through one tool.
-[Atlassian Rovo](https://a2a.atlassian.com/.well-known/agent.json) works out of the box. You can add any other A2A agent in a
-profile file.
+Codex, Cursor, VS Code, Windsurf and others) talk to [A2A](https://a2a-protocol.org) agents, and to agents that are only reachable over MCP.
+You add agents in a profile file. One agent, [Atlassian Rovo](https://a2a.atlassian.com/.well-known/agent.json), works out of the box, without one.
+
+### Why a bridge
+
+Nobody yet knows which way GenAI tooling will go. Several de facto standards and practices exist side by side, and each moves fast:
+- MCP connects models to tools;
+- A2A connects agents to agents;
+- platforms add their own conventions on top: hosted MCP gateways, app frameworks that expose actions as MCP tools, vendor-specific sign-in and tenancy.
+
+An agent is often reachable in only one of these ways. And many platforms lack the abstraction layer that would let a client talk to it efficiently and idiomatically:
+- MCP clients don't speak A2A;
+- some platforms can host an MCP server but not an A2A endpoint;
+- an agent's tools may only be usable after a per-site sign-in that the client doesn't handle.
+
+The bridge fills that gap on the client side, without waiting for every platform to converge:
+- **The protocol is chosen per agent, at run time.** From one URL, the bridge finds a static agent card, A2A methods offered as MCP tools, or a binding the card names. Then it uses whichever works.
+- **Configuration, not code.** A profile switches an agent between native A2A, A2A over MCP and plain MCP. The same profile also sets sign-in (OAuth discovery, pre-registered clients, API keys) and sites, and it can add a quirk for an agent that bends the spec. When a platform changes how it exposes its agents, you edit the profile, not the client or the agent.
+- **One consistent surface for the model.** Agents keep the same tools, conversation handling, size limits and untrusted-content marking, whichever protocol is underneath. So a workflow doesn't depend on how each agent happens to be reached today.
 
 ### Three ways to reach an agent
 
@@ -91,7 +107,7 @@ Each tool except `list_agents` takes an optional `agent` parameter. It lists the
 | Tool | Purpose |
 | --- | --- |
 | `ask_agent(agent?, target?, message, contextId?, taskId?, skill?, input?, site?)` | Sends a message and waits until the task finishes, needs input, or `A2A_BRIDGE_ASK_TIMEOUT_MS` elapses. Returns the answer plus `agent`/`target`/`route`/`skill`/`site`/`organization`/`account`/`contextId`/`taskId`/`trace`. |
-| `list_agents()` | Lists the configured agents with their skill names, sites and sign-in state (the site, and for Atlassian sign-ins its cloud id, organization and account). Reads saved sign-ins and fetches public agent cards; it never signs in or sends credentials. |
+| `list_agents()` | Lists the configured agents with their skill names, sites and sign-in state (the site, and with a site identity provider such as Atlassian, its cloud id, organization and account). Reads saved sign-ins and fetches public agent cards; it never signs in or sends credentials. |
 | `list_agent_tasks(agent?, site?, unfinished?, refresh?, limit?)` | Lists the conversations this client started, newest first, kept across restarts: agent, site, title, `contextId`, and the last task's state, refreshed from the agent where a sign-in exists. |
 | `get_agent_skills(agent?, target?)` | Lists the agent's skills from its card (including an authenticated extended card), with the input schema of skills that take structured input. |
 | `get_agent_task(agent?, target?, site?, taskId, wait?, history?)` | Checks a task that was still running. With `wait: true` it waits until the task finishes or needs input (up to the ask timeout), following the agent's stream where it streams, else polling. With `history: true` it also shows the task's messages, oldest first, as the agent keeps them, plus the agent's current status message when the agent keeps it only there: the newest 50, each cut at 4,000 characters, and together with the answer at most 100k characters. |
@@ -227,7 +243,7 @@ Profiles live in `~/.config/a2a-bridge-for-mcp-clients/agents.json`. Use `A2A_BR
 | `allowedOrigins` | With `url`: origins (such as `https://rpc.example.org`) other than the url's own that the card may name, as a JSON-RPC endpoint or an MCP server. Any other origin is refused before credentials are sent. |
 | `cardUrl` | The agent card. It supplies the endpoint (a JSON-RPC interface, or the [MCP tools binding](#finding-an-agent-from-one-url)), protocol version, streaming support and OAuth hints. URLs in it may contain `{site}`, and with `siteIdentity` `{cloudId}`. |
 | `endpoint` | `{ url, version }` for agents without a public card. Overrides the card. The URL may contain `{site}`, filled per site, and with `siteIdentity` `{cloudId}` (see the `forge-app` example). |
-| `mcpTools` | Instead of `cardUrl` and `endpoint`: reach the agent through a remote MCP server whose tools implement the A2A methods. `{ url, toolPrefix?, toolSuffix?, tools?, version? }`; see [Agents reachable as MCP tools](#agents-reachable-as-mcp-tools). |
+| `mcpTools` | Instead of `cardUrl` and `endpoint`: reach the agent through a remote MCP server whose tools implement the A2A methods (or, in plain mode, its own tools). `{ url, toolPrefix?, toolSuffix?, tools?, version? }`; the URL may contain `{site}`, filled per site, and with `siteIdentity` `{cloudId}`. See [Agents reachable as MCP tools](#agents-reachable-as-mcp-tools). |
 | `mcpMode` | For agents behind an MCP server: `"a2a"` (the default) runs A2A over its tools; `"plain"` forwards its own tools instead. See [Plain MCP mode](#plain-mcp-mode). |
 | `forwardedTools` | With `"mcpMode": "plain"`: `{ include?, exclude?, prefix? }`, which tools are forwarded and under what prefix. |
 | `streaming` | Overrides the card's streaming capability. |
@@ -403,7 +419,7 @@ With `"mcpMode": "plain"`, the bridge forwards an MCP server's own tools to the 
 - **Definitions.** Descriptions are cut at 2,000 characters and labelled as the agent's own words; input schemas over 32 KB are left out; annotations keep only the standard hints. The server's input schema is shown as it is, and the server validates the arguments.
 - **Results.** Text only: text content is forwarded inside the same untrusted-content delimiters as A2A answers (structured content, as JSON text, when there is no text). Images, audio and resources are left out, and a separate block says what was left out. A tool error stays an error.
 - **Sign-in and startup.** At startup the bridge shows the last tool list it saw (cached under `<credentials dir>/plain-tools/`, names and schemas only) and refreshes it in the background with saved or refreshable credentials only. Until an agent's tools are listed, a `<prefix>__connect` tool signs in (which may open a browser) and lists them. The client is told when the list changes.
-- **Sites.** With several `sites`, each site's tools are listed separately and each tool takes a `bridge_site` argument whose values are the sites that offer it; when it is left out and several sites offer the tool, the user is asked. When sites define a tool differently, the first site's definition (in profile order) is used, and the others are left out of that tool's sites and logged. A server tool with its own `bridge_site` argument is not forwarded.
+- **Sites.** With several `sites`, each site's tools are listed separately (from its own server when the MCP URL contains `{site}`, else from the same server under that site's sign-in), and each tool takes a `bridge_site` argument whose values are the sites that offer it; when it is left out and several sites offer the tool, the user is asked. When sites define a tool differently, the first site's definition (in profile order) is used, and the others are left out of that tool's sites and logged. A server tool with its own `bridge_site` argument is not forwarded.
 - **A2A-only settings** (`streaming`, `targets`, `defaultTarget`, `metadata`, `siteMetadata`) are rejected in plain mode, a target cannot route to a plain agent, and the default agent must be an A2A agent.
 
 #### Finding an agent from one URL

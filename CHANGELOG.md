@@ -9,7 +9,8 @@ All notable changes to this project are documented here. The format follows
 ### Added
 
 - Plain MCP mode: with `"mcpMode": "plain"`, an agent behind an MCP server has its own tools forwarded to the client as `<prefix>__<tool>`, instead of being reached through A2A over its tools. `forwardedTools` sets an `include` or `exclude` list and the prefix. The A2A tools a server also offers are hidden, at most 100 tools per agent are forwarded, descriptions and schemas are bounded, and results are forwarded as delimited text only, with other content dropped and noted. With several sites, each tool takes a `bridge_site` argument listing the sites that offer it. Tool lists are cached and refreshed at startup without a browser sign-in; until then a `<prefix>__connect` tool signs in and lists them. See the README and `docs/design/plain-mcp-mode.md`.
-- The README explains the three use cases (native A2A, A2A over MCP, plain MCP) and recommends registering only the bridge with a client.
+- `mcpTools.url` may contain `{site}` (and with `siteIdentity`, `{cloudId}`), filled for each site as in `endpoint`, so each site can have its own MCP server.
+- The README explains why the bridge exists, the three use cases (native A2A, A2A over MCP, plain MCP), and recommends registering only the bridge with a client.
 
 ### Changed
 

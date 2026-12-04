@@ -103,9 +103,11 @@ The answer's metadata explains such adjustments in a `note:` line.
 
 ### Sites: one agent, several sign-ins
 
-One agent can serve several sites (installations, tenants), each with its own sign-in. List them in the profile's `sites`, or sign in with `login <agent> --site <host>`: a site you've signed in to counts as one of the agent's sites. Answers name their site in the metadata block, and per-site endpoints (`{site}`) and per-site metadata (`siteMetadata`) follow the site that answers. For most agents a site is a label for a separate sign-in. For **Atlassian sign-ins** (Rovo, and any agent whose authorization server is Atlassian's), the bridge also checks which site a sign-in belongs to, as described below.
+One agent can serve several sites (installations, tenants), each with its own sign-in. List them in the profile's `sites`, or sign in with `login <agent> --site <host>`: a site you've signed in to counts as one of the agent's sites. Answers name their site in the metadata block, and per-site endpoints (`{site}`) and per-site metadata (`siteMetadata`) follow the site that answers. A site is a hostname (or a URL), and for most agents it is a label for a separate sign-in.
 
-#### Atlassian sites
+**Site identity.** Where a provider's tokens say which site they belong to, a profile can name that provider in `siteIdentity`, and the bridge then checks which site each sign-in belongs to. The one provider built in is `"atlassian"`, which the Rovo preset sets; set it yourself on other agents that sign in with Atlassian (Forge apps, for example). It applies only to sign-ins from that provider's own authorization server; with another one the site stays a label. Without `siteIdentity` the bridge never reads a token's claims, and logs a hint when an agent signs in with Atlassian.
+
+#### Atlassian sites (`"siteIdentity": "atlassian"`)
 
 An Atlassian sign-in is bound to the site you pick on the consent screen. Every answer therefore names its site, organization and account, for example:
 
@@ -116,7 +118,7 @@ organization: 065fd618-…
 account: Ada Lovelace (5eaf95b4…)
 ```
 
-The bridge reads the site's cloud id, the organization id and the account id (`sub`) from the access token itself, and compares the cloud id with the site's public `https://<site>/_edge/tenant_info`. The account's display name comes from Atlassian's `https://api.atlassian.com/me` (the `read:me` scope Rovo sign-ins include); that is the only call besides the agent that carries the token, and only the id and name are kept. The result is stored next to the tokens, so this happens once per sign-in. Without a configured site, `login` asks which site you chose (in a terminal); otherwise answers show `site: cloud id …` until you add `sites` to the profile. A bare name such as `abc` is short for `abc.atlassian.net`.
+The bridge reads the site's cloud id, the organization id and the account id (`sub`) from the access token itself, and compares the cloud id with the site's public `https://<site>/_edge/tenant_info`. The account's display name comes from Atlassian's `https://api.atlassian.com/me` (the `read:me` scope Rovo sign-ins include); that is the only call besides the agent that carries the token, and only the id and name are kept. The result is stored next to the tokens, so this happens once per sign-in. Without a configured site, `login` asks which site you chose (in a terminal); otherwise answers show `site: cloud id …` until you add `sites` to the profile. A bare name such as `abc` is short for `abc.atlassian.net`. A profile endpoint can contain `{cloudId}`, filled from the site's `tenant_info`.
 
 **Several sites.** Sign in to each one; each gets its own sign-in, and a site you've signed in to counts as one of the agent's sites (no profile change needed):
 
@@ -134,7 +136,7 @@ Sites can be custom domains (`login rovo --site jira.acme.com`); each is checked
 
 `ask_agent` then picks the site from, in order: the `site` parameter (`abc`, `abc.atlassian.net` or a URL), the conversation's site for follow-ups (`contextId`/`taskId`), the only site, or the one configured site named in the message ("Ask Rovo on abc.atlassian.net …"). Otherwise the user is asked: through an MCP elicitation prompt where the client supports it, else the tool returns the list of sites and the model asks. A `site` that only one agent lists also picks that agent.
 
-If a sign-in turns out to be for another site than the configured one, the bridge refuses to send the message, drops those tokens, and the next call opens the sign-in page again. An earlier single sign-in is moved to the matching site's credentials on first use, so you don't have to sign in again. Sites of other agents work the same way, as labels for separate sign-ins, without these checks.
+If a sign-in turns out to be for another site than the configured one, the bridge refuses to send the message, drops those tokens, and the next call opens the sign-in page again. An earlier single sign-in is moved to the matching site's credentials on first use, so you don't have to sign in again. Agents without `siteIdentity` keep separate sign-ins per site in the same way, without these checks.
 
 ### Skills and structured input
 
@@ -173,6 +175,7 @@ Profiles live in `~/.config/a2a-bridge-for-mcp-clients/agents.json`. Use `A2A_BR
       "endpoint": { "url": "https://api.atlassian.com/svc/jira/{cloudId}/apps/<app-id>_<env-id>/a2a", "version": "1.0" },
       "streaming": false,
       "sites": ["abc.atlassian.net"],
+      "siteIdentity": "atlassian",
       "auth": {
         "type": "oauth",
         "clientId": "<3LO client id>",
@@ -191,7 +194,8 @@ Profiles live in `~/.config/a2a-bridge-for-mcp-clients/agents.json`. Use `A2A_BR
         "toolPrefix": "my-app-",
         "toolSuffix": "_development"
       },
-      "sites": ["abc.atlassian.net"]
+      "sites": ["abc.atlassian.net"],
+      "siteIdentity": "atlassian"
     }
   }
 }
@@ -199,20 +203,21 @@ Profiles live in `~/.config/a2a-bridge-for-mcp-clients/agents.json`. Use `A2A_BR
 
 | Field | Meaning |
 | --- | --- |
-| `preset` | `"rovo"` fills in Rovo's card, auth, quirk and hints. Other fields override it. |
+| `preset` | `"rovo"` fills in Rovo's card, auth, quirk, site identity and hints. Other fields override it. |
 | `cardUrl` | The agent card. It supplies the endpoint, protocol version, streaming support and OAuth hints. |
-| `endpoint` | `{ url, version }` for agents without a public card. Overrides the card. The URL may contain `{site}` and `{cloudId}`, filled per site (see the `forge-app` example). |
+| `endpoint` | `{ url, version }` for agents without a public card. Overrides the card. The URL may contain `{site}`, filled per site, and with `siteIdentity` `{cloudId}` (see the `forge-app` example). |
 | `mcpTools` | Instead of `cardUrl` and `endpoint`: reach the agent through a remote MCP server whose tools implement the A2A methods. `{ url, toolPrefix?, toolSuffix?, tools?, version? }`; see [A2A over MCP tools](#a2a-over-mcp-tools). |
 | `streaming` | Overrides the card's streaming capability. |
 | `auth` | Defaults to `{ "type": "oauth" }` (discovery + dynamic client registration). Options: `oauth` with optional `clientId`/`clientSecretEnv` (pre-registered client), `authorizationEndpoint` + `tokenEndpoint` (skips discovery), `scopes`, `issuer`, `resource`, `authorizeParams`, `redirectUri` (see [Callback URLs](#callback-urls)); `header` (`name` + `valueEnv`); `none`. |
-| `quirks.streamDeltasWithoutAppend` | For agents that stream text deltas with `append: false` while the artifact is still open. The A2A spec says such chunks replace the text, so without this flag only the last chunk would remain. It's on for Rovo (its preset, or any profile whose endpoint host is `a2a.atlassian.com`) and off for everyone else. When a stream looks like this but the flag is off, the bridge logs a hint and keeps following the spec. |
+| `quirks.streamDeltasWithoutAppend` | For agents that stream text deltas with `append: false` while the artifact is still open. The A2A spec says such chunks replace the text, so without this flag only the last chunk would remain. The Rovo preset turns it on; it's off for every other profile unless set. When a stream looks like this but the flag is off, the bridge logs a hint and keeps following the spec. |
 | `forbiddenHint` | Advice appended to 403 errors. |
 | `description` | Shown to the model in the tool description. |
 | `targets` | Agents or sub-agents behind this endpoint, each with optional `agent`, `tenant`, `extension`, `instruction`, `metadata`, `siteMetadata`, `aliases`, `keepAlias` and `description`. See [Addressing agents behind an endpoint](#addressing-agents-behind-an-endpoint). |
 | `defaultTarget` | A target every message to this agent goes to, whatever alias or `target` the message names. See [Enforced default target](#enforced-default-target). |
 | `metadata` | Raw `message.metadata` added to every message to this agent (non-standard; see [Raw metadata](#raw-metadata)). |
 | `siteMetadata` | Raw metadata for one site only, merged over `metadata`. See [Raw metadata](#raw-metadata). |
-| `sites` | Optional: sites (e.g. `abc.atlassian.net`) to sign in to separately; sites signed in to with `login --site` are added automatically. See [Sites](#sites-one-agent-several-sign-ins). |
+| `sites` | Optional: sites (hostnames such as `tenant.example.com`) to sign in to separately; sites signed in to with `login --site` are added automatically. See [Sites](#sites-one-agent-several-sign-ins). |
+| `siteIdentity` | Optional: `"atlassian"` to check which site each sign-in belongs to, allow bare site names and `{cloudId}`. The Rovo preset sets it. See [Site identity](#sites-one-agent-several-sign-ins). |
 
 Secrets never go in the profile file. `clientSecretEnv` and `valueEnv` name environment variables, and those names must start with `A2A_BRIDGE_SECRET_`. That way a hostile profile can't send arbitrary environment secrets to its endpoint.
 
@@ -228,7 +233,7 @@ Cards from steps 2 and 3 supply skills, capabilities (including streaming) and d
 
 Patterns that often come with such agents:
 
-- **Per-site endpoints.** When each installation (site, tenant) of an agent has its own URL, the endpoint is a template: `{site}` is replaced with the site's hostname, and each site gets its own sign-in (`login <agent> --site <host>`). `{cloudId}` is Atlassian-specific: it is filled from an Atlassian site's public `tenant_info`.
+- **Per-site endpoints.** When each installation (site, tenant) of an agent has its own URL, the endpoint is a template: `{site}` is replaced with the site's hostname, and each site gets its own sign-in (`login <agent> --site <host>`). `{cloudId}` needs `"siteIdentity": "atlassian"`: it is filled from an Atlassian site's public `tenant_info`.
 - **Polling.** An agent whose platform returns one response per request can't stream; set `"streaming": false`. It should accept the message, return the task at once, and do the work in the background. Long tasks are followed with `get_agent_task` and `wait: true`, and survive restarts (see [Conversations](#conversations-and-task-lifecycle)).
 - **Pre-registered OAuth clients.** When the authorization server offers no dynamic client registration, set `auth.clientId`, the `authorizationEndpoint` and `tokenEndpoint`, `scopes`, any `authorizeParams` the provider requires, and `clientSecretEnv` for a confidential client. The secret is only sent to the configured `tokenEndpoint`.
 
@@ -320,7 +325,7 @@ A configured route that the card does not advertise is skipped (the log says why
 
 `metadata` on a profile or a target is added to `message.metadata` on every addressed or unaddressed message of that agent, whatever route applies. This is a non-standard, last-resort channel for routers that expect fields such as `agentId`; prefer an extension where you control the receiving side.
 
-**Per site.** `siteMetadata` (on a profile or a target) holds metadata for one site at a time, keyed by site hostname (a bare name such as `abc` is short for `abc.atlassian.net`). The keys must be among the agent's `sites` when it lists any. It applies to the site that answers, as confirmed at sign-in, and suits values that differ per installation, such as the ID an agent gets on each site:
+**Per site.** `siteMetadata` (on a profile or a target) holds metadata for one site at a time, keyed by site hostname (with `"siteIdentity": "atlassian"`, a bare name such as `abc` is short for `abc.atlassian.net`). The keys must be among the agent's `sites` when it lists any. It applies to the site that answers, as confirmed at sign-in, and suits values that differ per installation, such as the ID an agent gets on each site:
 
 ```json
 "my-awesome-agent": {
@@ -369,7 +374,7 @@ An instruction is only a request to the receiving agent's model; whether Rovo ha
 ## How it works
 
 1. **Endpoint.** Reads the agent card, or the profile's `endpoint`, to pick the JSON-RPC endpoint and the protocol version (or, with `mcpTools`, calls an MCP server's tools instead; see [A2A over MCP tools](#a2a-over-mcp-tools)) (v0.3, v1.0 or v1.1; later 1.x minors are spoken as 1.1). For v1.1 it sends `A2A-Version: 1.1`, reads the task `timeline` when there is no `history`, uses `generation` to tell task snapshots apart, records `messageUpdate` events, reports a `StreamError` as a failure, and skips stream payloads it does not know.
-2. **OAuth discovery.** For OAuth agents, it reads RFC 9728 protected-resource metadata, then RFC 8414 authorization-server metadata, checking the issuer and resource. If that metadata is missing, it falls back to the card's `securitySchemes`, and to a registration endpoint that a card extension names in a `target_url` param (as Atlassian's cards do). A profile can also set the OAuth endpoints directly.
+2. **OAuth discovery.** For OAuth agents, it reads RFC 9728 protected-resource metadata, then RFC 8414 authorization-server metadata, checking the issuer and resource. If that metadata is missing, it falls back to the card's `securitySchemes`, and to a generic card hint: a client registration endpoint (a URL ending in `/register`) that a card extension names in a `target_url` param, as Atlassian's cards do. A profile can also set the OAuth endpoints directly.
 3. **Sign-in.** Registers a public client via dynamic client registration, unless the profile names a pre-registered client. Then it runs authorization code + PKCE (S256), with a loopback redirect to `http://127.0.0.1:33418/callback`.
 4. **Streaming.** Uses `message/stream` (SSE) when the agent supports it. Streaming keeps each exchange in one request, which avoids per-conversation limits on asynchronous tasks (Rovo has one) and proxy timeouts. If the stream drops before the task settles, the bridge re-attaches with `SubscribeToTask` (`tasks/resubscribe` in v0.3) up to twice, then follows the task with `GetTask`. Otherwise it sends a non-blocking `message/send` and polls.
 5. **Credentials.** Keeps credentials per agent in `~/.config/a2a-bridge-for-mcp-clients/credentials/<agent>[@<site>].json` (mode 0600). They are bound to the agent's issuer, token endpoint and A2A endpoint, refreshed automatically, and retried once after a 401.

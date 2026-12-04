@@ -1,13 +1,17 @@
 /**
- * Sites: separate sign-ins to the same agent, one per site or tenant. For
- * Atlassian (Rovo) each sign-in is bound to the site chosen on the consent
- * screen, so the bridge reads the site from the token, checks it against the
- * configured site, and shows it with every answer.
+ * Sites: separate sign-ins to the same agent, one per site or tenant. For most
+ * agents a site is a label for its sign-in. A profile can name a site identity
+ * hook (`siteIdentity`) for sign-ins that are bound to one site, which then
+ * expands bare site names, fills site placeholders besides `{site}`, and reads
+ * and checks the site a sign-in belongs to. The one hook is `atlassian` (the
+ * Rovo preset sets it).
  *
- * The token's claims are read locally, and a site's cloud id comes from
- * Atlassian's public `/_edge/tenant_info`. The only call that carries the
- * token is Atlassian's own `/me` (scope `read:me`), once per sign-in, for the
- * account's display name.
+ * Atlassian: each sign-in is bound to the site chosen on the consent screen,
+ * so the bridge reads the site from the token, checks it against the
+ * configured site, and shows it with every answer. The token's claims are read
+ * locally, and a site's cloud id comes from Atlassian's public
+ * `/_edge/tenant_info`. The only call that carries the token is Atlassian's own
+ * `/me` (scope `read:me`), once per sign-in, for the account's display name.
  */
 import { getJson, HttpError, parseJson, readTextLimited, type FetchFn } from './http.ts';
 
@@ -34,11 +38,12 @@ export interface SiteIdentity {
 }
 
 /**
- * Normalises a site as typed by people or models: `https://ABC.atlassian.net/wiki`,
- * `abc.atlassian.net` and `abc` all become `abc.atlassian.net`. Returns
- * undefined for anything that is not a hostname.
+ * Normalises a site as typed by people or models: `https://ABC.atlassian.net/wiki`
+ * and `abc.atlassian.net` both become `abc.atlassian.net`, and with the
+ * Atlassian hook, so does `abc`. Returns undefined for anything that is not a
+ * public hostname.
  */
-export function normaliseSite(input: string): string | undefined {
+export function normaliseSite(input: string, hook?: SiteIdentityHook): string | undefined {
   let host = input.trim().toLowerCase();
   if (!host) return undefined;
   if (/^[a-z][a-z0-9+.-]*:\/\//.test(host)) {
@@ -51,7 +56,7 @@ export function normaliseSite(input: string): string | undefined {
     host = host.split(/[/?#]/, 1)[0]!.replace(/:\d+$/, '');
   }
   host = host.replace(/\.$/, '');
-  if (/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(host)) host += ATLASSIAN_SUFFIX;
+  if (hook && /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(host)) host = hook.expand(host);
   // Sites are public names: no IP literals or local-only names (lookups must not reach the local network).
   if (/\.\d+$/.test(host) || /(^|\.)(localhost|local|internal|localdomain|home\.arpa)$/.test(host)) return undefined;
   return HOSTNAME.test(host) ? host : undefined;
@@ -61,8 +66,8 @@ export function normaliseSite(input: string): string | undefined {
 export const isAtlassianNetSite = (host: string): boolean => host.endsWith(ATLASSIAN_SUFFIX);
 
 /** The configured site an input refers to, if any. */
-export function matchSite(input: string, sites: readonly string[]): string | undefined {
-  const host = normaliseSite(input);
+export function matchSite(input: string, sites: readonly string[], hook?: SiteIdentityHook): string | undefined {
+  const host = normaliseSite(input, hook);
   return host && sites.includes(host) ? host : undefined;
 }
 
@@ -146,24 +151,25 @@ export function isAtlassianIssuer(issuer: string): boolean {
   }
 }
 
-/** Placeholders an endpoint URL may contain, filled per site (e.g. Forge `apiRoute` URLs). */
+/** Placeholders an endpoint URL may contain, filled per site. `{cloudId}` needs the Atlassian hook. */
 const ENDPOINT_PLACEHOLDER = /\{(site|cloudId)\}/g;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export const isEndpointTemplate = (url: string): boolean => /\{(site|cloudId)\}/.test(url);
 
 /**
- * Fills `{site}` (the hostname) and `{cloudId}` (from the site's public
- * tenant_info) into an endpoint URL, e.g. a Forge app REST API:
- * `https://api.atlassian.com/svc/jira/{cloudId}/apps/<app-id>_<env-id>/a2a` or
- * `https://{site}/gateway/api/svc/jira/apps/<app-id>_<env-id>/a2a`.
+ * Fills `{site}` (the hostname) and, with the Atlassian hook, `{cloudId}` (from
+ * the site's public tenant_info) into an endpoint URL, for example a Forge app
+ * REST API: `https://api.atlassian.com/svc/jira/{cloudId}/apps/<app-id>_<env-id>/a2a`
+ * or `https://{site}/gateway/api/svc/jira/apps/<app-id>_<env-id>/a2a`.
  * Both values are validated, so they cannot change the URL's structure.
  */
-export async function fillEndpoint(template: string, host: string | undefined, fetchFn: FetchFn = fetch): Promise<string> {
+export async function fillEndpoint(template: string, host: string | undefined, fetchFn: FetchFn = fetch, hook?: SiteIdentityHook): Promise<string> {
   if (!isEndpointTemplate(template)) return template;
+  if (template.includes('{cloudId}') && !hook) throw new Error('{cloudId} needs "siteIdentity": "atlassian" in the profile');
   if (!host) throw new Error('This endpoint is per site ({site} or {cloudId}); choose a site');
   if (normaliseSite(host) !== host) throw new Error(`${host} is not a site hostname`);
-  const cloudId = template.includes('{cloudId}') ? await lookupCloudId(host, fetchFn) : undefined;
+  const cloudId = template.includes('{cloudId}') ? await hook!.lookup(host, fetchFn) : undefined;
   if (cloudId !== undefined && !UUID.test(cloudId)) throw new Error(`${host} reported an unexpected cloud id`);
   return template.replace(ENDPOINT_PLACEHOLDER, (_, key: string) => (key === 'site' ? host : cloudId!));
 }
@@ -260,3 +266,44 @@ export function describeAccount(site: SiteIdentity | undefined): string | undefi
   if (!site?.accountId) return undefined;
   return site.accountName ? `${site.accountName} (${site.accountId})` : site.accountId;
 }
+
+/**
+ * A site identity hook: what the bridge knows about sign-ins that are bound to
+ * one site of a provider. A profile names one with `siteIdentity`.
+ */
+export interface SiteIdentityHook {
+  /** As in "Which Atlassian site did you choose?". */
+  readonly label: string;
+  /** A bare site name, e.g. `abc` -> `abc.atlassian.net`. */
+  expand(bare: string): string;
+  /** Whether a host is on the provider's own domain, whose sites can be looked up from a tool argument. */
+  ownsHost(host: string): boolean;
+  /** Only sign-ins from this authorization server are read: the hook calls the provider with their tokens. */
+  acceptsIssuer(issuer: string): boolean;
+  /** The sites and account a token names, read locally; undefined for other tokens. */
+  tokenSites(token: string): { cloudIds: string[]; orgId?: string; accountId?: string } | undefined;
+  /** A site's id from public data (no credentials). */
+  lookup(host: string, fetchFn?: FetchFn): Promise<string>;
+  /** Works out (and stores) the site a sign-in belongs to; see identifySite. */
+  identify(sign: SiteStore, opts: { host?: string; fetchFn?: FetchFn }): Promise<SiteIdentity | undefined>;
+  /** Records a site named at login after checking it against the token; see confirmSite. */
+  confirm(sign: SiteStore, host: string, fetchFn?: FetchFn): Promise<SiteIdentity>;
+}
+
+export const SITE_IDENTITY_KINDS = ['atlassian'] as const;
+export type SiteIdentityKind = (typeof SITE_IDENTITY_KINDS)[number];
+
+export const ATLASSIAN_SITES: SiteIdentityHook = {
+  label: 'Atlassian site',
+  expand: (bare) => `${bare}${ATLASSIAN_SUFFIX}`,
+  ownsHost: isAtlassianNetSite,
+  acceptsIssuer: isAtlassianIssuer,
+  tokenSites: atlassianTokenSites,
+  lookup: lookupCloudId,
+  identify: identifySite,
+  confirm: confirmSite,
+};
+
+/** The hook a profile names, if any. */
+export const siteIdentityHook = (kind: SiteIdentityKind | undefined): SiteIdentityHook | undefined =>
+  kind === 'atlassian' ? ATLASSIAN_SITES : undefined;

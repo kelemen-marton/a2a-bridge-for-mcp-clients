@@ -21,7 +21,7 @@ import { log } from './log.ts';
 import { APP_NAME, CLI_NAME, VERSION } from './meta.ts';
 import { AGENT_NAME, loadProfiles, type AgentProfile, type Profiles } from './profiles.ts';
 import { createServer, describeAgents } from './server.ts';
-import { confirmSite, describeSite, isAtlassianIssuer, lookupCloudId, matchSite, normaliseSite, type SiteIdentity } from './sites.ts';
+import { describeSite, matchSite, normaliseSite, siteIdentityHook, type SiteIdentity } from './sites.ts';
 import { AuthStore } from './store.ts';
 
 function pickProfile(profiles: Profiles, name: string | undefined): AgentProfile {
@@ -53,9 +53,10 @@ function parseArgs(args: string[]): { agent?: string; site?: string } {
  */
 function pickSite(profile: AgentProfile, site: string | undefined, { allowNew = false } = {}): string | undefined {
   if (site) {
-    const match = matchSite(site, profile.sites);
+    const hook = siteIdentityHook(profile.siteIdentity);
+    const match = matchSite(site, profile.sites, hook);
     if (match) return match;
-    const host = normaliseSite(site);
+    const host = normaliseSite(site, hook);
     if (!host) throw new Error(`"${site}" is not a site hostname`);
     if (allowNew) return host;
     throw new Error(`Agent "${profile.name}" has no site "${site}"${profile.sites.length ? `. Its sites: ${profile.sites.join(', ')}` : ''}`);
@@ -69,14 +70,16 @@ function pickSite(profile: AgentProfile, site: string | undefined, { allowNew = 
  * ask once which site was chosen, check it against the token, and remember it.
  */
 async function askSiteHost(bridge: Bridge, identity: SiteIdentity): Promise<SiteIdentity> {
-  if (identity.host || !bridge.oauth || !process.stdin.isTTY) return identity;
+  const hook = siteIdentityHook(bridge.profile.siteIdentity);
+  if (identity.host || !bridge.oauth || !hook || !process.stdin.isTTY) return identity;
   const rl = createInterface({ input: process.stdin, output: process.stderr });
   try {
-    const answer = (await rl.question('Which Atlassian site did you choose (e.g. abc.atlassian.net)? Press Enter to skip: ')).trim();
+    const example = hook.expand('abc');
+    const answer = (await rl.question(`Which ${hook.label} did you choose (e.g. ${example})? Press Enter to skip: `)).trim();
     if (!answer) return identity;
-    const host = normaliseSite(answer);
+    const host = normaliseSite(answer, hook);
     if (!host) throw new Error(`"${answer}" is not a site hostname`);
-    return await confirmSite(bridge.oauth, host);
+    return await hook.confirm(bridge.oauth, host);
   } catch (err) {
     log(`Site not recorded: ${err instanceof Error ? err.message : String(err)}`);
     return identity;
@@ -137,8 +140,9 @@ async function main(argv: string[]): Promise<void> {
       const bridge = await connect(profile, config, undefined, undefined, site);
       const { oauth } = bridge;
       if (!oauth) throw new Error(`Agent "${profile.name}" does not use OAuth; nothing to sign in to`);
-      // Check an Atlassian site exists before sending the user to the browser.
-      if (site && isAtlassianIssuer(oauth.as.issuer)) await lookupCloudId(site);
+      // With a site identity hook, check the site exists before sending the user to the browser.
+      const hook = siteIdentityHook(profile.siteIdentity);
+      if (site && hook?.acceptsIssuer(oauth.as.issuer)) await hook.lookup(site);
       if (site && (await oauth.hasTokens())) {
         const existing = await bridge.identify().catch(() => undefined);
         if (existing) {

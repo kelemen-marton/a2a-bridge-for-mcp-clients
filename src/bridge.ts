@@ -8,8 +8,8 @@ import { assertNoDowngrade, assertSecureUrl, errorMessage, HttpError, type Fetch
 import { log } from './log.ts';
 import { McpProtocolError, McpToolError, McpToolsClient } from './mcp-tools.ts';
 import { configuredAuthServer, discoverAuthServer, OAuthSession } from './oauth.ts';
-import { readSecret, ROVO_HOST, type AgentProfile, type Profiles } from './profiles.ts';
-import { atlassianTokenSites, fillEndpoint, identifySite, isAtlassianIssuer, lookupCloudId, normaliseSite, SiteMismatchError, type SiteIdentity } from './sites.ts';
+import { readSecret, type AgentProfile, type Profiles } from './profiles.ts';
+import { fillEndpoint, isAtlassianIssuer, normaliseSite, siteIdentityHook, SiteMismatchError, type SiteIdentity, type SiteIdentityHook } from './sites.ts';
 import { AuthStore } from './store.ts';
 
 export interface Bridge {
@@ -45,7 +45,7 @@ export interface Bridge {
  * tokens, plus the single sign-in's site once its host is known. Signing in
  * with `login --site` is therefore all it takes to add a site.
  */
-export async function savedSites(config: Config, agent: string): Promise<string[]> {
+export async function savedSites(config: Config, agent: string, hook?: SiteIdentityHook): Promise<string[]> {
   let files: string[];
   try {
     files = await readdir(config.credentialsDir);
@@ -60,8 +60,8 @@ export async function savedSites(config: Config, agent: string): Promise<string[
     if (normaliseSite(host) !== host) continue;
     const saved = await new AuthStore(join(config.credentialsDir, file)).load().catch(() => undefined);
     if (!saved?.tokens) continue;
-    // An Atlassian sign-in counts only once it was confirmed for this site.
-    if (atlassianTokenSites(saved.tokens.accessToken)?.cloudIds.length && saved.site?.host !== host) continue;
+    // A sign-in the site identity hook can read counts only once it was confirmed for this site.
+    if (hook?.tokenSites(saved.tokens.accessToken)?.cloudIds.length && saved.site?.host !== host) continue;
     hosts.push(host);
   }
   const single = await new AuthStore(credentialsFile(config, agent)).load().catch(() => undefined);
@@ -90,7 +90,7 @@ export async function signIns(config: Config, profile: AgentProfile, now = Date.
     if (site && !saved?.tokens && single?.tokens && single.site?.host === site) saved = single;
     const tokens = saved?.tokens;
     const expired = tokens?.expiresAt !== undefined && tokens.expiresAt <= now && !tokens.refreshToken;
-    const claims = tokens ? atlassianTokenSites(tokens.accessToken) : undefined;
+    const claims = tokens ? siteIdentityHook(profile.siteIdentity)?.tokenSites(tokens.accessToken) : undefined;
     // Prefer the identity confirmed at sign-in; else what the token itself says.
     const identity: SiteIdentity | undefined =
       saved?.site ??
@@ -111,7 +111,7 @@ export async function signIns(config: Config, profile: AgentProfile, now = Date.
 export async function addSavedSites(config: Config, profiles: Profiles | Iterable<AgentProfile>): Promise<void> {
   const list = 'agents' in profiles ? profiles.agents.values() : profiles;
   for (const profile of list) {
-    for (const host of await savedSites(config, profile.name)) {
+    for (const host of await savedSites(config, profile.name, siteIdentityHook(profile.siteIdentity))) {
       if (!profile.sites.includes(host)) profile.sites.push(host);
     }
   }
@@ -137,6 +137,8 @@ async function adoptSavedCredentials(config: Config, profile: AgentProfile, site
   const candidates = files
     .filter((f) => f === `${profile.name}.json` || (f.startsWith(`${profile.name}@`) && f.endsWith('.json')))
     .filter((f) => f !== `${profile.name}@${site}.json`);
+  // Without a site identity hook, only a sign-in already recorded for this site is reused.
+  const hook = siteIdentityHook(profile.siteIdentity);
   let cloudId: string | undefined;
   for (const file of candidates) {
     const store = new AuthStore(join(config.credentialsDir, file));
@@ -144,11 +146,11 @@ async function adoptSavedCredentials(config: Config, profile: AgentProfile, site
     if (!saved?.tokens) continue;
     const named = file === `${profile.name}.json` ? undefined : file.slice(profile.name.length + 1, -'.json'.length);
     const confirmedElsewhere = named !== undefined && saved.site?.host === named;
-    const claims = atlassianTokenSites(saved.tokens.accessToken);
+    const claims = hook?.tokenSites(saved.tokens.accessToken);
     let belongs = saved.site?.host === site;
-    if (!belongs && (confirmedElsewhere ? saved.site?.cloudId : claims?.cloudIds.length)) {
+    if (hook && !belongs && (confirmedElsewhere ? saved.site?.cloudId : claims?.cloudIds.length)) {
       // An unknown site fails here; login reports that itself.
-      cloudId ??= await lookupCloudId(site, fetchFn).catch(() => '');
+      cloudId ??= await hook.lookup(site, fetchFn).catch(() => '');
       belongs = cloudId !== '' && (confirmedElsewhere ? saved.site?.cloudId === cloudId : claims!.cloudIds.includes(cloudId));
     }
     if (!belongs) continue;
@@ -182,12 +184,9 @@ async function adoptSavedCredentials(config: Config, profile: AgentProfile, site
   }
 }
 
-/** Quirks from the profile; the Rovo delta quirk is also implied by Rovo's host. */
-export function resolveQuirks(profile: AgentProfile, endpoint: Endpoint): Quirks {
-  return {
-    streamDeltasWithoutAppend:
-      profile.quirks.streamDeltasWithoutAppend ?? new URL(endpoint.url).hostname === ROVO_HOST,
-  };
+/** Quirks from the profile (the Rovo preset turns on the delta quirk); never implied by a host. */
+export function resolveQuirks(profile: AgentProfile): Quirks {
+  return { streamDeltasWithoutAppend: profile.quirks.streamDeltasWithoutAppend ?? false };
 }
 
 export async function connect(
@@ -204,7 +203,7 @@ export async function connect(
   const endpoint = mcpTools
     ? { url: mcpTools.url, version: mcpTools.version, transport: 'mcp-tools' as const }
     : profile.endpoint
-      ? { ...profile.endpoint, url: await fillEndpoint(profile.endpoint.url, site, fetchFn) }
+      ? { ...profile.endpoint, url: await fillEndpoint(profile.endpoint.url, site, fetchFn, siteIdentityHook(profile.siteIdentity)) }
       : selectEndpoint(card);
   assertSecureUrl(endpoint.url, `${mcpTools ? 'MCP server' : 'A2A endpoint'} of "${profile.name}"`);
   // An endpoint from an HTTPS card must be HTTPS too (no cleartext loopback).
@@ -212,7 +211,7 @@ export async function connect(
   // Tool calls are request/response: nothing to stream.
   const canStream = !mcpTools;
   const streaming = canStream && (profile.streaming ?? card.capabilities?.streaming === true);
-  const quirks = resolveQuirks(profile, endpoint);
+  const quirks = resolveQuirks(profile);
 
   let oauth: OAuthSession | undefined;
   let headers: Record<string, string> | undefined;
@@ -333,11 +332,23 @@ export async function connect(
   };
 
   const session = oauth;
+  const hook = siteIdentityHook(profile.siteIdentity);
+  let hinted = false;
   const identify = async (): Promise<SiteIdentity | undefined> => {
-    // Token claims are only read for Atlassian's authorization server (and only then is /me called).
-    if (!session || !isAtlassianIssuer(session.as.issuer)) return site ? { host: site } : undefined;
+    // The hook reads a sign-in only when it comes from its own provider's authorization server,
+    // since it may call that provider with the token (Atlassian's /me).
+    if (!session || !hook?.acceptsIssuer(session.as.issuer)) {
+      if (session && !hinted) {
+        hinted = true;
+        if (hook) log(`${profile.name}: signs in with ${session.as.issuer}, not the provider of its siteIdentity; sites are labels only`);
+        else if (isAtlassianIssuer(session.as.issuer)) {
+          log(`${profile.name}: signs in with Atlassian; set "siteIdentity": "atlassian" in its profile to check and show the site of each sign-in`);
+        }
+      }
+      return site ? { host: site } : undefined;
+    }
     try {
-      return await identifySite(session, { ...(site ? { host: site } : {}), fetchFn });
+      return await hook.identify(session, { ...(site ? { host: site } : {}), fetchFn });
     } catch (err) {
       // Wrong site: forget these tokens so the next call signs in afresh.
       if (err instanceof SiteMismatchError) await session.forgetTokens();

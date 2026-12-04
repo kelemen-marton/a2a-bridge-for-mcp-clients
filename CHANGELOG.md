@@ -14,6 +14,9 @@ All notable changes to this project are documented here. The format follows
 ### Changed
 
 - The docs present generic patterns for connecting agents (agents without a public card, per-site endpoints, polling, pre-registered OAuth clients, several sign-ins per agent); Atlassian Forge apps appear only as marked examples, and the Rovo preset stays the one built-in Atlassian feature. The package and MCP Registry descriptions say so too.
+- Atlassian site checks are opt-in per profile with `"siteIdentity": "atlassian"`, which the Rovo preset sets: reading a sign-in's site, organization and account from the token, the `/me` and `tenant_info` lookups, `{cloudId}` in endpoints, bare site names such as `abc`, and refusing a sign-in for the wrong site. They no longer apply to every agent that signs in with Atlassian; profiles of such agents (Forge apps, for example) should add `"siteIdentity": "atlassian"` to keep them, and the bridge logs a hint when one is missing. A profile with `{cloudId}` or a bare site name and no `siteIdentity` is rejected.
+- The Rovo stream-delta quirk comes only from the Rovo preset or the profile's `quirks`, no longer from the endpoint's host.
+- The client registration endpoint a card extension names in `target_url` is described as a generic card hint.
 
 ## [0.2.6] - 2026-12-04
 

@@ -119,38 +119,47 @@ describe('secrets and claims', () => {
     );
   });
 
-  it('reads token claims (and calls /me) only for Atlassian sign-ins', async () => {
+  it('reads token claims (and calls /me) only with the hook and an Atlassian sign-in', async () => {
     const { connect } = await import('../src/bridge.ts');
     const { loadConfig, credentialsFile } = await import('../src/config.ts');
-    const dir = await mkdtemp(join(tmpdir(), 'a2a-claims-'));
-    dirs.push(dir);
-    const config = loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: dir });
-    const profile = parseProfiles({
-      agents: {
-        other: {
-          endpoint: { url: 'https://agent.example/a2a', version: '1.0' },
-          auth: { type: 'oauth', authorizationEndpoint: 'https://login.example/authorize', tokenEndpoint: 'https://login.example/token' },
-        },
-      },
-    }).agents.get('other')!;
-    // A token from another issuer that claims to be Atlassian's.
     const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url');
+    // A token that claims to be Atlassian's.
     const token = `${b64({})}.${b64({ iss: 'https://auth.atlassian.com', sub: 'acc', aud: ['ari:cloud:jira::site/11111111-1111-4111-8111-111111111111'] })}.s`;
-    await new AuthStore(credentialsFile(config, 'other')).save({
-      issuer: 'https://login.example',
-      tokenEndpoint: 'https://login.example/token',
-      endpoint: 'https://agent.example/a2a',
-      client: { clientId: 'c', redirectUri: 'http://127.0.0.1:33418/callback' },
-      tokens: { accessToken: token, expiresAt: Date.now() + 60_000 },
-    });
-    const urls: string[] = [];
-    const fetchFn = (async (url: string | URL | Request) => {
-      urls.push(String(url));
-      return Response.json({ account_id: 'acc', name: 'X' });
-    }) as typeof fetch;
-    const bridge = await connect(profile, config, fetchFn, {});
-    assert.equal(await bridge.identify(), undefined);
-    assert.deepEqual(urls, []);
+    const cases: Array<[string, string, boolean]> = [
+      // A hook never reads a sign-in from another provider's authorization server.
+      ['a hook with another issuer', 'https://login.example', true],
+      // Without a hook the bridge never reads Atlassian's claims either.
+      ['an Atlassian issuer without the hook', 'https://auth.atlassian.com', false],
+    ];
+    for (const [label, issuer, hooked] of cases) {
+      const dir = await mkdtemp(join(tmpdir(), 'a2a-claims-'));
+      dirs.push(dir);
+      const config = loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: dir });
+      const profile = parseProfiles({
+        agents: {
+          other: {
+            endpoint: { url: 'https://agent.example/a2a', version: '1.0' },
+            auth: { type: 'oauth', authorizationEndpoint: `${issuer}/authorize`, tokenEndpoint: `${issuer}/token` },
+            ...(hooked ? { siteIdentity: 'atlassian' } : {}),
+          },
+        },
+      }).agents.get('other')!;
+      await new AuthStore(credentialsFile(config, 'other')).save({
+        issuer,
+        tokenEndpoint: `${issuer}/token`,
+        endpoint: 'https://agent.example/a2a',
+        client: { clientId: 'c', redirectUri: 'http://127.0.0.1:33418/callback' },
+        tokens: { accessToken: token, expiresAt: Date.now() + 60_000 },
+      });
+      const urls: string[] = [];
+      const fetchFn = (async (url: string | URL | Request) => {
+        urls.push(String(url));
+        return Response.json({ account_id: 'acc', name: 'X' });
+      }) as typeof fetch;
+      const bridge = await connect(profile, config, fetchFn, {});
+      assert.equal(await bridge.identify(), undefined, label);
+      assert.deepEqual(urls, [], label);
+    }
   });
 });
 

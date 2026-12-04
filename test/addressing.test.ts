@@ -355,15 +355,16 @@ describe('per-site metadata', () => {
 
   const card = 'https://a.example/card';
   const bad: Array<[string, unknown, RegExp]> = [
-    ['a site the agent does not list', { agents: { a: { cardUrl: card, sites: ['abc'], siteMetadata: { xyz: { k: 1 } } } } }, /siteMetadata for xyz\.atlassian\.net, which is not one of agent a's sites/],
-    ['a target site the agent does not list', { agents: { a: { cardUrl: card, sites: ['abc'], targets: { t: { siteMetadata: { xyz: { k: 1 } } } } } } }, /target a\/t has siteMetadata for xyz/],
-    ['the same site twice', { agents: { a: { cardUrl: card, siteMetadata: { abc: { k: 1 }, 'abc.atlassian.net': { k: 2 } } } } }, /lists abc\.atlassian\.net twice/],
-    ['an IP address as site', { agents: { a: { cardUrl: card, siteMetadata: { '10.0.0.1': { k: 1 } } } } }, /agents\.a\.siteMetadata\.10\.0\.0\.1: Invalid key/],
-    ['empty site metadata', { agents: { a: { cardUrl: card, siteMetadata: {} } } }, /must not be empty/],
-    ['an empty entry', { agents: { a: { cardUrl: card, siteMetadata: { abc: {} } } } }, /must not be empty/],
+    ['a site the agent does not list', { agents: { a: { cardUrl: card, siteIdentity: 'atlassian', sites: ['abc'], siteMetadata: { xyz: { k: 1 } } } } }, /siteMetadata for xyz\.atlassian\.net, which is not one of agent a's sites/],
+    ['a target site the agent does not list', { agents: { a: { cardUrl: card, siteIdentity: 'atlassian', sites: ['abc'], targets: { t: { siteMetadata: { xyz: { k: 1 } } } } } } }, /target a\/t has siteMetadata for xyz/],
+    ['the same site twice', { agents: { a: { cardUrl: card, siteIdentity: 'atlassian', siteMetadata: { abc: { k: 1 }, 'abc.atlassian.net': { k: 2 } } } } }, /lists abc\.atlassian\.net twice/],
+    ['an IP address as site', { agents: { a: { cardUrl: card, siteIdentity: 'atlassian', siteMetadata: { '10.0.0.1': { k: 1 } } } } }, /agents\.a\.siteMetadata\.10\.0\.0\.1: Invalid key/],
+    ['a bare site name without a site identity hook', { agents: { a: { cardUrl: card, siteMetadata: { abc: { k: 1 } } } } }, /site "abc" is not a hostname/],
+    ['empty site metadata', { agents: { a: { cardUrl: card, siteIdentity: 'atlassian', siteMetadata: {} } } }, /must not be empty/],
+    ['an empty entry', { agents: { a: { cardUrl: card, siteIdentity: 'atlassian', siteMetadata: { abc: {} } } } }, /must not be empty/],
     [
       'merged metadata over the size limit',
-      { agents: { a: { cardUrl: card, metadata: { a: 'x'.repeat(2500) }, targets: { t: { siteMetadata: { abc: { b: 'y'.repeat(2500) } } } } } } },
+      { agents: { a: { cardUrl: card, siteIdentity: 'atlassian', metadata: { a: 'x'.repeat(2500) }, targets: { t: { siteMetadata: { abc: { b: 'y'.repeat(2500) } } } } } } },
       /target a\/t: merged metadata for abc\.atlassian\.net exceeds 4096 bytes/,
     ],
   ];
@@ -372,8 +373,8 @@ describe('per-site metadata', () => {
   it('checks a routed target against the sites of the agent it routes to', () => {
     const raw = (site: string) => ({
       agents: {
-        a: { cardUrl: card, targets: { t: { agent: 'b', siteMetadata: { [site]: { k: 1 } } } } },
-        b: { cardUrl: 'https://b.example/card', sites: ['abc'] },
+        a: { cardUrl: card, siteIdentity: 'atlassian', targets: { t: { agent: 'b', siteMetadata: { [site]: { k: 1 } } } } },
+        b: { cardUrl: 'https://b.example/card', siteIdentity: 'atlassian', sites: ['abc'] },
       },
     });
     assert.doesNotThrow(() => parseProfiles(raw('abc')));

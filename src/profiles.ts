@@ -8,7 +8,7 @@ import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
 import { assertSecureUrl } from './http.ts';
 import { A2A_METHODS, TOOL_NAME, toolNames, type ToolMap } from './mcp-tools.ts';
-import { normaliseSite, sampleEndpoint } from './sites.ts';
+import { ATLASSIAN_SITES, normaliseSite, sampleEndpoint, SITE_IDENTITY_KINDS, siteIdentityHook, type SiteIdentityKind } from './sites.ts';
 
 export const DEFAULT_AGENT = 'rovo';
 
@@ -144,9 +144,12 @@ const RawMetadata = z
     }
   }, { message: `must be JSON of at most ${MAX_TARGET_METADATA_BYTES} bytes` });
 
-/** Raw metadata per site (`abc` is short for `abc.atlassian.net`), merged over `metadata` for the site that answers. */
+/** A site as written in a profile: a hostname, or a bare name the profile's site identity hook expands (checked in resolveProfile). */
+const siteName = z.string().max(253).refine((s) => normaliseSite(s, ATLASSIAN_SITES) !== undefined, 'must be a hostname such as abc.example.com');
+
+/** Raw metadata per site, merged over `metadata` for the site that answers. */
 const SiteMetadata = z
-  .record(z.string().max(253).refine((s) => normaliseSite(s) !== undefined, 'must be a hostname such as abc.atlassian.net'), RawMetadata)
+  .record(siteName, RawMetadata)
   .refine((m) => Object.keys(m).length > 0, { message: 'must not be empty' })
   .refine((m) => Object.keys(m).length <= 20, { message: 'at most 20 sites' });
 
@@ -230,6 +233,11 @@ const ProfileSchema = z
     mcpTools: McpToolsSchema.optional(),
     /** Overrides the card's `capabilities.streaming`. */
     streaming: z.boolean().optional(),
+    /**
+     * For sign-ins bound to one site of a provider: `atlassian` reads and checks the
+     * site from the token, fills `{cloudId}`, and expands `abc` to `abc.atlassian.net`.
+     */
+    siteIdentity: z.enum(SITE_IDENTITY_KINDS).optional(),
     auth: Auth.optional(),
     quirks: Quirks.optional(),
     /** Shown with 403 errors, e.g. how an admin enables access. */
@@ -250,7 +258,7 @@ const ProfileSchema = z
      * own credentials. Hostnames; `abc` is short for `abc.atlassian.net`.
      */
     sites: z
-      .array(z.string().max(253).refine((s) => normaliseSite(s) !== undefined, 'must be a hostname such as abc.atlassian.net'))
+      .array(siteName)
       .min(1)
       .max(20)
       .optional(),
@@ -304,6 +312,8 @@ export interface AgentProfile {
   defaultTarget?: string;
   /** Normalised hostnames of the sites signed in to separately; empty for one sign-in. */
   sites: string[];
+  /** The site identity hook for sign-ins bound to one site (see sites.ts). */
+  siteIdentity?: SiteIdentityKind;
 }
 
 export interface Profiles {
@@ -312,14 +322,13 @@ export interface Profiles {
 }
 
 export const ROVO_CARD_URL = 'https://a2a.atlassian.com/.well-known/agent.json';
-/** The host whose agent is known to need the delta quirk. */
-export const ROVO_HOST = 'a2a.atlassian.com';
 
 export const PRESETS: Record<'rovo', ProfileInput> = {
   rovo: {
     description: 'Atlassian Rovo: searches, summarises, creates and edits Jira work items and Confluence pages.',
     cardUrl: ROVO_CARD_URL,
     auth: { type: 'oauth', authorizeParams: { prompt: 'consent' } },
+    siteIdentity: 'atlassian',
     quirks: { streamDeltasWithoutAppend: true },
     forbiddenHint:
       'An Atlassian org admin must enable A2A under Atlassian Administration -> Agent2Agent connections, and your account needs Rovo access.',
@@ -342,6 +351,10 @@ export function resolveProfile(name: string, input: ProfileInput): AgentProfile 
     throw new Error(`Agent "${name}": set cardUrl, endpoint, mcpTools or a preset`);
   }
   const mcp = merged.mcpTools;
+  const hook = siteIdentityHook(merged.siteIdentity);
+  if (merged.endpoint?.url.includes('{cloudId}') && !hook) {
+    throw new Error(`Agent "${name}": {cloudId} in the endpoint needs "siteIdentity": "atlassian"`);
+  }
   return {
     name,
     description: merged.description,
@@ -355,9 +368,10 @@ export function resolveProfile(name: string, input: ProfileInput): AgentProfile 
     quirks: merged.quirks ?? {},
     forbiddenHint: merged.forbiddenHint,
     ...(merged.metadata ? { metadata: merged.metadata } : {}),
-    ...(merged.siteMetadata ? { siteMetadata: normaliseSiteKeys(`Agent "${name}"`, merged.siteMetadata) } : {}),
+    ...(merged.siteMetadata ? { siteMetadata: normaliseSiteKeys(`Agent "${name}"`, merged.siteMetadata, merged.siteIdentity) } : {}),
     ...(merged.defaultTarget ? { defaultTarget: merged.defaultTarget } : {}),
-    sites: uniqueSites(name, merged.sites ?? []),
+    sites: uniqueSites(name, merged.sites ?? [], merged.siteIdentity),
+    ...(merged.siteIdentity ? { siteIdentity: merged.siteIdentity } : {}),
     targets: Object.entries(merged.targets ?? {}).map(([targetName, t]) => {
       if (!AGENT_NAME.test(targetName)) {
         throw new Error(`Agent "${name}": target names must be lowercase letters, digits, - and _ (got "${targetName}")`);
@@ -370,7 +384,7 @@ export function resolveProfile(name: string, input: ProfileInput): AgentProfile 
         ...(t.extension ? { extension: t.extension } : {}),
         ...(t.instruction ? { instruction: t.instruction } : {}),
         ...(t.metadata ? { metadata: t.metadata } : {}),
-        ...(t.siteMetadata ? { siteMetadata: normaliseSiteKeys(`Target ${name}/${targetName}`, t.siteMetadata) } : {}),
+        ...(t.siteMetadata ? { siteMetadata: normaliseSiteKeys(`Target ${name}/${targetName}`, t.siteMetadata, merged.siteIdentity) } : {}),
         description: t.description,
         keepAlias: t.keepAlias ?? false,
       };
@@ -378,17 +392,28 @@ export function resolveProfile(name: string, input: ProfileInput): AgentProfile 
   };
 }
 
-function uniqueSites(agent: string, sites: string[]): string[] {
-  const hosts = sites.map((s) => normaliseSite(s)!);
+/** A site from the profile file, with bare names expanded only by the profile's own hook. */
+function profileSite(owner: string, site: string, kind: SiteIdentityKind | undefined): string {
+  const host = normaliseSite(site, siteIdentityHook(kind));
+  if (!host) throw new Error(`${owner}: site "${site}" is not a hostname (a bare name such as "abc" needs "siteIdentity": "atlassian")`);
+  return host;
+}
+
+function uniqueSites(agent: string, sites: string[], kind: SiteIdentityKind | undefined): string[] {
+  const hosts = sites.map((s) => profileSite(`Agent "${agent}"`, s, kind));
   const duplicate = hosts.find((h, i) => hosts.indexOf(h) !== i);
   if (duplicate) throw new Error(`Agent "${agent}": site ${duplicate} is listed twice`);
   return hosts;
 }
 
-function normaliseSiteKeys(owner: string, bySite: Record<string, Record<string, unknown>>): Record<string, Record<string, unknown>> {
+function normaliseSiteKeys(
+  owner: string,
+  bySite: Record<string, Record<string, unknown>>,
+  kind: SiteIdentityKind | undefined,
+): Record<string, Record<string, unknown>> {
   const out: Record<string, Record<string, unknown>> = Object.create(null);
   for (const [site, metadata] of Object.entries(bySite)) {
-    const host = normaliseSite(site)!;
+    const host = profileSite(owner, site, kind);
     if (Object.hasOwn(out, host)) throw new Error(`${owner}: siteMetadata lists ${host} twice`);
     out[host] = metadata;
   }

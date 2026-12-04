@@ -9,6 +9,7 @@ import { formatError } from '../src/format.ts';
 import { parseProfiles } from '../src/profiles.ts';
 import { siteMeta } from '../src/server.ts';
 import {
+  ATLASSIAN_SITES,
   atlassianTokenSites,
   confirmSite,
   identifySite,
@@ -69,7 +70,11 @@ describe('site names', () => {
   it('normalises URLs, hostnames and bare Atlassian site names', () => {
     assert.equal(normaliseSite('https://ABC.atlassian.net/wiki/home'), 'abc.atlassian.net');
     assert.equal(normaliseSite('abc.atlassian.net.'), 'abc.atlassian.net');
-    assert.equal(normaliseSite('abc'), 'abc.atlassian.net');
+    assert.equal(normaliseSite('abc', ATLASSIAN_SITES), 'abc.atlassian.net');
+    // Without a site identity hook a bare name is not a site.
+    assert.equal(normaliseSite('abc'), undefined);
+    assert.equal(matchSite('abc', ['abc.atlassian.net']), undefined);
+    assert.equal(matchSite('abc', ['abc.atlassian.net'], ATLASSIAN_SITES), 'abc.atlassian.net');
     assert.equal(normaliseSite('jira.example.com:443/x'), 'jira.example.com');
     assert.equal(normaliseSite('not a site'), undefined);
     assert.equal(normaliseSite(''), undefined);
@@ -194,6 +199,7 @@ describe('per-site sign-ins', () => {
           endpoint: { url: 'https://a2a.example/v1/rovo', version: '0.3' },
           auth: { type: 'oauth', authorizationEndpoint: 'https://auth.atlassian.com/authorize', tokenEndpoint: 'https://auth.atlassian.com/oauth/token' },
           sites: ['abc.atlassian.net', 'xyz.atlassian.net'],
+          siteIdentity: 'atlassian',
         },
       },
     }).agents.get('rovo')!;
@@ -216,7 +222,7 @@ describe('per-site sign-ins', () => {
     assert.deepEqual(await readdir(dir), ['rovo.json'], 'not the sign-in for abc');
     const xyz = await connect(profile, config, fetchFn, {}, 'xyz.atlassian.net');
     assert.deepEqual(await readdir(dir), ['rovo@xyz.atlassian.net.json']);
-    assert.deepEqual(await savedSites(config, 'rovo'), ['xyz.atlassian.net'], 'the moved sign-in counts as its site');
+    assert.deepEqual(await savedSites(config, 'rovo', ATLASSIAN_SITES), ['xyz.atlassian.net'], 'the moved sign-in counts as its site');
     assert.deepEqual(await xyz.identify(), { host: 'xyz.atlassian.net', cloudId: XYZ, orgId: ORG });
     assert.equal(abc.site, 'abc.atlassian.net');
   });
@@ -231,7 +237,7 @@ describe('per-site sign-ins', () => {
     });
     await connect(profile, config, tenantFetch().fetchFn, {}, 'xyz.atlassian.net');
     assert.deepEqual((await readdir(dir)).sort(), ['rovo@abc.atlassian.net.json', 'rovo@xyz.atlassian.net.json']);
-    assert.deepEqual(await savedSites(config, 'rovo'), ['abc.atlassian.net', 'xyz.atlassian.net']);
+    assert.deepEqual(await savedSites(config, 'rovo', ATLASSIAN_SITES), ['abc.atlassian.net', 'xyz.atlassian.net']);
   });
 
   it('accepts a custom domain as a site, checked against its own tenant_info', async () => {
@@ -258,7 +264,7 @@ describe('per-site sign-ins', () => {
     const bridge = await connect(profile, config, tenantFetch().fetchFn, {}, 'jira.acme.com');
     assert.deepEqual((await readdir(dir)).sort(), ['rovo@jira.acme.com.json', 'rovo@xyz.atlassian.net.json']);
     assert.deepEqual(await bridge.identify(), { host: 'jira.acme.com', cloudId: ABC, orgId: ORG });
-    assert.deepEqual(await savedSites(config, 'rovo'), ['jira.acme.com', 'xyz.atlassian.net']);
+    assert.deepEqual(await savedSites(config, 'rovo', ATLASSIAN_SITES), ['jira.acme.com', 'xyz.atlassian.net']);
   });
 
   it('drops the tokens of a sign-in for the wrong site', async () => {
@@ -285,12 +291,27 @@ describe('per-site sign-ins', () => {
     await save(credentialsFile(config, 'rovo'), { ...record(atlassianToken(XYZ)), site: { host: 'old.atlassian.net', cloudId: XYZ } });
     // Other agents' files and lock files are ignored.
     await save(credentialsFile(config, 'other', 'x.atlassian.net'), record('t'));
-    assert.deepEqual(await savedSites(config, 'rovo'), ['new.atlassian.net', 'old.atlassian.net']);
+    assert.deepEqual(await savedSites(config, 'rovo', ATLASSIAN_SITES), ['new.atlassian.net', 'old.atlassian.net']);
 
     profile.sites = ['abc.atlassian.net'];
     await addSavedSites(config, [profile]);
     assert.deepEqual(profile.sites, ['abc.atlassian.net', 'new.atlassian.net', 'old.atlassian.net']);
-    assert.deepEqual(await savedSites(loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: '/nonexistent/creds' }), 'rovo'), []);
+    assert.deepEqual(await savedSites(loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: '/nonexistent/creds' }), 'rovo', ATLASSIAN_SITES), []);
+  });
+
+  it('without siteIdentity, treats an Atlassian sign-in\'s site as a label: no claims, lookups or moves', async () => {
+    const { dir, config, profile, record } = await setup();
+    delete profile.siteIdentity;
+    await new AuthStore(credentialsFile(config, 'rovo')).save(record(atlassianToken(XYZ)));
+    const { fetchFn, lookups } = tenantFetch();
+    const abc = await connect(profile, config, fetchFn, {}, 'abc.atlassian.net');
+    assert.deepEqual(await readdir(dir), ['rovo.json'], 'the single sign-in is not moved by its token claims');
+    assert.deepEqual(await abc.identify(), { host: 'abc.atlassian.net' });
+    assert.deepEqual(lookups, []);
+    // A sign-in saved under a site name counts as that site; its token is not read.
+    await new AuthStore(credentialsFile(config, 'rovo', 'new.atlassian.net')).save(record(atlassianToken(ABC)));
+    assert.deepEqual(await savedSites(config, 'rovo'), ['new.atlassian.net']);
+    assert.deepEqual(await savedSites(config, 'rovo', ATLASSIAN_SITES), [], 'with the hook it must be confirmed first');
   });
 
   it('refuses sites the profile does not list', async () => {
@@ -401,18 +422,21 @@ describe('per-site endpoint templates ({site}, {cloudId})', () => {
     const { fillEndpoint } = await import('../src/sites.ts');
     const { fetchFn } = tenantFetch();
     assert.equal(
-      await fillEndpoint('https://api.atlassian.com/svc/jira/{cloudId}/apps/app_env/a2a', 'abc.atlassian.net', fetchFn),
+      await fillEndpoint('https://api.atlassian.com/svc/jira/{cloudId}/apps/app_env/a2a', 'abc.atlassian.net', fetchFn, ATLASSIAN_SITES),
       `https://api.atlassian.com/svc/jira/${ABC}/apps/app_env/a2a`,
     );
     assert.equal(await fillEndpoint('https://{site}/gateway/api/svc/jira/apps/app_env/a2a', 'xyz.atlassian.net', fetchFn), 'https://xyz.atlassian.net/gateway/api/svc/jira/apps/app_env/a2a');
     assert.equal(await fillEndpoint('https://agent.example/a2a', undefined, fetchFn), 'https://agent.example/a2a');
     await assert.rejects(fillEndpoint('https://{site}/a2a', undefined, fetchFn), /per site .*choose a site/);
     await assert.rejects(fillEndpoint('https://{site}/a2a', '127.0.0.1', fetchFn), /not a site hostname/);
+    await assert.rejects(fillEndpoint('https://api.example.com/{cloudId}/a2a', 'abc.atlassian.net', fetchFn), /\{cloudId\} needs "siteIdentity"/);
   });
 
   it('accepts templates in profiles and needs a site to connect', async () => {
     const profiles = parseProfiles({
-      agents: { app: { endpoint: { url: 'https://api.atlassian.com/svc/jira/{cloudId}/apps/a_e/a2a', version: '1.0' }, auth: { type: 'none' } } },
+      agents: {
+        app: { endpoint: { url: 'https://api.atlassian.com/svc/jira/{cloudId}/apps/a_e/a2a', version: '1.0' }, auth: { type: 'none' }, siteIdentity: 'atlassian' },
+      },
     });
     assert.throws(() => parseProfiles({ agents: { app: { endpoint: { url: 'http://{site}/a2a', version: '1.0' }, auth: { type: 'none' } } } }), /https/);
     const config = loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: '/nonexistent' });

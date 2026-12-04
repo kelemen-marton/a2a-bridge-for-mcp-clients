@@ -171,7 +171,8 @@ export function oauthHints(card: AgentCard): CardOAuthHints {
     .map((s) => (s.type === 'oauth2' ? s.flows : s.oauth2SecurityScheme?.flows)?.authorizationCode)
     .find((f) => f !== undefined);
 
-  // Atlassian advertises its DCR endpoint through a card extension.
+  // A generic hint: a card extension may name a client registration (DCR) endpoint in a
+  // `target_url` param (Atlassian's cards do); only a URL ending in /register counts.
   const registration = card.capabilities?.extensions
     ?.map((e) => e.params?.['target_url'])
     .find((u): u is string => typeof u === 'string' && /\/register\b/.test(u));

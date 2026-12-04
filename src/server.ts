@@ -14,7 +14,7 @@ import { errorMessage, sameOrigin } from './http.ts';
 import { log } from './log.ts';
 import { APP_NAME, CLI_NAME, DESCRIPTION, DISPLAY_NAME, ICONS, REPOSITORY_URL, VERSION } from './meta.ts';
 import type { AgentProfile, Profiles } from './profiles.ts';
-import { describeAccount, isAtlassianNetSite, lookupCloudId, matchSite, normaliseSite, sitesMentioned, type SiteIdentity } from './sites.ts';
+import { describeAccount, matchSite, normaliseSite, siteIdentityHook, sitesMentioned, type SiteIdentity } from './sites.ts';
 import { cleanText, oneLine } from './text.ts';
 import { currentTrace, inTrace } from './trace.ts';
 import { currentTask, isInterruptedState, isTerminalState, SessionStore, type SessionRecord } from './sessions.ts';
@@ -202,6 +202,9 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
     titles: config.sessionTitles,
   });
   type Remembered = Pick<SessionRecord, 'route' | 'target' | 'metadata' | 'site'> & { routing: Routing };
+  /** A site as typed, normalised the way its agent's profile does (bare names only with a site identity hook). */
+  const siteOf = (input: string, agent: string): string | undefined =>
+    normaliseSite(input, siteIdentityHook(profiles.agents.get(agent)?.siteIdentity));
   /** The MCP client this server talks to; each client lists only the conversations it started. */
   const clientName = (): string | undefined => oneLine(server.server.getClientVersion()?.name ?? '', 100) || undefined;
   /**
@@ -211,7 +214,7 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
    */
   const recall = async (agent: string, taskId?: string, contextId?: string, site?: string): Promise<SessionRecord | undefined> => {
     const found = await sessions.find(agent, { ...(taskId ? { taskId } : {}), ...(contextId ? { contextId } : {}) });
-    const host = site ? normaliseSite(site) : undefined;
+    const host = site ? siteOf(site, agent) : undefined;
     const matching = host ? found.filter((s) => !s.site || s.site === host) : found;
     return matching.length === 1 ? matching[0] : undefined;
   };
@@ -318,7 +321,7 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
     await addSavedSites(config, [profile]);
     if (!profile.sites.length) return undefined;
     if (site) {
-      const match = matchSite(site, profile.sites);
+      const match = matchSite(site, profile.sites, siteIdentityHook(profile.siteIdentity));
       if (!match) throw new SiteChoiceNeeded(`Agent "${profile.name}" has no site "${site}". Its sites: ${profile.sites.join(', ')}.`);
       return match;
     }
@@ -332,7 +335,8 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
   /** For agents without configured sites, a requested site must be the one the sign-in is for. */
   const checkSingleSite = async (profile: AgentProfile, site: string | undefined, identity: SiteIdentity | undefined): Promise<void> => {
     if (!site || profile.sites.length) return;
-    const host = normaliseSite(site);
+    const hook = siteIdentityHook(profile.siteIdentity);
+    const host = normaliseSite(site, hook);
     const fail = (actual: string): never => {
       throw new Error(
         `Agent "${profile.name}" is signed in to ${actual}, not ${host ?? site}. ` +
@@ -343,8 +347,8 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
     if (identity?.host) {
       if (identity.host !== host) fail(identity.host);
     } else if (identity?.cloudId) {
-      // Only Atlassian Cloud names are looked up: the site comes from a tool argument.
-      if (!isAtlassianNetSite(host!) || (await lookupCloudId(host!)) !== identity.cloudId) fail(`cloud id ${identity.cloudId}`);
+      // Only the provider's own domain is looked up: the site comes from a tool argument.
+      if (!hook?.ownsHost(host!) || (await hook.lookup(host!)) !== identity.cloudId) fail(`cloud id ${identity.cloudId}`);
     } else {
       fail('an unknown site');
     }
@@ -480,7 +484,7 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
         addressed = resolveAddressing(profiles, message, { agent, targetName: target });
         // A site only one agent lists also picks that agent.
         if (site && !agent && !addressed.asked && !addressed.profile.sites.length) {
-          const owners = [...profiles.agents.values()].filter((p) => matchSite(site, p.sites));
+          const owners = [...profiles.agents.values()].filter((p) => matchSite(site, p.sites, siteIdentityHook(p.siteIdentity)));
           if (owners.length === 1) addressed = resolveAddressing(profiles, message, { agent: owners[0]!.name });
         }
         known = await recall(addressed.profile.name, taskId, contextId, site);
@@ -635,11 +639,10 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     traced(async ({ agent, site, unfinished, refresh = true, limit = 20 }) => {
-      const host = site ? normaliseSite(site) : undefined;
       // Only this MCP client's conversations (and ones saved before clients were recorded).
       const me = clientName();
       let list = (await sessions.all()).filter(
-        (s) => (!s.client || s.client === me) && (!agent || s.agent === agent) && (!host || s.site === host),
+        (s) => (!s.client || s.client === me) && (!agent || s.agent === agent) && (!site || s.site === siteOf(site, s.agent)),
       );
       const isOpen = (s: SessionRecord): boolean => {
         const task = currentTask(s);
@@ -826,11 +829,10 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
     },
     traced(async ({ agent, site, contextId, finished = false }) => {
       if (Boolean(contextId) === finished) return errorResult('Pass either contextId or finished: true.');
-      const host = site ? normaliseSite(site) : undefined;
       const me = clientName();
       // Only this MCP client's conversations, as list_agent_tasks shows them.
       const isMine = (s: SessionRecord): boolean =>
-        (!s.client || s.client === me) && (!agent || s.agent === agent) && (!host || s.site === host);
+        (!s.client || s.client === me) && (!agent || s.agent === agent) && (!site || s.site === siteOf(site, s.agent));
       const mine = (await sessions.all()).filter(isMine);
       const ended = (s: SessionRecord): boolean => {
         const task = currentTask(s);
@@ -838,7 +840,7 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
       };
       const chosen = contextId ? mine.filter((s) => s.contextId === contextId) : mine.filter(ended);
       const where = (s: SessionRecord): string => `${s.agent}${s.site ? ` @ ${s.site}` : ''}`;
-      if (contextId && !chosen.length) return errorResult(`No saved conversation ${contextId}${agent ? ` with ${agent}` : ''}${host ? ` on ${host}` : ''}.`);
+      if (contextId && !chosen.length) return errorResult(`No saved conversation ${contextId}${agent ? ` with ${agent}` : ''}${site ? ` on ${site}` : ''}.`);
       if (contextId && chosen.length > 1) {
         return errorResult(`Conversation ${contextId} is saved for ${chosen.map(where).join(', ')}; pass agent and site to pick one.`);
       }

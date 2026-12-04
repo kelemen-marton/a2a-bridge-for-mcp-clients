@@ -101,20 +101,47 @@ describe('profiles', () => {
 });
 
 describe('quirk resolution', () => {
-  const endpoint = (url: string) => ({ url, version: '0.3' as const });
-
   it('is off by default for other agents', () => {
     const p = resolveProfile('helper', { cardUrl: 'https://helper.example/card' });
-    assert.equal(resolveQuirks(p, endpoint('https://helper.example/a2a')).streamDeltasWithoutAppend, false);
+    assert.equal(resolveQuirks(p).streamDeltasWithoutAppend, false);
   });
 
-  it("is implied by Rovo's host, unless the profile says otherwise", () => {
-    const p = resolveProfile('custom', { cardUrl: ROVO_CARD_URL });
-    assert.equal(resolveQuirks(p, endpoint('https://a2a.atlassian.com/v1/rovo')).streamDeltasWithoutAppend, true);
-    const off = resolveProfile('custom', { cardUrl: ROVO_CARD_URL, quirks: { streamDeltasWithoutAppend: false } });
-    assert.equal(resolveQuirks(off, endpoint('https://a2a.atlassian.com/v1/rovo')).streamDeltasWithoutAppend, false);
-    // Look-alike hosts don't count.
-    assert.equal(resolveQuirks(p, endpoint('https://a2a.atlassian.com.evil.example/v1')).streamDeltasWithoutAppend, false);
+  it('comes from the Rovo preset or the profile, never from the host', () => {
+    assert.equal(resolveQuirks(resolveProfile('r', { preset: 'rovo' })).streamDeltasWithoutAppend, true);
+    // Rovo's own card URL without the preset is a plain A2A agent.
+    assert.equal(resolveQuirks(resolveProfile('custom', { cardUrl: ROVO_CARD_URL })).streamDeltasWithoutAppend, false);
+    const on = resolveProfile('custom', { cardUrl: 'https://helper.example/card', quirks: { streamDeltasWithoutAppend: true } });
+    assert.equal(resolveQuirks(on).streamDeltasWithoutAppend, true);
+    const off = resolveProfile('r', { preset: 'rovo', quirks: { streamDeltasWithoutAppend: false } });
+    assert.equal(resolveQuirks(off).streamDeltasWithoutAppend, false);
+  });
+});
+
+describe('site identity', () => {
+  it('is set by the Rovo preset and nowhere else by default', () => {
+    assert.equal(defaultProfiles().agents.get('rovo')!.siteIdentity, 'atlassian');
+    assert.equal(resolveProfile('helper', { cardUrl: 'https://helper.example/card' }).siteIdentity, undefined);
+  });
+
+  it('expands bare site names only with a hook', () => {
+    const hooked = resolveProfile('a', { cardUrl: 'https://x.example/card', siteIdentity: 'atlassian', sites: ['abc'] });
+    assert.deepEqual(hooked.sites, ['abc.atlassian.net']);
+    const plain = resolveProfile('a', { cardUrl: 'https://x.example/card', sites: ['tenant.example.com'] });
+    assert.deepEqual(plain.sites, ['tenant.example.com']);
+    assert.throws(
+      () => resolveProfile('a', { cardUrl: 'https://x.example/card', sites: ['abc'] }),
+      /bare name such as "abc" needs "siteIdentity": "atlassian"/,
+    );
+  });
+
+  it('is needed for {cloudId} endpoints', () => {
+    const endpoint = { url: 'https://api.example.com/svc/{cloudId}/a2a', version: '1.0' as const };
+    assert.throws(() => resolveProfile('a', { endpoint }), /\{cloudId\}.*siteIdentity/);
+    assert.equal(resolveProfile('a', { endpoint, siteIdentity: 'atlassian' }).siteIdentity, 'atlassian');
+  });
+
+  it('rejects unknown kinds', () => {
+    assert.throws(() => parseProfiles({ agents: { a: { cardUrl: 'https://x', siteIdentity: 'okta' } } }), /siteIdentity/);
   });
 });
 

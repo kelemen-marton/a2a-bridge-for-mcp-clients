@@ -272,9 +272,17 @@ export async function connect(
   assertSecureUrl(endpoint.url, `${overMcp ? 'MCP server' : 'A2A endpoint'} of "${profile.name}"`);
   // An endpoint from an HTTPS card must be HTTPS too (no cleartext loopback).
   if (!profile.endpoint && publicCardUrl) assertNoDowngrade(endpoint.url, publicCardUrl, `A2A endpoint of "${profile.name}"`);
-  // A url profile's card may name an endpoint on another origin than the url: say so, so it is not silent.
-  if (profile.url && !profile.endpoint && !overMcp && new URL(endpoint.url).origin !== new URL(profile.url).origin) {
-    log(`${profile.name}: the card names ${new URL(endpoint.url).origin} as its endpoint, not the origin of the profile's url (${new URL(profile.url).origin}); check that this is intended`);
+  // A url profile's card may name an endpoint or MCP server on another origin than the url only if the profile
+  // lists that origin. Refused here, before any credential is attached to a request.
+  if (profile.url && !profile.endpoint) {
+    const endpointOrigin = new URL(endpoint.url).origin;
+    const urlOrigin = new URL(profile.url).origin;
+    if (endpointOrigin !== urlOrigin && !profile.allowedOrigins?.includes(endpointOrigin)) {
+      throw new Error(
+        `${profile.name}: the card names ${endpointOrigin} as its endpoint, not the origin of the profile's url (${urlOrigin}); refusing it. ` +
+          `If that is intended, add "allowedOrigins": ["${endpointOrigin}"] to the profile.`,
+      );
+    }
   }
   // Tool calls are request/response: nothing to stream.
   const canStream = !overMcp;

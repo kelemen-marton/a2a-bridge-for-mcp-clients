@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.2.6] - 2026-12-04
+
+### Changed
+
+- The README's addressing and payload-logging examples use a neutral example agent, `my-awesome-agent`.
+- Releases publish to the MCP Registry with `mcp-publisher` v1.8.21.
+
 ## [0.2.5] - 2026-12-04
 
 ### Added

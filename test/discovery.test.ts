@@ -348,7 +348,9 @@ describe('discovery: connecting a url profile', () => {
 
   it('follows a static card to its JSON-RPC interface, filled for the site', async () => {
     host.set('/rpc-agent/.well-known/agent-card.json', { ...jsonRpcCard('http://127.0.0.1:9/{site}/a2a'), capabilities: { streaming: true } });
-    const profile = parseProfiles({ agents: { auto: { url: `${host.origin}/rpc-agent`, auth: { type: 'none' }, sites: ['alpha.example.com'] } } }).agents.get('auto')!;
+    const profile = parseProfiles({
+      agents: { auto: { url: `${host.origin}/rpc-agent`, auth: { type: 'none' }, sites: ['alpha.example.com'], allowedOrigins: ['http://127.0.0.1:9'] } },
+    }).agents.get('auto')!;
     const bridge = await connect(profile, loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: credentialsDir }), undefined, undefined, 'alpha.example.com');
     assert.deepEqual(bridge.endpoint, { url: 'http://127.0.0.1:9/alpha.example.com/a2a', version: '1.0' });
     assert.equal(bridge.streaming, true);

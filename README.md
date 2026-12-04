@@ -210,6 +210,7 @@ Profiles live in `~/.config/a2a-bridge-for-mcp-clients/agents.json`. Use `A2A_BR
 | --- | --- |
 | `preset` | `"rovo"` fills in Rovo's card, auth, quirk, site identity and hints. Other fields override it. |
 | `url` | Instead of `cardUrl`, `endpoint` and `mcpTools`: the agent's URL. The bridge finds its card and transport (a static card, else A2A tools over MCP); see [Finding an agent from one URL](#finding-an-agent-from-one-url). |
+| `allowedOrigins` | With `url`: origins (such as `https://rpc.example.org`) other than the url's own that the card may name as a JSON-RPC endpoint. Any other origin is refused before credentials are sent. |
 | `cardUrl` | The agent card. It supplies the endpoint (a JSON-RPC interface, or the [MCP tools binding](#finding-an-agent-from-one-url)), protocol version, streaming support and OAuth hints. URLs in it may contain `{site}`, and with `siteIdentity` `{cloudId}`. |
 | `endpoint` | `{ url, version }` for agents without a public card. Overrides the card. The URL may contain `{site}`, filled per site, and with `siteIdentity` `{cloudId}` (see the `forge-app` example). |
 | `mcpTools` | Instead of `cardUrl` and `endpoint`: reach the agent through a remote MCP server whose tools implement the A2A methods. `{ url, toolPrefix?, toolSuffix?, tools?, version? }`; see [Agents reachable as MCP tools](#agents-reachable-as-mcp-tools). |
@@ -377,7 +378,7 @@ The chain runs once per connection. A card from step 1 that names no usable bind
 
 What a card may do depends on where it came from:
 
-- A **static card** (step 1) may name an MCP server or JSON-RPC endpoint on any `https` origin, as a `cardUrl` card can. Sign-in is discovered at that URL and bound to it; an `https` card can't name a cleartext URL, but a card on a loopback host may name an `https` one.
+- A **static card** (step 1) may name an MCP server on any `https` origin, as a `cardUrl` card can. A JSON-RPC endpoint on another origin than the profile's `url` is refused unless that origin is listed in the profile's `allowedOrigins`. Sign-in is discovered at that URL and bound to it; an `https` card can't name a cleartext URL, but a card on a loopback host may name an `https` one.
 - A **card fetched over MCP** (step 2) may only confirm the server it came from (and the A2A version spoken there). JSON-RPC interfaces it lists, and an MCP tools binding for another URL, are ignored and logged.
 - When a card refresh (`A2A_BRIDGE_CARD_TTL_MS`) finds that the binding changed (another URL, even on the same origin, another transport or authorization server), the bridge keeps the current connection and logs it; the saved sign-in stays bound to the URL it was made for.
 

@@ -218,6 +218,20 @@ const McpToolsSchema = z
   })
   .strict();
 
+/** An origin only: scheme, host and optional port. Loopback http is allowed for local testing. */
+const AllowedOrigin = z
+  .string()
+  .max(300)
+  .refine((u) => {
+    try {
+      const url = new URL(u);
+      if (url.origin !== u) return false;
+      return url.protocol === 'https:' || (url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname));
+    } catch {
+      return false;
+    }
+  }, 'must be an origin such as https://rpc.example.org (no path, trailing slash or credentials)');
+
 const ProfileSchema = z
   .object({
     preset: z.enum(['rovo']).optional(),
@@ -228,6 +242,11 @@ const ProfileSchema = z
      * `.json`), else A2A tools over MCP at `url`. Replaces cardUrl, endpoint and mcpTools.
      */
     url: secureUrl.optional(),
+    /**
+     * Origins (such as `https://rpc.example.org`) other than the url's own that the
+     * card may name as its endpoint. Any other origin is refused before credentials are sent.
+     */
+    allowedOrigins: z.array(AllowedOrigin).max(20).optional(),
     cardUrl: secureUrl.optional(),
     /** For agents without a public card: the JSON-RPC endpoint and its protocol version. */
     endpoint: z
@@ -303,6 +322,8 @@ export interface AgentProfile {
   description?: string;
   /** Set when the bridge finds the card and transport itself (see discovery.ts). */
   url?: string;
+  /** Origins the url's card may name as its endpoint, besides the url's own origin. */
+  allowedOrigins?: string[];
   cardUrl?: string;
   endpoint?: { url: string; version: '0.3' | '1.0' | '1.1' };
   /** Set when the agent is reached through an MCP server's tools instead of A2A over HTTP. */
@@ -371,6 +392,7 @@ export function resolveProfile(name: string, input: ProfileInput): AgentProfile 
     name,
     description: merged.description,
     ...(merged.url ? { url: merged.url } : {}),
+    ...(merged.allowedOrigins ? { allowedOrigins: merged.allowedOrigins } : {}),
     cardUrl: merged.cardUrl,
     endpoint: merged.endpoint,
     ...(mcp

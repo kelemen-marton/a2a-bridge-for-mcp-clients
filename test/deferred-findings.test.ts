@@ -112,23 +112,44 @@ describe('#27: site names that resolve to an IP address are refused', () => {
   });
 });
 
-describe('#28: a url card naming another origin is logged', () => {
-  it('logs both origins when the card endpoint is on another origin than the url', async () => {
+describe('#28: a url card naming another origin is refused unless the profile allows it', () => {
+  const card = { name: 'Agent', supportedInterfaces: [{ url: 'https://rpc.example.org/a2a', protocolBinding: 'JSONRPC', protocolVersion: '1.0' }] };
+
+  async function connectWith(extra: Record<string, unknown>) {
     const dir = await mkdtemp(join(tmpdir(), 'a2a-origin-'));
     dirs.push(dir);
     const config = loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: dir });
-    const profile = parseProfiles({ agents: { other: { url: 'https://agent.example.com/a', auth: { type: 'none' } } } }).agents.get('other')!;
-    const card = { name: 'Agent', supportedInterfaces: [{ url: 'https://rpc.example.org/a2a', protocolBinding: 'JSONRPC', protocolVersion: '1.0' }] };
-    const fetchFn = (async () => Response.json(card)) as typeof fetch;
-    const errors = mock.method(console, 'error', () => {});
-    try {
-      await connect(profile, config, fetchFn);
-      const said = errors.mock.calls.map((c) => c.arguments.join(' ')).filter((l) => l.includes('the card names'));
-      assert.equal(said.length, 1);
-      assert.match(said[0]!, /https:\/\/rpc\.example\.org.*https:\/\/agent\.example\.com/);
-    } finally {
-      errors.mock.restore();
+    const profile = parseProfiles({ agents: { other: { url: 'https://agent.example.com/a', auth: { type: 'none' }, ...extra } } }).agents.get('other')!;
+    const requested: string[] = [];
+    const fetchFn = (async (input: string | URL | Request) => {
+      requested.push(String(input));
+      return Response.json(card);
+    }) as typeof fetch;
+    return { connected: () => connect(profile, config, fetchFn), requested };
+  }
+
+  it('refuses the card endpoint, naming both origins and the setting', async () => {
+    const { connected, requested } = await connectWith({});
+    await assert.rejects(connected, (err: Error) => {
+      assert.match(err.message, /https:\/\/rpc\.example\.org.*https:\/\/agent\.example\.com/);
+      assert.match(err.message, /"allowedOrigins": \["https:\/\/rpc\.example\.org"\]/);
+      return true;
+    });
+    assert.ok(requested.every((url) => !url.startsWith('https://rpc.example.org')), requested.join(', '));
+  });
+
+  it('connects when the profile lists the endpoint origin', async () => {
+    const { connected } = await connectWith({ allowedOrigins: ['https://rpc.example.org'] });
+    const bridge = await connected();
+    assert.ok(bridge);
+  });
+
+  it('accepts only bare origins in allowedOrigins', () => {
+    for (const bad of ['https://rpc.example.org/', 'https://rpc.example.org/a2a', 'http://rpc.example.org', 'https://rpc.example.org:443', 'https://u@rpc.example.org']) {
+      assert.throws(() => parseProfiles({ agents: { other: { url: 'https://agent.example.com/a', allowedOrigins: [bad] } } }), Error, bad);
     }
+    const ok = parseProfiles({ agents: { other: { url: 'https://agent.example.com/a', allowedOrigins: ['https://rpc.example.org:8443', 'http://localhost:9000'] } } });
+    assert.deepEqual(ok.agents.get('other')!.allowedOrigins, ['https://rpc.example.org:8443', 'http://localhost:9000']);
   });
 });
 

@@ -39,6 +39,12 @@ export interface SiteIdentity {
 }
 
 /**
+ * An IPv4 address written as labels of a name, with dots or dashes (`10.0.0.1.nip.io`,
+ * `10-0-0-1.sslip.io`): wildcard DNS services resolve these to the address itself.
+ */
+const IPV4_IN_NAME = /(^|[.-])\d{1,3}[.-]\d{1,3}[.-]\d{1,3}[.-]\d{1,3}($|[.-])/;
+
+/**
  * Normalises a site as typed by people or models: `https://ABC.atlassian.net/wiki`
  * and `abc.atlassian.net` both become `abc.atlassian.net`, and with the
  * Atlassian hook, so does `abc`. Returns undefined for anything that is not a
@@ -59,8 +65,28 @@ export function normaliseSite(input: string, hook?: SiteIdentityHook): string | 
   host = host.replace(/\.$/, '');
   if (hook && /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(host)) host = hook.expand(host);
   // Sites are public names: no IP literals or local-only names (lookups must not reach the local network).
-  if (/\.\d+$/.test(host) || /(^|\.)(localhost|local|internal|localdomain|home\.arpa)$/.test(host)) return undefined;
+  if (/\.\d+$/.test(host) || IPV4_IN_NAME.test(host) || /(^|\.)(localhost|local|internal|localdomain|home\.arpa)$/.test(host)) return undefined;
   return HOSTNAME.test(host) ? host : undefined;
+}
+
+/**
+ * Warnings for profiles that sign in with Atlassian but lack `"siteIdentity": "atlassian"`: since 0.3.0
+ * their sign-ins are not checked against their site. Names the fix in each message.
+ */
+export function missingSiteIdentity(
+  profiles: Iterable<{ name: string; siteIdentity?: SiteIdentityKind; auth: { type: string; authorizationEndpoint?: string } }>,
+): string[] {
+  const warnings: string[] = [];
+  for (const profile of profiles) {
+    const { auth } = profile;
+    if (profile.siteIdentity || auth.type !== 'oauth' || !auth.authorizationEndpoint) continue;
+    if (!isAtlassianIssuer(auth.authorizationEndpoint)) continue;
+    warnings.push(
+      `WARNING: ${profile.name} signs in with Atlassian but has no "siteIdentity". Its sign-ins are not checked against ` +
+        `their site, and sites are labels only. To keep the checks, add "siteIdentity": "atlassian" to its profile.`,
+    );
+  }
+  return warnings;
 }
 
 /** Atlassian Cloud's own site domain; other hosts are custom domains or not Atlassian. */

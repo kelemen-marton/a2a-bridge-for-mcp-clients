@@ -21,7 +21,7 @@ import { log } from './log.ts';
 import { APP_NAME, CLI_NAME, VERSION } from './meta.ts';
 import { AGENT_NAME, loadProfiles, type AgentProfile, type Profiles } from './profiles.ts';
 import { createServer, describeAgents } from './server.ts';
-import { describeSite, matchSite, normaliseSite, siteIdentityHook, type SiteIdentity } from './sites.ts';
+import { describeSite, matchSite, missingSiteIdentity, normaliseSite, siteIdentityHook, type SiteIdentity } from './sites.ts';
 import { AuthStore } from './store.ts';
 
 function pickProfile(profiles: Profiles, name: string | undefined): AgentProfile {
@@ -108,6 +108,7 @@ async function main(argv: string[]): Promise<void> {
   const config = loadConfig();
   const profiles = await loadProfiles(config.profilesFile);
   await addSavedSites(config, profiles);
+  for (const message of missingSiteIdentity(profiles.agents.values())) log(message);
   const [command = 'serve', ...rest] = argv;
   const { agent: agentArg, site: siteArg } = command === 'serve' || command === 'agents' ? {} : parseArgs(rest);
 

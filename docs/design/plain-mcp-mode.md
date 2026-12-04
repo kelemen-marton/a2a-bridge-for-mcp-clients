@@ -43,24 +43,24 @@ The mode decides which server gets the user's credentials and which tools a mode
 ### Tool names
 
 - Each forwarded tool is named `<agent>__<tool>`, for example `report-writer__start-report`. Agent names already match `[a-z0-9][a-z0-9_-]{0,63}`, so the double underscore keeps names unambiguous.
-- Names must fit the strictest common client limit, `^[A-Za-z0-9_-]{1,64}$`. A tool whose prefixed name is longer, or contains other characters, is skipped and logged once. A profile can set a shorter prefix in `tools.prefix` to make room.
+- Names must fit the strictest common client limit, `^[A-Za-z0-9_-]{1,64}$`. A tool whose prefixed name is longer, or contains other characters, is skipped and logged once. A profile can set a shorter prefix in `forwardedTools.prefix` to make room.
 - The agent's A2A tools (the binding's `send-message`, `get-task`, `cancel-task`, `describe`) are hidden. They belong to A2A mode.
 
 ### Which tools are forwarded
 
 - By default, every tool the server lists except the A2A set, up to 100 tools per agent. Over the cap, the rest are skipped and logged.
-- The profile's `tools` object holds the plain mode settings:
+- The profile's `forwardedTools` object holds the plain mode settings:
 
   ```json
   "mcpMode": "plain",
-  "tools": {
+  "forwardedTools": {
     "include": ["start-report", "get-report"],
     "prefix": "rw"
   }
   ```
 
   `include` keeps only the named tools, `exclude` drops the named ones (exact names; `include` wins when both are set), and `prefix` replaces the agent name in forwarded tool names (`rw__start-report`).
-- `tools` is used only with `"mcpMode": "plain"`. A profile that sets it with any other mode is refused at startup, so the setting is never silently ignored. It is unrelated to `mcpTools.tools`, which names the agent's A2A tools on its server.
+- `forwardedTools` is used only with `"mcpMode": "plain"`. A profile that sets it with any other mode is refused at startup, so the setting is never silently ignored. It is unrelated to `mcpTools.tools`, which names the agent's A2A tools on its server.
 
 ### Why A2A mode has no tool filter
 
@@ -124,7 +124,7 @@ This is separate from the README section on agents that offer A2A tools next to 
 
 ## Testing
 
-- Unit tests: name prefixing and the 64-character limit, include and exclude filters, the 100-tool cap, hiding of the A2A set, `bridge_site` values per tool, the first-site rule for differing definitions, description cutting, schema size limits, dropping non-text content with a note, the error for `mcpMode` on a JSON-RPC agent, and the error for `tools` without `"mcpMode": "plain"`.
+- Unit tests: name prefixing and the 64-character limit, include and exclude filters, the 100-tool cap, hiding of the A2A set, `bridge_site` values per tool, the first-site rule for differing definitions, description cutting, schema size limits, dropping non-text content with a note, the error for `mcpMode` on a JSON-RPC agent, and the error for `forwardedTools` without `"mcpMode": "plain"`.
 - Integration test: the existing MCP tools fixture agent, connected once with `"mcpMode": "a2a"` and once with `"mcpMode": "plain"`, through the same bridge and a real MCP client. A second fixture site with a different tool list covers `bridge_site`. This replaces the separate plain MCP test client.
 
 ## Alternatives considered
@@ -138,6 +138,6 @@ This is separate from the README section on agents that offer A2A tools next to 
 ## Settings
 
 - `mcpMode`: `"a2a"` (default) or `"plain"`. Only for agents behind an MCP server.
-- `tools`: `{ include?, exclude?, prefix? }`. Only with `"mcpMode": "plain"`.
+- `forwardedTools`: `{ include?, exclude?, prefix? }`. Only with `"mcpMode": "plain"`.
 
 No open questions remain.

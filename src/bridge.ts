@@ -11,7 +11,7 @@ import { DiscoveryError, McpProtocolError, McpToolError, McpToolsClient } from '
 import { configuredAuthServer, discoverAuthServer, OAuthSession } from './oauth.ts';
 import { readSecret, type AgentProfile, type Profiles } from './profiles.ts';
 import { fillEndpoint, isAtlassianIssuer, normaliseSite, siteIdentityHook, SiteMismatchError, type SiteIdentity, type SiteIdentityHook } from './sites.ts';
-import { AuthStore, type StoredAuth } from './store.ts';
+import { AuthStore, withLocks, type StoredAuth } from './store.ts';
 
 export interface Bridge {
   profile: AgentProfile;
@@ -154,6 +154,9 @@ async function adoptSavedCredentials(config: Config, profile: AgentProfile, site
     const store = new AuthStore(join(config.credentialsDir, file));
     const saved = await store.load().catch(() => undefined);
     if (!saved?.tokens) continue;
+    // A sign-in confirmed for another name the profile still lists stays with that name: moving it between
+    // names on each use would never settle (two names for one site).
+    if (saved.site?.host && saved.site.host !== site && profile.sites.includes(saved.site.host)) continue;
     const named = file === `${profile.name}.json` ? undefined : file.slice(profile.name.length + 1, -'.json'.length);
     const confirmedElsewhere = named !== undefined && saved.site?.host === named;
     const claims = tokenSites(hook, saved);
@@ -176,10 +179,12 @@ async function adoptSavedCredentials(config: Config, profile: AgentProfile, site
               ...(saved.site?.accountId && saved.site.accountId === claims?.accountId ? { accountId: saved.site.accountId } : {}),
               ...(saved.site?.accountName && saved.site.accountId === claims?.accountId ? { accountName: saved.site.accountName } : {}),
             };
-      // Under the source's lock, so a concurrent refresh's rotated token is not lost.
-      const moved = await store.withLock(async () => {
+      // Under both sites' locks (in one order, see withLocks), re-reading both: a concurrent refresh's rotated
+      // token is not lost, and a sign-in that appeared for the target meanwhile is never overwritten.
+      const moved = await withLocks([store, target], async () => {
         const current = await store.load();
         if (!current?.tokens) return false;
+        if ((await target.load())?.tokens) return false;
         await target.save({ ...current, site: confirmed });
         await store.clear();
         return true;
@@ -267,6 +272,10 @@ export async function connect(
   assertSecureUrl(endpoint.url, `${overMcp ? 'MCP server' : 'A2A endpoint'} of "${profile.name}"`);
   // An endpoint from an HTTPS card must be HTTPS too (no cleartext loopback).
   if (!profile.endpoint && publicCardUrl) assertNoDowngrade(endpoint.url, publicCardUrl, `A2A endpoint of "${profile.name}"`);
+  // A url profile's card may name an endpoint on another origin than the url: say so, so it is not silent.
+  if (profile.url && !profile.endpoint && !overMcp && new URL(endpoint.url).origin !== new URL(profile.url).origin) {
+    log(`${profile.name}: the card names ${new URL(endpoint.url).origin} as its endpoint, not the origin of the profile's url (${new URL(profile.url).origin}); check that this is intended`);
+  }
   // Tool calls are request/response: nothing to stream.
   const canStream = !overMcp;
   const streaming = canStream && (profile.streaming ?? card.capabilities?.streaming === true);

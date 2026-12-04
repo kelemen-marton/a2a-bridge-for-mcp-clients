@@ -33,6 +33,18 @@ export interface StoredAuth {
   site?: SiteIdentity;
 }
 
+/**
+ * Runs `fn` holding the locks of several stores. Locks are always taken in
+ * file-name order, so two callers locking the same pair cannot deadlock.
+ */
+export async function withLocks<T>(stores: readonly AuthStore[], fn: () => Promise<T>): Promise<T> {
+  const ordered = [...new Map(stores.map((store) => [store.file, store])).entries()]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([, store]) => store);
+  const run = (i: number): Promise<T> => (i === ordered.length ? fn() : ordered[i]!.withLock(() => run(i + 1)));
+  return run(0);
+}
+
 const PRIVATE_FILE = 0o600;
 /** A `.break` file older than this was left by a crashed process. */
 const BREAKER_STALE_MS = 10_000;

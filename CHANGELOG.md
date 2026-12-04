@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- A saved sign-in is moved between site names only under both sites' locks, taken in one order, and never over a sign-in that already exists for the target.
+- A sign-in confirmed for a site name the profile still lists stays with that name; it is not moved to another name of the same site on each use.
+- Startup logs a warning for each profile that signs in with Atlassian without `"siteIdentity": "atlassian"`, naming the fix.
+- A url profile whose card names an endpoint on another origin than its url logs both origins, so the change is not silent.
+
+### Security
+
+- Site names with an IPv4 address written with dots or dashes (such as `10.0.0.1.nip.io` or `10-0-0-1.sslip.io`) are refused, as IP literals are.
+
 ## [0.3.0] - 2026-12-04
 
 ### Added

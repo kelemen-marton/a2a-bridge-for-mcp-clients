@@ -344,6 +344,26 @@ A generic example, a static card naming an MCP server on another host:
 
 or just as `"url": "https://mcp.atlassian.com/forge/<app-id>"`. Its `describe` tool can return a card that declares the binding with `"mcpUrl": "https://mcp.atlassian.com/forge/<app-id>"` and `"resultEnvelope": "content-json"`. `a2a-bridge login forge-tools --site abc.atlassian.net` signs in; pick the site on the consent screen.
 
+##### A2A tools next to direct tools
+
+One MCP server can serve both kinds of client at once:
+- **A2A-aware clients** (such as this bridge) call the four A2A tools;
+- **plain MCP clients** let their model call tools shaped for the job.
+
+Both sets share the server, the sign-in and the token. For the report writer in the example card above:
+
+| Set | Tools | Arguments → result |
+| --- | --- | --- |
+| A2A tools | `report-writer-send-message`, `-get-task`, `-cancel-task`, `-describe` | A2A messages in; a Task or the AgentCard out |
+| Direct tools | `report-writer-start-report`, `-get-report`, `-cancel-report`, or a one-shot `report-writer-draft` | Arguments such as `week` and `team`; a run id and a plain state, or readable text |
+
+- **The binding names the A2A set.** Tools it doesn't name are plain MCP tools, and the bridge never calls them. Without `tools` in the binding, the bridge finds the four default-named tools by their shared prefix and suffix, and ignores the rest. A plain MCP client sees every tool; its model picks by name and description.
+- **One engine behind both sets.** Make a run started with a direct tool and an A2A task the same object in the agent's storage. Then either set can read or cancel it, and there is one code path to keep correct.
+- **Direct tools shaped for a model.** Give them required arguments that fit the job, so the schema asks for what an A2A agent would ask for in an input-required turn. Return readable results, and use a start and poll pair for long work (or MCP tasks, where the server supports them).
+- **Mark the A2A tools on the MCP side.** MCP has no standard for grouping tools. Tool definitions allow a `_meta` field, whose keys take a reverse-DNS prefix, so the binding URI goes in the value, e.g. `"_meta": { "com.example/a2a-binding": { "uri": "tag:kelemen-marton.github.io,2026:a2a-bridge-for-mcp-clients/mcp-tools-binding/v1", "method": "SendMessage" } }`. A line in the description, such as "For A2A clients; for direct use call `report-writer-start-report`", steers models toward the right tool. The bridge relies on neither.
+- **Every client sees the same tools.** To keep the A2A tools away from plain clients, serve them at a separate MCP URL and name that one in `mcpUrl`.
+- **Register the agent once per client.** With both the agent's MCP server and the bridge registered, the model sees two tool sets for the same agent and has to guess between them.
+
 #### Finding an agent from one URL
 
 With `url` instead of `cardUrl`, `endpoint` or `mcpTools`, the bridge works out the rest. It tries, in order:

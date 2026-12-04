@@ -226,6 +226,7 @@ async function findAgent(profile: AgentProfile, site: string | undefined, fetchF
   const listed = `Tried the agent card at ${tried.join(', ')}. `;
   // A .json URL is a card, not an MCP server.
   if (staticCardUrls(profile.url).length === 1) throw new DiscoveryError(`${label}: no A2A agent found. ${listed.trim()}`);
+  log(`${label}: no static agent card at ${tried.join(', ')}; looking for A2A tools over MCP at ${profile.url}`);
   return { card: {}, binding: { endpoint: { url: profile.url, version: '1.0', transport: 'mcp-tools' } }, tried: listed };
 }
 

@@ -277,6 +277,7 @@ describe('discovery: connecting a url profile', () => {
     const result = await sendAndWait(bridge.client, { text: 'Comment on DEMO-10' }, fast);
     assert.ok(result.kind === 'task' && result.task.state === 'completed');
     assert.match(logged, /found over MCP/);
+    assert.match(logged, /auto: no static agent card at \S+\/\.well-known\/agent-card\.json \(HTTP 405\), \S+\/\.well-known\/agent\.json \(HTTP 405\); looking for A2A tools over MCP at /);
   });
 
   it('follows a static card to the MCP server it names (steps 1 and 3)', async () => {

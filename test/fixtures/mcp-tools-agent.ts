@@ -53,6 +53,12 @@ export interface McpToolsAgentOptions {
   failingCard?: boolean;
   /** Fields added to the card the card tool returns (e.g. capabilities with extensions, interfaces). */
   cardExtras?: (url: string) => Record<string, unknown>;
+  /**
+   * Also offer plain tools of its own (for plain MCP mode): `echo` (text and an
+   * image), `stats` (structured content only), `fail` (isError), and on a path
+   * containing `south` also `south-only`, and `echo` with another description.
+   */
+  plainTools?: boolean;
 }
 
 export interface McpToolsAgent {
@@ -115,8 +121,38 @@ export async function startMcpToolsAgent(opts: McpToolsAgentOptions = {}): Promi
   };
 
   const name = (stem: string) => `${TOOL_PREFIX}${stem}${TOOL_SUFFIX}`;
-  const buildServer = (): McpServer => {
+  const buildServer = (path: string): McpServer => {
     const server = new McpServer({ name: 'mcp-tools-agent', version: '1.0.0' });
+    if (opts.plainTools) {
+      const south = path.includes('south');
+      server.registerTool(
+        'echo',
+        { description: south ? 'Echoes the text (south edition).' : 'Echoes the text.', inputSchema: { text: z.string() }, annotations: { readOnlyHint: true } },
+        async (args) => {
+          record('echo', { ...args, path });
+          return {
+            content: [
+              { type: 'text' as const, text: `echo: ${args.text}` },
+              { type: 'image' as const, data: 'iVBORw0KGgo=', mimeType: 'image/png' },
+            ],
+          };
+        },
+      );
+      server.registerTool('stats', { description: 'Counts things.', outputSchema: { count: z.number() } }, async () => {
+        record('stats', { path });
+        return { content: [], structuredContent: { count: 42 } };
+      });
+      server.registerTool('fail', { description: 'Always fails.' }, async () => {
+        record('fail', { path });
+        return { content: [{ type: 'text' as const, text: 'it broke' }], isError: true };
+      });
+      if (south) {
+        server.registerTool('south-only', { description: 'Only in the south.' }, async () => {
+          record('south-only', { path });
+          return { content: [{ type: 'text' as const, text: `south at ${path}` }] };
+        });
+      }
+    }
     server.registerTool(
       name('send-message'),
       {
@@ -211,7 +247,7 @@ export async function startMcpToolsAgent(opts: McpToolsAgentOptions = {}): Promi
           transports.set(id, transport!);
         },
       });
-      await buildServer().connect(transport);
+      await buildServer(new URL(req.url ?? '/', 'http://localhost').pathname).connect(transport);
     }
     await transport.handleRequest(req, res, body);
   };

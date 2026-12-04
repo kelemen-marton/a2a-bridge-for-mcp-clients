@@ -218,6 +218,16 @@ const McpToolsSchema = z
   })
   .strict();
 
+/** Plain MCP mode's settings: an include or exclude list of upstream tool names, and the prefix of forwarded names. */
+const ForwardedToolsSchema = z
+  .object({
+    include: z.array(z.string().regex(TOOL_NAME, 'must be an MCP tool name')).min(1).max(200).optional(),
+    exclude: z.array(z.string().regex(TOOL_NAME, 'must be an MCP tool name')).min(1).max(200).optional(),
+    /** Replaces the agent name in `<prefix>__<tool>`. */
+    prefix: z.string().regex(/^[A-Za-z0-9_-]{1,40}$/, 'must be 1-40 letters, digits, _ or -').optional(),
+  })
+  .strict();
+
 /** An origin only: scheme, host and optional port. Loopback http is allowed for local testing. */
 const AllowedOrigin = z
   .string()
@@ -256,6 +266,13 @@ const ProfileSchema = z
       .optional(),
     /** Instead of `cardUrl`/`endpoint`: reach the agent through an MCP server's tools. */
     mcpTools: McpToolsSchema.optional(),
+    /**
+     * For agents behind an MCP server: `a2a` (default) reaches them through the A2A tools;
+     * `plain` forwards the server's own tools to the MCP client instead (see docs/design/plain-mcp-mode.md).
+     */
+    mcpMode: z.enum(['a2a', 'plain']).optional(),
+    /** Which tools plain MCP mode forwards, and under what prefix. Only with `"mcpMode": "plain"`. */
+    forwardedTools: ForwardedToolsSchema.optional(),
     /** Overrides the card's `capabilities.streaming`. */
     streaming: z.boolean().optional(),
     /**
@@ -300,6 +317,10 @@ const FileSchema = z
   .strict();
 
 export type ProfileInput = z.infer<typeof ProfileSchema>;
+export type ForwardedTools = z.infer<typeof ForwardedToolsSchema>;
+
+/** Profile fields that only shape A2A messages, so plain MCP mode would silently ignore them. */
+const A2A_ONLY_FIELDS = ['streaming', 'targets', 'defaultTarget', 'metadata', 'siteMetadata'] as const;
 
 export interface Target {
   name: string;
@@ -328,6 +349,10 @@ export interface AgentProfile {
   endpoint?: { url: string; version: '0.3' | '1.0' | '1.1' };
   /** Set when the agent is reached through an MCP server's tools instead of A2A over HTTP. */
   mcpTools?: { url: string; version: '1.0' | '1.1'; tools: ToolMap };
+  /** Set (always `plain`) when the bridge forwards the MCP server's own tools instead of using A2A. */
+  mcpMode?: 'plain';
+  /** Plain MCP mode's tool selection and name prefix. */
+  forwardedTools?: ForwardedTools;
   streaming?: boolean;
   auth: AuthConfig;
   quirks: { streamDeltasWithoutAppend?: boolean };
@@ -388,6 +413,17 @@ export function resolveProfile(name: string, input: ProfileInput): AgentProfile 
   if (merged.endpoint?.url.includes('{cloudId}') && !hook) {
     throw new Error(`Agent "${name}": {cloudId} in the endpoint needs "siteIdentity": "atlassian"`);
   }
+  const plain = merged.mcpMode === 'plain';
+  if (merged.forwardedTools && !plain) throw new Error(`Agent "${name}": forwardedTools is used only with "mcpMode": "plain"`);
+  if (plain) {
+    // A JSON-RPC endpoint has no tools to forward. A card's binding is checked when connecting.
+    if (merged.endpoint) throw new Error(`Agent "${name}": "mcpMode": "plain" needs an MCP server (url, cardUrl or mcpTools), not an endpoint`);
+    const ignored = A2A_ONLY_FIELDS.filter((field) => input[field] !== undefined);
+    if (ignored.length) throw new Error(`Agent "${name}": ${ignored.join(', ')} only apply to A2A, not to "mcpMode": "plain"`);
+    if (merged.forwardedTools?.include && merged.forwardedTools.exclude) {
+      throw new Error(`Agent "${name}": set forwardedTools.include or forwardedTools.exclude, not both`);
+    }
+  }
   return {
     name,
     description: merged.description,
@@ -398,6 +434,8 @@ export function resolveProfile(name: string, input: ProfileInput): AgentProfile 
     ...(mcp
       ? { mcpTools: { url: mcp.url, version: mcp.version ?? '1.0', tools: toolNames(mcp.toolPrefix, mcp.toolSuffix, mcp.tools) } }
       : {}),
+    ...(plain ? { mcpMode: 'plain' as const } : {}),
+    ...(merged.forwardedTools ? { forwardedTools: merged.forwardedTools } : {}),
     streaming: merged.streaming,
     auth: merged.auth ?? { type: 'oauth' },
     quirks: merged.quirks ?? {},
@@ -493,6 +531,9 @@ export function parseProfiles(raw: unknown, source = 'profiles'): Profiles {
       if (target.agent === profile.name) {
         throw new Error(`Invalid ${source}: target ${profile.name}/${target.name} routes to its own agent; omit "agent"`);
       }
+      if (target.agent && agents.get(target.agent)?.mcpMode === 'plain') {
+        throw new Error(`Invalid ${source}: target ${profile.name}/${target.name} routes to agent ${target.agent}, which uses "mcpMode": "plain" and takes no A2A messages`);
+      }
       // Enforcement must not be bypassed by reaching the agent through another agent's target.
       const routedTo = target.agent ? agents.get(target.agent) : undefined;
       if (routedTo?.defaultTarget) {
@@ -559,8 +600,23 @@ export function parseProfiles(raw: unknown, source = 'profiles'): Profiles {
     }
   }
 
-  const defaultAgent = parsed.data.default ?? (agents.has(DEFAULT_AGENT) ? DEFAULT_AGENT : [...agents.keys()][0]!);
+  // Forwarded tools are named `<prefix>__<tool>`, so plain MCP agents need distinct prefixes.
+  const prefixes = new Map<string, string>();
+  for (const profile of agents.values()) {
+    if (profile.mcpMode !== 'plain') continue;
+    const prefix = profile.forwardedTools?.prefix ?? profile.name;
+    const existing = prefixes.get(prefix);
+    if (existing) throw new Error(`Invalid ${source}: agents ${existing} and ${profile.name} both name their forwarded tools ${prefix}__<tool>; set forwardedTools.prefix on one`);
+    prefixes.set(prefix, profile.name);
+  }
+
+  // The default agent is the one ask_agent uses, so it must take A2A messages (if any agent does).
+  const a2a = [...agents.values()].filter((p) => p.mcpMode !== 'plain').map((p) => p.name);
+  const defaultAgent = parsed.data.default ?? (a2a.includes(DEFAULT_AGENT) ? DEFAULT_AGENT : (a2a[0] ?? [...agents.keys()][0]!));
   if (!agents.has(defaultAgent)) throw new Error(`Invalid ${source}: default agent "${defaultAgent}" is not defined`);
+  if (parsed.data.default && agents.get(defaultAgent)!.mcpMode === 'plain') {
+    throw new Error(`Invalid ${source}: default agent "${defaultAgent}" uses "mcpMode": "plain"; the default must be an A2A agent`);
+  }
   return { defaultAgent, agents };
 }
 

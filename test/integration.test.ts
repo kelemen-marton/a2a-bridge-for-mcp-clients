@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { after, before, describe, it, mock } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -542,6 +542,51 @@ describe('saved conversations', () => {
     }
     assert.doesNotMatch(logged, /Could not re-attach/);
     await patient.close();
+  });
+
+  it("shows a task's messages on request, oldest first", async () => {
+    for (const agentName of ['spec', 'poll']) {
+      const first = await ask(agentName, 'please ask me for history');
+      await ask(agentName, 'KEY-3', { contextId: first.meta('contextId')!, taskId: first.meta('taskId')! });
+      const plain = await call('get_agent_task', { agent: agentName, taskId: first.meta('taskId') });
+      assert.doesNotMatch(plain.text, /\[user\]/);
+      const withHistory = await call('get_agent_task', { agent: agentName, taskId: first.meta('taskId'), history: true });
+      assert.equal(withHistory.answer, 'Thanks, noted: KEY-3', agentName);
+      const messages = /The task's messages, oldest first.*\n<agent-answer>\n([\s\S]*?)\n<\/agent-answer>/.exec(withHistory.text)?.[1] ?? '';
+      const asked = messages.indexOf('[user]\nplease ask me for history');
+      const answered = messages.indexOf('[user]\nKEY-3');
+      assert.ok(asked >= 0 && answered > asked, `${agentName}: ${messages}`);
+    }
+  });
+
+  it('forgets one conversation, or every finished one, of this client only', async () => {
+    const sessionsFile = join(dirname(config.sessionsFile), '_forget-sessions.json');
+    const mine = await restartedClient({ sessionsFile });
+    const done = await call('ask_agent', { agent: 'spec', message: 'finished one' }, mine);
+    const waiting = await call('ask_agent', { agent: 'spec', message: 'please ask me, then forget' }, mine);
+    assert.equal(waiting.meta('state'), 'input-required');
+    const listed = async () => (await call('list_agent_tasks', { refresh: false }, mine)).text;
+
+    assert.match((await call('forget_agent_conversation', {}, mine)).text, /Pass either contextId or finished: true/);
+    const finished = await call('forget_agent_conversation', { finished: true }, mine);
+    assert.match(finished.text, new RegExp(`Forgot 1 conversation; the agents keep their own tasks\\.\\n- spec: ${done.meta('contextId')}`));
+    assert.doesNotMatch(await listed(), new RegExp(done.meta('contextId')!));
+    assert.match(await listed(), new RegExp(waiting.meta('contextId')!));
+    assert.match((await call('forget_agent_conversation', { finished: true }, mine)).text, /No finished conversations to forget/);
+
+    // Another MCP client cannot forget this client's conversation.
+    const other = await restartedClient({ sessionsFile }, 'another-client');
+    const refused = await call('forget_agent_conversation', { contextId: waiting.meta('contextId') }, other);
+    assert.equal(refused.isError, true);
+    assert.match(refused.text, /No saved conversation/);
+    await other.close();
+
+    const one = await call('forget_agent_conversation', { agent: 'spec', contextId: waiting.meta('contextId') }, mine);
+    assert.match(one.text, /Forgot 1 conversation/);
+    assert.match(await listed(), /No saved conversations match/);
+    // The agent still has the task.
+    assert.equal((await call('get_agent_task', { agent: 'spec', taskId: waiting.meta('taskId') }, mine)).meta('state'), 'input-required');
+    await mine.close();
   });
 });
 

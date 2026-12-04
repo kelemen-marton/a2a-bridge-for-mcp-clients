@@ -82,8 +82,9 @@ Each tool except `list_agents` takes an optional `agent` parameter. It lists the
 | `list_agents()` | Lists the configured agents with their skill names, sites and sign-in state (site URL, Atlassian cloud id, organization and account). Reads saved sign-ins and fetches public agent cards; it never signs in or sends credentials. |
 | `list_agent_tasks(agent?, site?, unfinished?, refresh?, limit?)` | Lists the conversations this client started, newest first, kept across restarts: agent, site, title, `contextId`, and the last task's state, refreshed from the agent where a sign-in exists. |
 | `get_agent_skills(agent?, target?)` | Lists the agent's skills from its card (including an authenticated extended card), with the input schema of skills that take structured input. |
-| `get_agent_task(agent?, target?, site?, taskId, wait?)` | Checks a task that was still running. With `wait: true` it waits until the task finishes or needs input (up to the ask timeout), following the agent's stream where it streams, else polling. |
+| `get_agent_task(agent?, target?, site?, taskId, wait?, history?)` | Checks a task that was still running. With `wait: true` it waits until the task finishes or needs input (up to the ask timeout), following the agent's stream where it streams, else polling. With `history: true` it also shows the task's messages, oldest first (the newest 50, each cut at 4,000 characters), as the agent keeps them. |
 | `cancel_agent_task(agent?, target?, site?, taskId)` | Cancels a running task. |
+| `forget_agent_conversation(agent?, site?, contextId?, finished?)` | Removes saved conversations from `list_agent_tasks`: one by `contextId`, or with `finished: true` every conversation whose last task has ended. Only the bridge's record goes; the agent keeps its tasks. |
 
 To continue a conversation, pass the same `agent` and `contextId`. To answer a task in the `input-required` state, also pass `taskId`.
 
@@ -96,6 +97,7 @@ The agent owns its tasks' lifecycle and is asked for their current state; the br
 - **Listing never signs in**: `list_agent_tasks` refreshes states with saved or refreshable credentials only; a site whose sign-in has lapsed is shown as not refreshed.
 - **An ended task is never resumed**: a message naming a task that completed, failed, was canceled or rejected starts a new task in the same conversation, as A2A requires (Jira's "retry via chat" works the same way).
 - **Lost conversations are marked**: when the agent no longer knows a task (A2A `TaskNotFound`, e.g. after an app was reinstalled), the conversation is marked lost instead of being retried.
+- **Forgetting is local**: `forget_agent_conversation` removes conversations from the saved list (one by `contextId`, or all finished or lost ones with `finished: true`). A2A has no way to delete a task, so the agent keeps its copy, and a running task keeps running: cancel it first if it should stop. Asking again with a forgotten `contextId` saves the conversation again.
 
 The answer's metadata explains such adjustments in a `note:` line.
 

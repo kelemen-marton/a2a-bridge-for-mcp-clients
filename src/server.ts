@@ -8,7 +8,7 @@ import { planRoute, resolveAddressing, targetFor, type Addressed, type RouteKind
 import { addSavedSites, connect, signIns, type Bridge, type SignIn } from './bridge.ts';
 import { fetchAgentCard, tenantEndpoint, type AgentCard } from './card.ts';
 import type { Config } from './config.ts';
-import { formatAskResult, formatError, formatTask, wrapUntrusted, type MetaFields, type ToolOutput } from './format.ts';
+import { formatAskResult, formatError, formatTask, MAX_HISTORY_MESSAGES, wrapUntrusted, type MetaFields, type ToolOutput } from './format.ts';
 import { SignInRequiredError, withoutSignIn } from './oauth.ts';
 import { errorMessage, sameOrigin } from './http.ts';
 import { log } from './log.ts';
@@ -386,6 +386,7 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
     site: string | undefined,
     taskId: string,
     op: (client: Bridge['client'], routing: Routing, streaming: boolean) => Promise<{ task: NormalisedTask; timedOut?: boolean }>,
+    history = false,
   ): Promise<CallToolResult> => {
     let addressed: Addressed | undefined;
     let chosen: string | undefined;
@@ -425,7 +426,7 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
         }
         await sessions.setTaskState(keyOf(profile, bridge), task.id, task.state);
         const note = addressed?.note && !known ? addressed.note : undefined;
-        return formatTask(profile.name, task, timedOut, { ...(target ? { target } : {}), ...siteMeta(identity), ...(note ? { note } : {}) });
+        return formatTask(profile.name, task, timedOut, { ...(target ? { target } : {}), ...siteMeta(identity), ...(note ? { note } : {}) }, history);
       },
       chosen,
     );
@@ -753,7 +754,8 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
     {
       title: 'Get agent task',
       description:
-        'Fetch the current state and answer of an agent task, e.g. one that was still running. Pass wait: true to wait until it finishes or needs input.',
+        'Fetch the current state and answer of an agent task, e.g. one that was still running. Pass wait: true to wait until it finishes or needs input, ' +
+        "and history: true to also see the task's messages (the user's and the agent's turns) as the agent keeps them.",
       inputSchema: {
         agent: agentParam,
         target: targetParam,
@@ -763,16 +765,30 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
           .boolean()
           .optional()
           .describe('Wait until the task finishes or needs input (up to the ask timeout), following its stream where the agent streams'),
+        history: z
+          .boolean()
+          .optional()
+          .describe(`Also show the task's messages, oldest first (at most the newest ${MAX_HISTORY_MESSAGES})`),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    traced(({ agent, target, site, taskId, wait }) =>
-      taskCall(agent, target, site, taskId, async (client, routing, streaming) => {
-        const task = await client.getTask(taskId, routing);
-        if (!wait || isSettled(task.state)) return { task };
-        const followed = await followTask(client, task, { timeoutMs: config.askTimeoutMs, streaming, routing });
-        return followed.kind === 'task' ? { task: followed.task, timedOut: followed.timedOut } : { task };
-      }),
+    traced(({ agent, target, site, taskId, wait, history = false }) =>
+      taskCall(
+        agent,
+        target,
+        site,
+        taskId,
+        async (client, routing, streaming) => {
+          const task = await client.getTask(taskId, routing);
+          if (!wait || isSettled(task.state)) return { task };
+          const followed = await followTask(client, task, { timeoutMs: config.askTimeoutMs, streaming, routing });
+          if (followed.kind !== 'task') return { task };
+          // A followed stream carries only the updates since it started; the agent has the whole history.
+          const latest = history && streaming ? await client.getTask(taskId, routing) : followed.task;
+          return { task: latest, timedOut: followed.timedOut };
+        },
+        history,
+      ),
     ),
   );
 
@@ -785,6 +801,65 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     },
     traced(({ agent, target, site, taskId }) => taskCall(agent, target, site, taskId, async (client, routing) => ({ task: await client.cancelTask(taskId, routing) }))),
+  );
+
+  server.registerTool(
+    'forget_agent_conversation',
+    {
+      title: 'Forget saved agent conversations',
+      description:
+        'Remove saved conversations from list_agent_tasks: one by contextId, or with finished: true every conversation ' +
+        'whose last task has ended (optionally only for one agent or site). Only the bridge\'s own record is removed: the ' +
+        'agent keeps its tasks (A2A cannot delete them), and a running task keeps running, so cancel it first with ' +
+        'cancel_agent_task if it should stop.',
+      inputSchema: {
+        agent: agentParam,
+        site: siteParam,
+        contextId: ID.optional().describe('contextId of the conversation to forget (see list_agent_tasks)'),
+        finished: z
+          .boolean()
+          .optional()
+          .describe('Forget every conversation whose last task has ended (completed, failed, canceled or rejected) or that the agent no longer knows'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    },
+    traced(async ({ agent, site, contextId, finished = false }) => {
+      if (Boolean(contextId) === finished) return errorResult('Pass either contextId or finished: true.');
+      const host = site ? normaliseSite(site) : undefined;
+      const me = clientName();
+      // Only this MCP client's conversations, as list_agent_tasks shows them.
+      const mine = (await sessions.all()).filter(
+        (s) => (!s.client || s.client === me) && (!agent || s.agent === agent) && (!host || s.site === host),
+      );
+      const ended = (s: SessionRecord): boolean => {
+        const task = currentTask(s);
+        return Boolean(s.lost) || !task || isTerminalState(task.state);
+      };
+      const chosen = contextId ? mine.filter((s) => s.contextId === contextId) : mine.filter(ended);
+      const where = (s: SessionRecord): string => `${s.agent}${s.site ? ` @ ${s.site}` : ''}`;
+      if (contextId && !chosen.length) return errorResult(`No saved conversation ${contextId}${agent ? ` with ${agent}` : ''}${host ? ` on ${host}` : ''}.`);
+      if (contextId && chosen.length > 1) {
+        return errorResult(`Conversation ${contextId} is saved for ${chosen.map(where).join(', ')}; pass agent and site to pick one.`);
+      }
+      if (!chosen.length) return { content: [{ type: 'text' as const, text: 'No finished conversations to forget.' }] };
+      try {
+        const removed = await sessions.forget(
+          chosen.map((s) => ({ agent: s.agent, ...(s.site ? { site: s.site } : {}), contextId: s.contextId })),
+        );
+        // Agent names, sites and ids are restricted to the accepted forms; titles (the user's words) are left out.
+        const lines = chosen.map((s) => `- ${where(s)}: ${s.contextId}`);
+        return {
+          content: [
+            {
+              type: 'text' as const,
+              text: `Forgot ${removed} conversation${removed === 1 ? '' : 's'}; the agents keep their own tasks.\n${lines.join('\n')}`,
+            },
+          ],
+        };
+      } catch (err) {
+        return errorResult(`Could not update the saved conversations: ${errorMessage(err)}`);
+      }
+    }),
   );
 
   return server;

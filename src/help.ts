@@ -16,8 +16,9 @@ export const TOOLS: ReadonlyArray<{ name: string; params: string; summary: strin
     summary: 'Conversations this client started (kept across restarts), with their tasks\' current state.',
   },
   { name: 'get_agent_skills', params: 'agent?, target?', summary: "An agent's skills, with input schemas where published." },
-  { name: 'get_agent_task', params: 'taskId, agent?, target?, site?, wait?', summary: 'Check a task, optionally waiting until it settles.' },
+  { name: 'get_agent_task', params: 'taskId, agent?, target?, site?, wait?, history?', summary: 'Check a task, optionally waiting until it settles or with its messages.' },
   { name: 'cancel_agent_task', params: 'taskId, agent?, target?, site?', summary: 'Cancel a running task.' },
+  { name: 'forget_agent_conversation', params: 'contextId? | finished?, agent?, site?', summary: 'Remove saved conversations from the list (the agent keeps its tasks).' },
 ];
 
 const ENV: ReadonlyArray<[string, string]> = [

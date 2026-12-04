@@ -213,24 +213,48 @@ export class SessionStore {
     });
   }
 
-  /** Read-modify-write under the file's lock; best effort (sessions are a convenience). */
+  /**
+   * Removes conversations, identified by agent, site and contextId. Unlike the
+   * other writes this one throws, so the caller can tell the user it failed.
+   * Returns how many were removed.
+   */
+  async forget(conversations: Array<SessionKey & { contextId: string }>): Promise<number> {
+    let removed = 0;
+    await this.#write((sessions) => {
+      for (const c of conversations) {
+        const i = sessions.findIndex((s) => sameKey(s, c) && s.contextId === c.contextId);
+        if (i >= 0) {
+          sessions.splice(i, 1);
+          removed++;
+        }
+      }
+    });
+    return removed;
+  }
+
+  /** Read-modify-write; best effort (sessions are a convenience). */
   async #change(fn: (sessions: SessionRecord[]) => void): Promise<void> {
     try {
-      await this.#file.withLock(async () => {
-        const sessions = validSessions(await this.#file.load());
-        fn(sessions);
-        const cutoff = this.#now() - this.#maxAgeMs;
-        const kept = sessions
-          .filter((s) => s.updatedAt >= cutoff)
-          .sort((a, b) => b.updatedAt - a.updatedAt)
-          .slice(0, this.#maxSessions);
-        // With titles turned off, titles saved earlier go on the next write.
-        if (!this.#titles) for (const s of kept) s.title = '';
-        await this.#file.save({ version: 1, sessions: kept });
-      });
+      await this.#write(fn);
     } catch (err) {
       log(`Could not save the session: ${errorMessage(err)}`);
     }
+  }
+
+  /** Read-modify-write under the file's lock. */
+  async #write(fn: (sessions: SessionRecord[]) => void): Promise<void> {
+    await this.#file.withLock(async () => {
+      const sessions = validSessions(await this.#file.load());
+      fn(sessions);
+      const cutoff = this.#now() - this.#maxAgeMs;
+      const kept = sessions
+        .filter((s) => s.updatedAt >= cutoff)
+        .sort((a, b) => b.updatedAt - a.updatedAt)
+        .slice(0, this.#maxSessions);
+      // With titles turned off, titles saved earlier go on the next write.
+      if (!this.#titles) for (const s of kept) s.title = '';
+      await this.#file.save({ version: 1, sessions: kept });
+    });
   }
 }
 

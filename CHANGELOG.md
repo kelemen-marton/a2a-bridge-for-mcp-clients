@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `get_agent_task` takes `history: true` to show the task's messages, oldest first, as the agent keeps them (`history`, or the A2A 1.1 `timeline`): the newest 50, each cut at 4,000 characters, marked as agent output like answers. After following a stream, the task is read again so the history is complete.
+- `forget_agent_conversation` removes saved conversations from `list_agent_tasks`: one by `contextId`, or with `finished: true` every conversation whose last task has ended or that the agent no longer knows, optionally for one agent or site. Only the bridge's record is removed; the agent keeps its tasks.
+
 ## [0.2.6] - 2026-12-04
 
 ### Changed

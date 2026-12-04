@@ -106,6 +106,20 @@ describe('SessionStore', () => {
     assert.equal((await new SessionStore(file).all()).length, 8);
   });
 
+  it('forgets conversations by agent, site and context, and says how many', async () => {
+    const { sessions } = await store();
+    await sessions.record({ ...base, site: 'a.atlassian.net', contextId: 'same', taskId: 't1', state: 'completed' });
+    await sessions.record({ ...base, site: 'b.atlassian.net', contextId: 'same', taskId: 't2', state: 'completed' });
+    await sessions.record({ ...base, contextId: 'other' });
+    assert.equal(await sessions.forget([{ agent: 'rovo', site: 'a.atlassian.net', contextId: 'same' }, { agent: 'rovo', contextId: 'missing' }]), 1);
+    assert.deepEqual((await sessions.all()).map((s) => [s.site, s.contextId]).sort(), [[undefined, 'other'], ['b.atlassian.net', 'same']]);
+    assert.equal(await sessions.forget([{ agent: 'other', contextId: 'other' }]), 0);
+  });
+
+  it('reports a failed forget, unlike the best-effort writes', async () => {
+    await assert.rejects(new SessionStore('/nonexistent/dir/_sessions.json').forget([{ agent: 'rovo', contextId: 'c' }]));
+  });
+
   it('is empty, never failing, when the file cannot be used', async () => {
     const broken = new SessionStore('/nonexistent/dir/_sessions.json');
     assert.deepEqual(await broken.all(), []);

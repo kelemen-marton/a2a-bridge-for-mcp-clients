@@ -25,6 +25,8 @@ export interface Bridge {
   /** Present for OAuth agents. */
   oauth?: OAuthSession;
   client: AgentClient;
+  /** Plain MCP mode: the client that lists and calls the server's own tools (the same object as `client`). */
+  plain?: McpToolsClient;
   /**
    * Which site the current sign-in belongs to (may sign in first). Throws when
    * it is not the configured site, after dropping the wrong tokens.
@@ -262,11 +264,14 @@ export async function connect(
   const { card, cardUrl: publicCardUrl } = found;
   // A per-site endpoint ({site}/{cloudId}) is filled for this site. Over MCP tools, the endpoint is the MCP server.
   const endpoint: Endpoint = mcpTools
-    ? { url: mcpTools.url, version: mcpTools.version, transport: 'mcp-tools' as const }
+    ? { url: await fillEndpoint(mcpTools.url, site, fetchFn, siteIdentityHook(profile.siteIdentity)), version: mcpTools.version, transport: 'mcp-tools' as const }
     : profile.endpoint
       ? { ...profile.endpoint, url: await fillEndpoint(profile.endpoint.url, site, fetchFn, siteIdentityHook(profile.siteIdentity)) }
       : found.binding!.endpoint;
   const overMcp = endpoint.transport === 'mcp-tools';
+  if (profile.mcpMode === 'plain' && !overMcp) {
+    throw new Error(`${profile.name}: "mcpMode": "plain" needs an MCP server, but the agent card names a JSON-RPC endpoint (${endpoint.url})`);
+  }
   // Without names, the MCP client finds the tools itself (a url profile, or a card that does not name them).
   const tools = mcpTools?.tools ?? found.binding?.tools;
   assertSecureUrl(endpoint.url, `${overMcp ? 'MCP server' : 'A2A endpoint'} of "${profile.name}"`);
@@ -337,12 +342,14 @@ export async function connect(
     ...(headers ? { headers } : {}),
     ...(config.logPayloads ? { logPayloads: true } : {}),
   };
-  const client: AgentClient = overMcp
-    ? new McpToolsClient(endpoint, tools, oauth, { ...clientOptions, ...(found.tried ? { discoveryContext: found.tried } : {}) })
-    : new A2AClient(endpoint, oauth, { ...clientOptions, quirks });
+  const plain = profile.mcpMode === 'plain';
+  const mcpClient = overMcp
+    ? new McpToolsClient(endpoint, tools, oauth, { ...clientOptions, ...(found.tried ? { discoveryContext: found.tried } : {}), ...(plain ? { plain } : {}) })
+    : undefined;
+  const client: AgentClient = mcpClient ?? new A2AClient(endpoint, oauth, { ...clientOptions, quirks });
   log(
-    `${profile.name}${site ? `@${site}` : ''}: ${card.name ?? 'agent'} at ${endpoint.url} (A2A ${endpoint.version}` +
-      `${overMcp ? ' over MCP tools' : ''}, ${streaming ? 'streaming' : 'polling'}, auth ${auth.type}` +
+    `${profile.name}${site ? `@${site}` : ''}: ${card.name ?? 'agent'} at ${endpoint.url} (` +
+      `${plain ? 'plain MCP' : `A2A ${endpoint.version}${overMcp ? ' over MCP tools' : ''}, ${streaming ? 'streaming' : 'polling'}`}, auth ${auth.type}` +
       `${quirks.streamDeltasWithoutAppend && !overMcp ? ', delta quirk' : ''}` +
       `${profile.url ? (publicCardUrl ? `, card ${publicCardUrl}` : ', found over MCP') : ''})`,
   );
@@ -447,6 +454,7 @@ export async function connect(
     quirks,
     ...(oauth ? { oauth } : {}),
     client,
+    ...(plain && mcpClient ? { plain: mcpClient } : {}),
     identify,
     resolved: async () => merged(await fetchCards()),
     // A card the bridge found itself counts too (list_agents has no cardUrl to fetch for it).

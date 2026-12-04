@@ -23,6 +23,7 @@ import {
   ListToolsResultSchema,
   SUPPORTED_PROTOCOL_VERSIONS,
   type CallToolResult,
+  type Tool,
 } from '@modelcontextprotocol/sdk/types.js';
 import {
   JsonRpcError,
@@ -298,6 +299,8 @@ export interface McpToolsClientOptions {
   retry?: Partial<RetryPolicy>;
   /** Log each tool call (tool, endpoint, arguments), never credentials. */
   logPayloads?: boolean;
+  /** Plain MCP mode: the server's own tools are listed and called; no A2A tools are looked for. */
+  plain?: boolean;
   /** When the tools are discovered: what was tried before, for the error if they are not found. */
   discoveryContext?: string;
 }
@@ -320,6 +323,7 @@ export class McpToolsClient implements AgentClient {
   readonly #label: string;
   readonly #retry: RetryPolicy;
   readonly #logPayloads: boolean;
+  readonly #plain: boolean;
   readonly #warned = new Set<string>();
   #session: Promise<Session> | undefined;
   #nextId = 1;
@@ -342,6 +346,52 @@ export class McpToolsClient implements AgentClient {
     this.#label = opts.label ?? endpoint.url;
     this.#retry = { ...DEFAULT_RETRY, ...opts.retry };
     this.#logPayloads = opts.logPayloads ?? false;
+    this.#plain = opts.plain ?? false;
+  }
+
+  /** Plain MCP mode: the server's tools, read page by page within the bounds. */
+  async listTools(): Promise<Tool[]> {
+    return this.#inSession(async (session) => {
+      const tools: Tool[] = [];
+      let cursor: string | undefined;
+      for (let page = 0; page < MAX_TOOL_PAGES; page++) {
+        const list = ListToolsResultSchema.safeParse(await this.#rpc(session, 'tools/list', cursor ? { cursor } : {}, { idempotent: true }));
+        if (!list.success) throw new Error(`Malformed tools/list result from ${this.endpoint.url}`);
+        for (const tool of list.data.tools) if (tools.length < MAX_DISCOVERED_TOOLS) tools.push(tool);
+        cursor = list.data.nextCursor;
+        if (!cursor) break;
+      }
+      return tools;
+    });
+  }
+
+  /**
+   * Plain MCP mode: calls one tool and returns its result as the server sent it.
+   * Not idempotent: it is re-sent only when the server did not process it.
+   */
+  async callTool(name: string, args: Json, { signal }: { signal?: AbortSignal } = {}): Promise<CallToolResult> {
+    if (!TOOL_NAME.test(name)) throw new Error(`Not a valid MCP tool name: ${oneLine(name, 130)}`);
+    return this.#inSession(async (session) => {
+      if (this.#logPayloads) log(payloadLine(this.#label, `tools/call ${name}`, { url: this.endpoint.url, params: args, headers: {} }));
+      const raw = await this.#rpc(session, 'tools/call', { name, arguments: args }, { idempotent: false, ...(signal ? { signal } : {}) });
+      const parsed = CallToolResultSchema.safeParse(raw);
+      if (!parsed.success) throw new Error(`Malformed tools/call result from ${this.endpoint.url}`);
+      return parsed.data;
+    });
+  }
+
+  /** Runs `fn` in the current MCP session, starting a new one once if the server dropped ours. */
+  async #inSession<T>(fn: (session: Session) => Promise<T>): Promise<T> {
+    for (let attempt = 0; ; attempt++) {
+      const current = this.#currentSession();
+      try {
+        return await fn(await current);
+      } catch (err) {
+        if (!(err instanceof SessionExpired) || attempt > 0) throw err;
+        if (this.#session === current) this.#session = undefined;
+        log(`${this.#label}: the MCP server ended the session; starting a new one`);
+      }
+    }
   }
 
   /** The tool for each A2A method; undefined until discovered. */
@@ -427,7 +477,7 @@ export class McpToolsClient implements AgentClient {
   /** The current MCP session, initialised on first use (and again after a failed attempt). */
   #currentSession(): Promise<Session> {
     if (!this.#session) {
-      const starting = this.#tools ? this.#initialize() : this.#discover();
+      const starting = this.#tools || this.#plain ? this.#initialize() : this.#discover();
       this.#session = starting;
       starting.catch(() => {
         if (this.#session === starting) this.#session = undefined;
@@ -458,6 +508,8 @@ export class McpToolsClient implements AgentClient {
       session.id = sessionId;
     }
     await this.#notify(session, 'notifications/initialized', signal);
+    // Plain MCP mode lists the tools itself (listTools), and needs no A2A tools.
+    if (this.#plain) return session;
 
     // Without known tools every name is read (to find them); otherwise only what the bridge
     // uses is kept, and listing stops once every configured tool is found.

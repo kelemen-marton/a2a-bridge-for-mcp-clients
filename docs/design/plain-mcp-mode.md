@@ -59,7 +59,7 @@ The mode decides which server gets the user's credentials and which tools a mode
   }
   ```
 
-  `include` keeps only the named tools, `exclude` drops the named ones (exact names; `include` wins when both are set), and `prefix` replaces the agent name in forwarded tool names (`rw__start-report`).
+  `include` keeps only the named tools, `exclude` drops the named ones (exact names; setting both is an error), and `prefix` replaces the agent name in forwarded tool names (`rw__start-report`).
 - `forwardedTools` is used only with `"mcpMode": "plain"`. A profile that sets it with any other mode is refused at startup, so the setting is never silently ignored. It is unrelated to `mcpTools.tools`, which names the agent's A2A tools on its server.
 
 ### Why A2A mode has no tool filter

@@ -13,6 +13,7 @@
  * come back as `{ "error": { "code": "TASK_NOT_FOUND", "message": ... } }`.
  * Polling only: there is no stream to follow and no MCP task to wait on.
  */
+import { randomUUID } from 'node:crypto';
 import {
   CallToolResultSchema,
   InitializeResultSchema,
@@ -136,12 +137,19 @@ export class McpToolError extends Error {
   }
 }
 
-/** MCP-level JSON-RPC errors (unknown tool, invalid arguments, ...), told apart from A2A errors by name. */
-export class McpProtocolError extends JsonRpcError {
+/**
+ * MCP-level JSON-RPC errors (unknown tool, invalid arguments, ...). Not a
+ * `JsonRpcError`: MCP and A2A reuse the same codes for different things
+ * (-32001 is a request timeout in MCP but TaskNotFound in A2A).
+ */
+export class McpProtocolError extends Error {
+  readonly code: number;
+  readonly data: unknown;
   constructor(code: number, message: string, data?: unknown) {
-    super(code, message, data);
+    super(`MCP error ${code}: ${oneLine(message, 300)}`);
     this.name = 'McpProtocolError';
-    this.message = `MCP error ${code}: ${oneLine(message, 300)}`;
+    this.code = code;
+    this.data = data;
   }
 }
 
@@ -197,18 +205,45 @@ export function toolPayload(result: CallToolResult, tool: string): Json {
 const SSE_LIMITS = { maxEventBytes: MAX_RESPONSE_BYTES, maxTotalBytes: 2 * MAX_RESPONSE_BYTES };
 /** Pages of tools/list read at most. */
 const MAX_TOOL_PAGES = 20;
+/** Names of other tools kept for the "no such tool" error message. */
+const MAX_OTHER_TOOLS = 30;
 /** A session id must be visible ASCII (MCP Streamable HTTP). */
 const SESSION_ID = /^[\x21-\x7e]{1,512}$/;
 
 interface Session {
   id?: string;
   protocolVersion: string;
-  /** Tool name -> top-level properties its input schema declares. */
-  tools: Map<string, Set<string>>;
+  /** The configured tools the server offers. */
+  tools: Set<string>;
+  /** Top-level properties the send tool's input schema declares. */
+  sendArgs: Set<string>;
+  /** A few of the server's other tools, for error messages. */
+  others: string[];
 }
 
 /** The server dropped our session (HTTP 404 with a session id): start a new one. */
-class SessionExpired extends Error {}
+class SessionExpired extends Error {
+  constructor(url: string) {
+    super(`The MCP server at ${url} ended the session`);
+    this.name = 'SessionExpired';
+  }
+}
+
+/** Rejects with a `TimeoutError` (like `AbortSignal.timeout`) if `promise` takes longer than `ms`. */
+function within<T>(promise: Promise<T>, ms: number | undefined, what: string): Promise<T> {
+  if (ms === undefined) return promise;
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new DOMException(`${what} took longer than ${ms} ms`, 'TimeoutError')), Math.max(0, ms));
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+interface RequestOptions {
+  idempotent: boolean;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}
 
 interface JsonRpcMessage {
   id?: unknown;
@@ -261,17 +296,23 @@ export class McpToolsClient implements AgentClient {
   async sendMessage(msg: OutgoingMessage, routing: Routing = {}): Promise<SendResult> {
     if (msg.data) throw new Error('Typed (data part) input cannot be sent over MCP tools; send text instead');
     this.#ignoreRouting(routing);
-    const args: Json = {
-      message: msg.text,
-      ...(msg.contextId ? { contextId: msg.contextId } : {}),
-      ...(msg.taskId ? { taskId: msg.taskId } : {}),
+    // One id for every attempt, so an agent that deduplicates by messageId sees a re-sent message once.
+    const messageId = randomUUID();
+    const args = (session: Session): Json => {
+      const args: Json = {
+        message: msg.text,
+        ...(msg.contextId ? { contextId: msg.contextId } : {}),
+        ...(msg.taskId ? { taskId: msg.taskId } : {}),
+      };
+      // Tools often refuse unknown arguments, so optional ones go only where the tool declares them.
+      if (session.sendArgs.has('messageId')) args['messageId'] = messageId;
+      if (msg.metadata && Object.keys(msg.metadata).length) {
+        if (session.sendArgs.has('metadata')) args['metadata'] = msg.metadata;
+        else this.#warnOnce('metadata', `${this.#label}: the ${this.tools.SendMessage} tool takes no metadata, so message metadata is not sent`);
+      }
+      return args;
     };
-    if (msg.metadata && Object.keys(msg.metadata).length) {
-      // Tools often refuse unknown arguments, so metadata goes only where the tool declares it.
-      if ((await this.#currentSession()).tools.get(this.tools.SendMessage)?.has('metadata')) args['metadata'] = msg.metadata;
-      else this.#warnOnce('metadata', `${this.#label}: the ${this.tools.SendMessage} tool takes no metadata, so message metadata is not sent`);
-    }
-    // A send is not repeated on errors, like A2A's SendMessage (only on 429).
+    // A send is repeated only on 429 (like A2A's SendMessage) or when the server says it dropped the session.
     return normaliseSendResult(await this.#callTool('SendMessage', args, { idempotent: false }));
   }
 
@@ -293,21 +334,28 @@ export class McpToolsClient implements AgentClient {
     return this.#callTool('GetExtendedAgentCard', {}, { idempotent: true });
   }
 
-  /** Calls the tool for `method`, starting a new MCP session once if the server dropped ours. */
-  async #callTool(method: A2AMethod, args: Json, opts: { idempotent: boolean; timeoutMs?: number }): Promise<Json> {
+  /**
+   * Calls the tool for `method`, starting a new MCP session once if the server
+   * dropped ours. `timeoutMs` bounds the whole call, session setup included.
+   */
+  async #callTool(method: A2AMethod, argsFor: Json | ((session: Session) => Json), { idempotent, timeoutMs }: { idempotent: boolean; timeoutMs?: number }): Promise<Json> {
     const name = this.tools[method];
+    const deadline = timeoutMs === undefined ? undefined : Date.now() + timeoutMs;
+    const remaining = (): number | undefined => (deadline === undefined ? undefined : Math.max(1, deadline - Date.now()));
     for (let attempt = 0; ; attempt++) {
       const current = this.#currentSession();
-      const session = await current;
-      if (!session.tools.has(name)) {
-        const offered = [...session.tools.keys()].slice(0, 30).join(', ');
-        throw new McpProtocolError(-32601, `The MCP server has no tool ${name} (for A2A ${method}). Its tools: ${offered || 'none'}`);
-      }
-      if (this.#logPayloads) {
-        log(payloadLine(this.#label, `tools/call ${name}`, { url: this.endpoint.url, params: args, headers: {} }));
-      }
       try {
-        const raw = await this.#rpc(session, 'tools/call', { name, arguments: args }, opts);
+        const session = await within(current, remaining(), 'Starting the MCP session');
+        if (!session.tools.has(name)) {
+          const offered = [...session.tools, ...session.others].join(', ');
+          throw new McpProtocolError(-32601, `The MCP server has no tool ${name} (for A2A ${method}). Its tools: ${offered || 'none'}`);
+        }
+        const args = typeof argsFor === 'function' ? argsFor(session) : argsFor;
+        if (this.#logPayloads) {
+          log(payloadLine(this.#label, `tools/call ${name}`, { url: this.endpoint.url, params: args, headers: {} }));
+        }
+        const left = remaining();
+        const raw = await this.#rpc(session, 'tools/call', { name, arguments: args }, { idempotent, ...(left !== undefined ? { timeoutMs: left } : {}) });
         const parsed = CallToolResultSchema.safeParse(raw);
         if (!parsed.success) throw new Error(`Malformed tools/call result from ${this.endpoint.url}`);
         return toolPayload(parsed.data, name);
@@ -332,12 +380,14 @@ export class McpToolsClient implements AgentClient {
   }
 
   async #initialize(): Promise<Session> {
-    const pending: Session = { protocolVersion: LATEST_PROTOCOL_VERSION, tools: new Map() };
+    // One deadline for the whole setup, however many requests it takes.
+    const signal = AbortSignal.timeout(this.#timeoutMs);
+    const pending: Session = { protocolVersion: LATEST_PROTOCOL_VERSION, tools: new Set(), sendArgs: new Set(), others: [] };
     const { result, sessionId } = await this.#exchange(
       pending,
       'initialize',
       { protocolVersion: LATEST_PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: APP_NAME, version: VERSION } },
-      { idempotent: true },
+      { idempotent: true, signal },
     );
     const init = InitializeResultSchema.safeParse(result);
     if (!init.success) throw new Error(`Malformed initialize result from ${this.endpoint.url}`);
@@ -345,18 +395,27 @@ export class McpToolsClient implements AgentClient {
       throw new Error(`The MCP server at ${this.endpoint.url} speaks MCP ${oneLine(init.data.protocolVersion, 40)}, which this bridge does not`);
     }
     if (!init.data.capabilities.tools) throw new Error(`The MCP server at ${this.endpoint.url} offers no tools`);
-    const session: Session = { protocolVersion: init.data.protocolVersion, tools: new Map() };
+    const session: Session = { protocolVersion: init.data.protocolVersion, tools: new Set(), sendArgs: new Set(), others: [] };
     if (sessionId) {
       if (!SESSION_ID.test(sessionId)) throw new Error(`The MCP server at ${this.endpoint.url} sent an invalid session id`);
       session.id = sessionId;
     }
-    await this.#notify(session, 'notifications/initialized');
+    await this.#notify(session, 'notifications/initialized', signal);
 
+    // Only what the bridge uses is kept, and listing stops once every configured tool is found.
+    const wanted = new Set(Object.values(this.tools));
     let cursor: string | undefined;
-    for (let page = 0; page < MAX_TOOL_PAGES; page++) {
-      const list = ListToolsResultSchema.safeParse(await this.#rpc(session, 'tools/list', cursor ? { cursor } : {}, { idempotent: true }));
+    for (let page = 0; page < MAX_TOOL_PAGES && session.tools.size < wanted.size; page++) {
+      const list = ListToolsResultSchema.safeParse(await this.#rpc(session, 'tools/list', cursor ? { cursor } : {}, { idempotent: true, signal }));
       if (!list.success) throw new Error(`Malformed tools/list result from ${this.endpoint.url}`);
-      for (const tool of list.data.tools) session.tools.set(tool.name, new Set(Object.keys(tool.inputSchema.properties ?? {})));
+      for (const tool of list.data.tools) {
+        if (wanted.has(tool.name)) {
+          session.tools.add(tool.name);
+          if (tool.name === this.tools.SendMessage) session.sendArgs = new Set(Object.keys(tool.inputSchema.properties ?? {}));
+        } else if (session.others.length < MAX_OTHER_TOOLS) {
+          session.others.push(oneLine(tool.name, 128));
+        }
+      }
       cursor = list.data.nextCursor;
       if (!cursor) break;
     }
@@ -366,23 +425,20 @@ export class McpToolsClient implements AgentClient {
   }
 
   /** One JSON-RPC request; returns its `result`. */
-  async #rpc(session: Session, method: string, params: Json, opts: { idempotent: boolean; timeoutMs?: number }): Promise<unknown> {
+  async #rpc(session: Session, method: string, params: Json, opts: RequestOptions): Promise<unknown> {
     return (await this.#exchange(session, method, params, opts)).result;
   }
 
-  async #exchange(
-    session: Session,
-    method: string,
-    params: Json,
-    { idempotent, timeoutMs }: { idempotent: boolean; timeoutMs?: number },
-  ): Promise<{ result: unknown; sessionId?: string }> {
+  /** `signal` (a shared deadline) or else `timeoutMs` bounds the request, never beyond the client's request timeout. */
+  async #exchange(session: Session, method: string, params: Json, { idempotent, timeoutMs, signal: shared }: RequestOptions): Promise<{ result: unknown; sessionId?: string }> {
     const id = this.#nextId++;
-    const signal = AbortSignal.timeout(Math.min(this.#timeoutMs, timeoutMs ?? Infinity));
+    const own = AbortSignal.timeout(Math.min(this.#timeoutMs, timeoutMs ?? Infinity));
+    const signal = shared ? AbortSignal.any([shared, own]) : own;
     const res = await this.#post(session, { jsonrpc: '2.0', id, method, params }, signal, idempotent, method);
     const sessionId = res.headers.get('mcp-session-id') ?? undefined;
     if (res.status === 404 && session.id) {
       await res.body?.cancel();
-      throw new SessionExpired();
+      throw new SessionExpired(this.endpoint.url);
     }
     const response = await this.#readResponse(res, id);
     if (response.error) {
@@ -393,8 +449,7 @@ export class McpToolsClient implements AgentClient {
     return { result: response.result, ...(sessionId ? { sessionId } : {}) };
   }
 
-  async #notify(session: Session, method: string): Promise<void> {
-    const signal = AbortSignal.timeout(this.#timeoutMs);
+  async #notify(session: Session, method: string, signal: AbortSignal): Promise<void> {
     const res = await this.#post(session, { jsonrpc: '2.0', method }, signal, true, method);
     const text = await readTextLimited(res);
     if (!res.ok) throw new HttpError(this.endpoint.url, res.status, text);

@@ -65,6 +65,8 @@ describe('profiles', () => {
     ['secret from an arbitrary variable', { agents: { a: { cardUrl: 'https://x', auth: { type: 'header', name: 'X-Key', valueEnv: 'AWS_SECRET_ACCESS_KEY' } } } }, /A2A_BRIDGE_SECRET_/],
     ['overriding protocol parameters', { agents: { a: { cardUrl: 'https://x', auth: { type: 'oauth', authorizeParams: { redirect_uri: 'https://evil' } } } } }, /cannot override/],
     ['replacing a protocol header', { agents: { a: { cardUrl: 'https://x', auth: { type: 'header', name: 'Content-Type', valueEnv: 'A2A_BRIDGE_SECRET_X' } } } }, /protocol header/],
+    ['replacing the MCP session header', { agents: { a: { cardUrl: 'https://x', auth: { type: 'header', name: 'Mcp-Session-Id', valueEnv: 'A2A_BRIDGE_SECRET_X' } } } }, /protocol header/],
+    ['replacing the trace header', { agents: { a: { cardUrl: 'https://x', auth: { type: 'header', name: 'traceparent', valueEnv: 'A2A_BRIDGE_SECRET_X' } } } }, /protocol header/],
     ['only one OAuth endpoint', { agents: { a: { cardUrl: 'https://x', auth: { type: 'oauth', tokenEndpoint: 'https://as/token' } } } }, /both authorizationEndpoint and tokenEndpoint/],
     ['secret without client', { agents: { a: { cardUrl: 'https://x', auth: { type: 'oauth', clientSecretEnv: 'A2A_BRIDGE_SECRET_X' } } } }, /requires clientId/],
     ['unknown keys', { agents: { a: { cardUrl: 'https://x', script: 'rm -rf /' } } }, /script|Unrecognized/i],

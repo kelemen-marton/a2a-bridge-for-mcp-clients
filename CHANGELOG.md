@@ -8,7 +8,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- A2A over MCP tools: `mcpTools` in a profile reaches an agent through a remote MCP server whose tools implement `SendMessage`, `GetTask`, `CancelTask` and `GetExtendedAgentCard` (for example a Forge app exposing A2A methods as `rovo:mcp` tools), instead of A2A JSON-RPC over HTTP. Tool names default to `<toolPrefix>send-message<toolSuffix>`, `get-task`, `cancel-task` and `describe`, and `tools` overrides any of them. Results are read from JSON text or `structuredContent`, a gateway's `{"content": "<JSON>"}` wrapping is unwrapped, and `{"error": {"code": "TASK_NOT_FOUND", …}}` maps to the matching A2A error. Polling only. Sign-in uses the existing MCP-style OAuth discovery and dynamic client registration.
+- A2A over MCP tools: `mcpTools` in a profile reaches an agent through a remote MCP server whose tools implement `SendMessage`, `GetTask`, `CancelTask` and `GetExtendedAgentCard` (for example a Forge app exposing A2A methods as `rovo:mcp` tools), instead of A2A JSON-RPC over HTTP. Tool names default to `<toolPrefix>send-message<toolSuffix>`, `get-task`, `cancel-task` and `describe`, and `tools` overrides any of them. Results are read from JSON text or `structuredContent`, a gateway's `{"content": "<JSON>"}` wrapping is unwrapped, and `{"error": {"code": "TASK_NOT_FOUND", …}}` maps to the matching A2A error. A `messageId` is sent when the send tool declares one, and kept if the message is re-sent after the server drops the MCP session. Polling only. Sign-in uses the existing MCP-style OAuth discovery and dynamic client registration.
 
 ## [0.2.4] - 2026-11-30
 

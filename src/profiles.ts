@@ -97,13 +97,16 @@ const OAuthAuth = z
     message: 'set both authorizationEndpoint and tokenEndpoint, or neither',
   });
 
+/** Headers the bridge sets itself (A2A and MCP), which a header credential must not replace. */
+const PROTOCOL_HEADERS = ['content-type', 'accept', 'a2a-version', 'host', 'content-length', 'traceparent', 'mcp-session-id', 'mcp-protocol-version'];
+
 const HeaderAuth = z
   .object({
     type: z.literal('header'),
     name: z
       .string()
       .regex(/^[A-Za-z0-9-]{1,64}$/)
-      .refine((n) => !['content-type', 'accept', 'a2a-version', 'host', 'content-length'].includes(n.toLowerCase()), {
+      .refine((n) => !PROTOCOL_HEADERS.includes(n.toLowerCase()), {
         message: 'cannot replace a protocol header',
       }),
     valueEnv: secretEnv,

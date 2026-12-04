@@ -6,7 +6,7 @@ import { advertisesExtendedCard, fetchAgentCard, mergeCards, oauthHints, selectE
 import { credentialsFile, type Config } from './config.ts';
 import { assertNoDowngrade, assertSecureUrl, errorMessage, HttpError, type FetchFn } from './http.ts';
 import { log } from './log.ts';
-import { McpToolError, McpToolsClient } from './mcp-tools.ts';
+import { McpProtocolError, McpToolError, McpToolsClient } from './mcp-tools.ts';
 import { configuredAuthServer, discoverAuthServer, OAuthSession } from './oauth.ts';
 import { readSecret, ROVO_HOST, type AgentProfile, type Profiles } from './profiles.ts';
 import { atlassianTokenSites, fillEndpoint, identifySite, isAtlassianIssuer, lookupCloudId, normaliseSite, SiteMismatchError, type SiteIdentity } from './sites.ts';
@@ -290,7 +290,7 @@ export async function connect(
   let resolving: Promise<AgentCard | undefined> | undefined;
   let fetchedValue: AgentCard | undefined;
   // A JSON-RPC error includes A2A and MCP errors from tools; a failed card tool means no card either.
-  const isNoCard = (err: unknown): boolean => err instanceof HttpError || err instanceof JsonRpcError || err instanceof McpToolError;
+  const isNoCard = (err: unknown): boolean => err instanceof HttpError || err instanceof JsonRpcError || err instanceof McpProtocolError || err instanceof McpToolError;
   const fetchCards = (): Promise<AgentCard | undefined> => {
     resolving ??= (async () => {
       const asCard = (raw: unknown): AgentCard | undefined =>

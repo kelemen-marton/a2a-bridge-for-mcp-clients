@@ -11,9 +11,10 @@ import { after, before, describe, it, mock } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import { isTaskNotFound, sendAndWait, type TokenProvider } from '../src/a2a.ts';
+import { isTaskNotFound, JsonRpcError, sendAndWait, type TokenProvider } from '../src/a2a.ts';
 import { connect } from '../src/bridge.ts';
 import { loadConfig } from '../src/config.ts';
+import type { FetchFn } from '../src/http.ts';
 import {
   A2AToolError,
   errorReason,
@@ -283,6 +284,158 @@ describe('MCP tools: client variants', () => {
     } finally {
       await agent.close();
     }
+  });
+});
+
+// ---------------------------------------------------------------- A scripted MCP server, for edge cases
+
+interface Rpc {
+  method: string;
+  id?: number;
+  params?: { name?: string; arguments?: Record<string, unknown>; cursor?: string };
+}
+const INIT = { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'scripted', version: '1' } };
+const tool = (name: string, props: string[] = []) => ({
+  name,
+  inputSchema: { type: 'object', properties: Object.fromEntries(props.map((p) => [p, { type: 'string' }])) },
+});
+const CARD = { name: 'Scripted agent' };
+const TASK = { id: 't1', contextId: 'c1', status: { state: 'TASK_STATE_COMPLETED' } };
+/** Waits `ms`, or rejects when `signal` aborts (as fetch does). */
+const delay = (ms: number, signal: AbortSignal): Promise<void> =>
+  new Promise((resolve, reject) => {
+    const timer = setTimeout(resolve, ms);
+    signal.addEventListener('abort', () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    });
+  });
+
+/** A fetch that answers MCP requests with `answer` (a result, or a whole Response); sessions are s1, s2, ... */
+function scripted(answer: (rpc: Rpc, signal: AbortSignal) => unknown) {
+  const seen: Rpc[] = [];
+  let sessions = 0;
+  const fetchFn = (async (_url: unknown, init?: RequestInit) => {
+    const rpc = JSON.parse(String(init!.body)) as Rpc;
+    seen.push(rpc);
+    if (rpc.id === undefined) return new Response(null, { status: 202 });
+    const out = await answer(rpc, init!.signal!);
+    if (out instanceof Response) return out;
+    const headers: Record<string, string> = { 'content-type': 'application/json' };
+    if (rpc.method === 'initialize') headers['mcp-session-id'] = `s${++sessions}`;
+    return new Response(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: out }), { headers });
+  }) as FetchFn;
+  return { fetchFn, seen, sessions: () => sessions };
+}
+/** The usual answers: every configured tool, the card, a completed task. */
+const usual = (rpc: Rpc, sendProps: string[] = ['message']): unknown => {
+  if (rpc.method === 'initialize') return INIT;
+  if (rpc.method === 'tools/list') return { tools: Object.values(TOOLS).map((n) => tool(n, n === TOOLS.SendMessage ? sendProps : ['taskId'])) };
+  if (rpc.params?.name === TOOLS.GetExtendedAgentCard) return text(CARD);
+  return text(rpc.params?.name === TOOLS.SendMessage ? { task: TASK } : TASK);
+};
+const notFound = () => new Response('{"jsonrpc":"2.0","id":null,"error":{"code":-32001,"message":"Session not found"}}', { status: 404 });
+const scriptedClient = (fetchFn: FetchFn, requestTimeoutMs?: number) =>
+  new McpToolsClient({ url: 'http://127.0.0.1:1/mcp', version: '1.0' }, TOOLS, undefined, {
+    fetchFn,
+    label: 'scripted',
+    ...(requestTimeoutMs ? { requestTimeoutMs } : {}),
+  });
+
+describe('MCP tools: protocol edge cases', () => {
+  it('keeps MCP errors apart from A2A errors with the same code', async () => {
+    // -32001 is a request timeout in MCP, but TaskNotFound in A2A.
+    const server = scripted((rpc) =>
+      rpc.method === 'tools/call'
+        ? new Response(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, error: { code: -32001, message: 'Request timed out' } }), {
+            headers: { 'content-type': 'application/json' },
+          })
+        : usual(rpc),
+    );
+    await assert.rejects(scriptedClient(server.fetchFn).getTask('t1'), (e: unknown) => {
+      assert.ok(e instanceof McpProtocolError);
+      assert.equal(e.code, -32001);
+      assert.ok(!(e instanceof JsonRpcError));
+      assert.ok(!isTaskNotFound(e));
+      return true;
+    });
+  });
+
+  it('stops listing tools once every configured tool is found, and keeps few of the others', async () => {
+    const others = Array.from({ length: 50 }, (_, i) => tool(`other-${i}`));
+    const pages = [
+      { tools: [...others, tool(TOOLS.SendMessage), tool(TOOLS.GetTask)], nextCursor: 'p2' },
+      { tools: [tool(TOOLS.CancelTask), tool(TOOLS.GetExtendedAgentCard)], nextCursor: 'p3' },
+      { tools: [tool('never-read')] },
+    ];
+    const server = scripted((rpc) => (rpc.method === 'tools/list' ? pages[rpc.params?.cursor ? Number(rpc.params.cursor.slice(1)) - 1 : 0] : usual(rpc)));
+    const card = (await scriptedClient(server.fetchFn).getExtendedCard()) as { name: string };
+    assert.equal(card.name, 'Scripted agent');
+    assert.equal(server.seen.filter((r) => r.method === 'tools/list').length, 2);
+  });
+
+  it('reads at most 20 pages of tools, and names at most 30 others when a tool is missing', async () => {
+    let page = 0;
+    const server = scripted((rpc) =>
+      rpc.method === 'tools/list' ? { tools: Array.from({ length: 10 }, (_, i) => tool(`p${page}-t${i}`)), nextCursor: `c${++page}` } : usual(rpc),
+    );
+    await assert.rejects(scriptedClient(server.fetchFn).getTask('t1'), (e: unknown) => {
+      assert.ok(e instanceof McpProtocolError);
+      const offered = /Its tools: (.*)$/.exec(e.message)![1]!.split(', ');
+      assert.equal(offered.length, 30);
+      return true;
+    });
+    assert.equal(server.seen.filter((r) => r.method === 'tools/list').length, 20);
+  });
+
+  it("bounds session setup by the caller's timeout", async () => {
+    const server = scripted(async (rpc, signal) => {
+      if (rpc.method === 'tools/list') await delay(60_000, signal);
+      return usual(rpc);
+    });
+    const started = Date.now();
+    await assert.rejects(scriptedClient(server.fetchFn, 5_000).getTask('t1', {}, { timeoutMs: 50 }), { name: 'TimeoutError' });
+    assert.ok(Date.now() - started < 2_000);
+  });
+
+  it('gives session setup one deadline, not one per request', async () => {
+    // Each request fits the 300 ms request timeout; together they do not.
+    const server = scripted(async (rpc, signal) => {
+      await delay(200, signal);
+      return usual(rpc);
+    });
+    await assert.rejects(scriptedClient(server.fetchFn, 300).getExtendedCard(), { name: 'TimeoutError' });
+  });
+
+  it('starts a new session when the old one expires during setup', async () => {
+    const server = scripted((rpc) => (rpc.method === 'tools/list' && server.sessions() === 1 ? notFound() : usual(rpc)));
+    const card = (await scriptedClient(server.fetchFn).getExtendedCard()) as { name: string };
+    assert.equal(card.name, 'Scripted agent');
+    assert.equal(server.sessions(), 2);
+  });
+
+  it('re-sends a message after a session expiry with the same messageId, where the tool takes one', async () => {
+    let expired = false;
+    const server = scripted((rpc) => {
+      if (rpc.method === 'tools/call' && !expired) {
+        expired = true;
+        return notFound();
+      }
+      return usual(rpc, ['message', 'messageId']);
+    });
+    const result = await scriptedClient(server.fetchFn).sendMessage({ text: 'hello' });
+    assert.ok(result.kind === 'task');
+    const sends = server.seen.filter((r) => r.method === 'tools/call').map((r) => r.params!.arguments!);
+    assert.equal(sends.length, 2);
+    assert.match(String(sends[0]!['messageId']), /^[0-9a-f-]{36}$/);
+    assert.equal(sends[1]!['messageId'], sends[0]!['messageId']);
+    assert.equal(server.sessions(), 2);
+  });
+
+  it('does not re-send a message on other failures', async () => {
+    const server = scripted((rpc) => (rpc.method === 'tools/call' ? new Response('busy', { status: 503 }) : usual(rpc)));
+    await assert.rejects(scriptedClient(server.fetchFn).sendMessage({ text: 'hello' }), /503/);
+    assert.equal(server.seen.filter((r) => r.method === 'tools/call').length, 1);
   });
 });
 

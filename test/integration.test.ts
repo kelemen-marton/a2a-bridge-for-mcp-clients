@@ -729,7 +729,7 @@ describe('finding agents from one url (static card, A2A tools over MCP)', () => 
         // Steps 2 and 3: no static card, so A2A tools over MCP at the url.
         'found-mcp': { url: mcpAgent.url, auth: { type: 'none' } },
         // Steps 1 and 3: a static card naming the MCP tools binding.
-        'found-static': { url: `${host.origin}/agents/demo`, auth: { type: 'none' } },
+        'found-static': { url: `${host.origin}/agents/demo`, auth: { type: 'none' }, allowedOrigins: [new URL(mcpAgent.url).origin] },
         // Steps 1 and 3: the agent's own card, naming its JSON-RPC interface.
         'found-rpc': { url: new URL(agent.cardUrl).origin, auth: { type: 'none' } },
         missing: { url: `${host.origin}/nobody`, auth: { type: 'none' } },
@@ -779,7 +779,9 @@ describe('finding agents from one url (static card, A2A tools over MCP)', () => 
       capabilities: { extensions: [{ uri: MCP_TOOLS_EXTENSION, params: { mcpUrl, tools: toolNames(TOOL_PREFIX, TOOL_SUFFIX) } }] },
     });
     host.set(cardPath, binding(mcpAgent.url));
-    const moving = parseProfiles({ agents: { moving: { url: `${host.origin}/moving`, auth: { type: 'none' } } } });
+    const moving = parseProfiles({
+      agents: { moving: { url: `${host.origin}/moving`, auth: { type: 'none' }, allowedOrigins: [new URL(mcpAgent.url).origin] } },
+    });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     const c = new Client({ name: 'moving', version: '0' });
     const patient = loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: credentialsDir, A2A_BRIDGE_ASK_TIMEOUT_MS: '10000', A2A_BRIDGE_CARD_TTL_MS: '1000' });

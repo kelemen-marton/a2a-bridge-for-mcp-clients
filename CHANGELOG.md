@@ -14,7 +14,7 @@ All notable changes to this project are documented here. The format follows
 ### Security
 
 - Site names with an IPv4 address written with dots or dashes (such as `10.0.0.1.nip.io` or `10-0-0-1.sslip.io`) are refused, as IP literals are.
-- A url profile's card cannot name a JSON-RPC endpoint on another origin than its url unless the profile lists that origin in `allowedOrigins`; otherwise the connection is refused before any credential is sent. An MCP server named by a card is not covered by this rule.
+- A url profile's card cannot name a JSON-RPC endpoint or MCP server on another origin than its url unless the profile lists that origin in `allowedOrigins`; otherwise the connection is refused before any credential is sent.
 
 ## [0.3.0] - 2026-12-04
 

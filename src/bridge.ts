@@ -272,10 +272,9 @@ export async function connect(
   assertSecureUrl(endpoint.url, `${overMcp ? 'MCP server' : 'A2A endpoint'} of "${profile.name}"`);
   // An endpoint from an HTTPS card must be HTTPS too (no cleartext loopback).
   if (!profile.endpoint && publicCardUrl) assertNoDowngrade(endpoint.url, publicCardUrl, `A2A endpoint of "${profile.name}"`);
-  // A url profile's card may name a JSON-RPC interface on another origin than the url only if the profile lists
-  // that origin. Refused here, before any credential is attached to a request. (An MCP server named by a card
-  // may be on any https origin; see the README.)
-  if (profile.url && !profile.endpoint && !overMcp) {
+  // A url profile's card may name an endpoint or MCP server on another origin than the url only if the profile
+  // lists that origin. Refused here, before any credential is attached to a request.
+  if (profile.url && !profile.endpoint) {
     const endpointOrigin = new URL(endpoint.url).origin;
     const urlOrigin = new URL(profile.url).origin;
     if (endpointOrigin !== urlOrigin && !profile.allowedOrigins?.includes(endpointOrigin)) {

@@ -336,7 +336,7 @@ describe('discovery: connecting a url profile', () => {
 
   it('follows a static card to the MCP server it names (steps 1 and 3)', async () => {
     host.set('/agents/demo/.well-known/agent-card.json', { name: 'Static demo', ...extension({ mcpUrl: agent.url, tools: TOOLS }) });
-    const bridge = await open(`${host.origin}/agents/demo`);
+    const bridge = await open(`${host.origin}/agents/demo`, { allowedOrigins: [new URL(agent.url).origin] });
     assert.deepEqual(bridge.endpoint, { url: agent.url, version: '1.0', transport: 'mcp-tools' });
     assert.equal(bridge.card.name, 'Static demo');
     assert.equal(bridge.knownCard()?.name, 'Static demo');
@@ -354,6 +354,16 @@ describe('discovery: connecting a url profile', () => {
     const bridge = await connect(profile, loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: credentialsDir }), undefined, undefined, 'alpha.example.com');
     assert.deepEqual(bridge.endpoint, { url: 'http://127.0.0.1:9/alpha.example.com/a2a', version: '1.0' });
     assert.equal(bridge.streaming, true);
+  });
+
+  it('refuses an MCP server a static card names on another origin, unless the profile allows it', async () => {
+    host.set('/refused/.well-known/agent-card.json', { name: 'Refused demo', ...extension({ mcpUrl: agent.url, tools: TOOLS }) });
+    await assert.rejects(open(`${host.origin}/refused`), (err: Error) => {
+      assert.match(err.message, new RegExp(`${new URL(agent.url).origin.replaceAll('.', '\\.')}.*allowedOrigins`));
+      return true;
+    });
+    const allowed = await open(`${host.origin}/refused`, { allowedOrigins: [new URL(agent.url).origin] });
+    assert.deepEqual(allowed.endpoint, { url: agent.url, version: '1.0', transport: 'mcp-tools' });
   });
 
   it('ignores the interfaces of a card found over MCP', async () => {

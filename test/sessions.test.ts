@@ -130,7 +130,10 @@ describe('SessionStore', () => {
   });
 
   it('reports a failed forget, unlike the best-effort writes', async () => {
-    await assert.rejects(new SessionStore('/nonexistent/dir/_sessions.json').forget(() => true));
+    // A directory that is a regular file cannot hold the store on any platform.
+    const { file } = await store();
+    await writeFile(file, '');
+    await assert.rejects(new SessionStore(join(file, '_sessions.json')).forget(() => true));
   });
 
   it('is empty, never failing, when the file cannot be used', async () => {

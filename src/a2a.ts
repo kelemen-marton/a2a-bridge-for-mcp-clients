@@ -182,27 +182,28 @@ const optionalInt = (v: unknown): number | undefined => {
 /** Data parts are indented only when small and shallow: indentation grows with depth squared. */
 const MAX_PRETTY_JSON_CHARS = 20_000;
 const MAX_PRETTY_JSON_DEPTH = 20;
+/** Deeper data is not shown: JSON.stringify recurses and would overflow the stack. */
+const MAX_DATA_DEPTH = 100;
 
-/** A data part's JSON: indented when small and shallow, else on one line. */
+/** A data part's JSON: indented when small and shallow, on one line when large, a note when too deep. */
 function dataJson(data: unknown): string {
+  const depth = dataDepth(data, MAX_DATA_DEPTH);
+  if (depth > MAX_DATA_DEPTH) return `"(data nested more than ${MAX_DATA_DEPTH} levels deep, not shown)"`;
   const compact = JSON.stringify(data) ?? 'null';
-  if (compact.length > MAX_PRETTY_JSON_CHARS || jsonDepth(compact) > MAX_PRETTY_JSON_DEPTH) return compact;
+  if (compact.length > MAX_PRETTY_JSON_CHARS || depth > MAX_PRETTY_JSON_DEPTH) return compact;
   return JSON.stringify(data, null, 2);
 }
 
-/** The deepest nesting of brackets in a JSON text (outside strings). */
-function jsonDepth(json: string): number {
-  let depth = 0;
+/** How deeply arrays and objects nest in parsed JSON, counted without recursion and only up to limit + 1. */
+function dataDepth(data: unknown, limit: number): number {
   let max = 0;
-  let inString = false;
-  for (let i = 0; i < json.length; i++) {
-    const c = json[i];
-    if (inString) {
-      if (c === '\\') i++;
-      else if (c === '"') inString = false;
-    } else if (c === '"') inString = true;
-    else if (c === '{' || c === '[') max = Math.max(max, ++depth);
-    else if (c === '}' || c === ']') depth--;
+  const stack: Array<[unknown, number]> = [[data, 0]];
+  while (stack.length) {
+    const [value, depth] = stack.pop()!;
+    if (value === null || typeof value !== 'object') continue;
+    max = Math.max(max, depth + 1);
+    if (max > limit) return max;
+    for (const child of Array.isArray(value) ? value : Object.values(value)) stack.push([child, depth + 1]);
   }
   return max;
 }

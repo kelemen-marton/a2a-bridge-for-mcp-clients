@@ -29,7 +29,7 @@ All notable changes to this project are documented here. The format follows
 - Agent cards are checked field by field: values of the wrong type are dropped, so a malformed card cannot break later steps.
 - The MCP tool scan for A2A tool sets ignores tool names that are not valid names before matching, so a server listing many long names cannot make it slow.
 - Task history labels carry a random tag per answer, and invisible format characters and unusual line breaks are removed from agent output (see the history entry above).
-- Data parts are indented only when small and shallow; deeply nested or large JSON is shown compact.
+- Data parts are indented only when small and shallow, and large JSON is shown on one line. Data nested more than 100 levels deep is replaced by a note: it used to overflow the stack while being shown, so the whole answer was lost.
 - `list_agent_tasks` and `forget_agent_conversation` refuse a `site` that is not a hostname, instead of matching conversations without a site.
 - With a site identity hook, saved sign-ins are read for their site only when they come from the hook's own authorization server. A site that cannot be checked because the token names none is logged and kept as a label, never recorded as confirmed.
 

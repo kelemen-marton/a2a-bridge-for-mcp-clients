@@ -110,14 +110,20 @@ const V1_TASK = {
 };
 
 describe('response normalisation', () => {
-  it('indents data parts only when small and shallow', () => {
-    const deep = JSON.parse(`${'['.repeat(5_000)}${']'.repeat(5_000)}`) as unknown;
+  it('indents data parts only when small and shallow, and leaves out data nested too deeply', () => {
+    // JSON.parse takes any depth, but JSON.stringify recurses: this must not overflow the stack.
+    const deep = JSON.parse(`${'['.repeat(100_000)}${']'.repeat(100_000)}`) as unknown;
+    const nested = JSON.parse(`${'['.repeat(50)}${']'.repeat(50)}`) as unknown;
     const started = Date.now();
-    const task = normaliseTask({ id: 't', status: { state: 'completed' }, artifacts: [{ artifactId: 'a', parts: [{ kind: 'data', data: deep }, { kind: 'data', data: { a: [1] } }] }] });
-    assert.ok(Date.now() - started < 500);
-    assert.ok(task.artifactText.includes(`\`\`\`json\n${'['.repeat(5_000)}`), 'deep data on one line');
+    const task = normaliseTask({
+      id: 't',
+      status: { state: 'completed' },
+      artifacts: [{ artifactId: 'a', parts: [{ kind: 'data', data: deep }, { kind: 'data', data: nested }, { kind: 'data', data: { a: [1] } }] }],
+    });
+    assert.ok(Date.now() - started < 1_000);
+    assert.ok(task.artifactText.includes('"(data nested more than 100 levels deep, not shown)"'), 'too deep: a note');
+    assert.ok(task.artifactText.includes(`\`\`\`json\n${'['.repeat(50)}${']'.repeat(50)}\n\`\`\``), 'deep data on one line');
     assert.ok(task.artifactText.includes('```json\n{\n  "a": [\n    1\n  ]\n}\n```'), 'small data indented');
-    assert.ok(task.artifactText.length < 11_000);
   });
 
   it('normalises a v0.3 task with text, data and file parts', () => {

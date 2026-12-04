@@ -106,6 +106,13 @@ const isJsonRpc = (binding: string | undefined): boolean => binding?.toUpperCase
 
 /** Picks the JSON-RPC endpoint the card prefers, and the protocol version spoken there. */
 export function selectEndpoint(card: AgentCard): Endpoint {
+  const endpoint = findEndpoint(card);
+  if (!endpoint) throw new Error('Agent card does not advertise a JSON-RPC interface');
+  return endpoint;
+}
+
+/** Like selectEndpoint, but undefined when the card lists no JSON-RPC interface. */
+export function findEndpoint(card: AgentCard): Endpoint | undefined {
   // v1.0: interfaces are listed in order of preference, each with its own version.
   for (const iface of card.supportedInterfaces ?? []) {
     const endpoint = jsonRpcInterface(iface);
@@ -113,13 +120,13 @@ export function selectEndpoint(card: AgentCard): Endpoint {
   }
 
   // v0.3: the top-level url speaks `preferredTransport` (JSON-RPC when absent).
+  if (!card.url && !card.additionalInterfaces?.length) return undefined;
   const version = card.protocolVersion ? normaliseVersion(card.protocolVersion) : '0.3';
   if (!version) throw new Error(`Unsupported A2A protocol version: ${card.protocolVersion}`);
   if (card.url && isJsonRpc(card.preferredTransport ?? 'JSONRPC')) return { url: card.url, version };
   const alternative = card.additionalInterfaces?.find((i) => i.url && isJsonRpc(i.transport));
   if (alternative?.url) return { url: alternative.url, version };
-
-  throw new Error('Agent card does not advertise a JSON-RPC interface');
+  return undefined;
 }
 
 function jsonRpcInterface(iface: NonNullable<AgentCard['supportedInterfaces']>[number]): Endpoint | undefined {

@@ -17,6 +17,7 @@ import { loadConfig } from '../src/config.ts';
 import type { FetchFn } from '../src/http.ts';
 import {
   A2AToolError,
+  DiscoveryError,
   errorReason,
   McpProtocolError,
   McpToolError,
@@ -436,6 +437,47 @@ describe('MCP tools: protocol edge cases', () => {
     const server = scripted((rpc) => (rpc.method === 'tools/call' ? new Response('busy', { status: 503 }) : usual(rpc)));
     await assert.rejects(scriptedClient(server.fetchFn).sendMessage({ text: 'hello' }), /503/);
     assert.equal(server.seen.filter((r) => r.method === 'tools/call').length, 1);
+  });
+});
+
+describe('MCP tools: finding the tools', () => {
+  const discovering = (fetchFn: FetchFn) =>
+    new McpToolsClient({ url: 'http://127.0.0.1:1/mcp', version: '1.0', transport: 'mcp-tools' }, undefined, undefined, { fetchFn, label: 'found' });
+
+  it('reads every page of tools, and keeps the send tool\'s arguments', async () => {
+    const pages = [
+      { tools: [tool('other-1'), tool(TOOLS.SendMessage, ['message', 'messageId'])], nextCursor: 'p2' },
+      { tools: [tool(TOOLS.GetTask), tool(TOOLS.CancelTask), tool(TOOLS.GetExtendedAgentCard)], nextCursor: 'p3' },
+      { tools: [tool('other-2')] },
+    ];
+    const server = scripted((rpc) => (rpc.method === 'tools/list' ? pages[rpc.params?.cursor ? Number(rpc.params.cursor.slice(1)) - 1 : 0] : usual(rpc)));
+    const client = discovering(server.fetchFn);
+    await client.sendMessage({ text: 'hello' });
+    assert.deepEqual(client.tools, TOOLS);
+    assert.equal(server.seen.filter((r) => r.method === 'tools/list').length, 3);
+    assert.match(String(server.seen.find((r) => r.method === 'tools/call')!.params!.arguments!['messageId']), /^[0-9a-f-]{36}$/);
+  });
+
+  it('refuses to guess between several sets of tools, and tries again on the next call', async () => {
+    const other = toolNames('', '_prod');
+    const server = scripted((rpc) =>
+      rpc.method === 'tools/list' ? { tools: [...Object.values(TOOLS), ...Object.values(other)].map((n) => tool(n)) } : usual(rpc),
+    );
+    const client = discovering(server.fetchFn);
+    for (let i = 0; i < 2; i++) {
+      await assert.rejects(client.getTask('t1'), (e: unknown) => {
+        assert.ok(e instanceof DiscoveryError);
+        assert.match(e.message, /several sets of A2A tools \(.*send-message.*\); name one with mcpTools\.toolPrefix and toolSuffix/);
+        return true;
+      });
+    }
+    assert.equal(server.sessions(), 2);
+    assert.equal(client.tools, undefined);
+  });
+
+  it('reports a server without A2A tools', async () => {
+    const server = scripted((rpc) => (rpc.method === 'tools/list' ? { tools: [tool('search'), tool('fetch')] } : usual(rpc)));
+    await assert.rejects(discovering(server.fetchFn).getTask('t1'), /found: no A2A agent found\. At http:\/\/127\.0\.0\.1:1\/mcp, it offers no A2A tools/);
   });
 });
 

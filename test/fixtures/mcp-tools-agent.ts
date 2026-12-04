@@ -51,6 +51,8 @@ export interface McpToolsAgentOptions {
   acceptsMetadata?: boolean;
   /** The card tool fails (MCP `isError`). */
   failingCard?: boolean;
+  /** Fields added to the card the card tool returns (e.g. capabilities with extensions, interfaces). */
+  cardExtras?: (url: string) => Record<string, unknown>;
 }
 
 export interface McpToolsAgent {
@@ -172,7 +174,7 @@ export async function startMcpToolsAgent(opts: McpToolsAgentOptions = {}): Promi
     server.registerTool(name('describe'), { description: 'A2A GetExtendedAgentCard' }, async () => {
       record(name('describe'), {});
       if (opts.failingCard) return { content: [{ type: 'text' as const, text: 'card unavailable' }], isError: true };
-      return reply(card);
+      return reply({ ...card, ...opts.cardExtras?.(url) });
     });
     // An unrelated tool the server also offers.
     server.registerTool('demo-unrelated', { description: 'Something else' }, async () => reply({ ok: true }));

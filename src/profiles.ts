@@ -222,6 +222,12 @@ const ProfileSchema = z
   .object({
     preset: z.enum(['rovo']).optional(),
     description: z.string().max(500).optional(),
+    /**
+     * The agent's URL, from which the bridge finds the rest: a static card
+     * (`<url>/.well-known/agent-card.json`, or `url` itself if it ends in
+     * `.json`), else A2A tools over MCP at `url`. Replaces cardUrl, endpoint and mcpTools.
+     */
+    url: secureUrl.optional(),
     cardUrl: secureUrl.optional(),
     /** For agents without a public card: the JSON-RPC endpoint and its protocol version. */
     endpoint: z
@@ -295,6 +301,8 @@ export type OAuthConfig = z.infer<typeof OAuthAuth>;
 export interface AgentProfile {
   name: string;
   description?: string;
+  /** Set when the bridge finds the card and transport itself (see discovery.ts). */
+  url?: string;
   cardUrl?: string;
   endpoint?: { url: string; version: '0.3' | '1.0' | '1.1' };
   /** Set when the agent is reached through an MCP server's tools instead of A2A over HTTP. */
@@ -344,11 +352,15 @@ export function resolveProfile(name: string, input: ProfileInput): AgentProfile 
     quirks: { ...preset.quirks, ...input.quirks },
     auth: input.auth ?? preset.auth,
   };
-  if (merged.mcpTools) {
+  if (merged.url) {
+    if (merged.cardUrl || merged.endpoint || merged.mcpTools) {
+      throw new Error(`Agent "${name}": url replaces cardUrl, endpoint and mcpTools; set only one of them`);
+    }
+  } else if (merged.mcpTools) {
     if (merged.cardUrl || merged.endpoint) throw new Error(`Agent "${name}": mcpTools replaces cardUrl and endpoint; set only one of them`);
     if (merged.streaming) throw new Error(`Agent "${name}": streaming is not available over MCP tools`);
   } else if (!merged.cardUrl && !merged.endpoint) {
-    throw new Error(`Agent "${name}": set cardUrl, endpoint, mcpTools or a preset`);
+    throw new Error(`Agent "${name}": set url, cardUrl, endpoint, mcpTools or a preset`);
   }
   const mcp = merged.mcpTools;
   const hook = siteIdentityHook(merged.siteIdentity);
@@ -358,6 +370,7 @@ export function resolveProfile(name: string, input: ProfileInput): AgentProfile 
   return {
     name,
     description: merged.description,
+    ...(merged.url ? { url: merged.url } : {}),
     cardUrl: merged.cardUrl,
     endpoint: merged.endpoint,
     ...(mcp

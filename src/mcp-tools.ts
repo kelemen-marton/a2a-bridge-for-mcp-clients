@@ -68,7 +68,9 @@ export const TOOL_NAME = /^[A-Za-z0-9_.-]{1,128}$/;
  * suffix for which all four tools exist (`<prefix>send-message<suffix>`, ...).
  */
 export function findToolBindings(names: Iterable<string>): ToolMap[] {
-  const offered = new Set(names);
+  // Only valid names (at most 128 characters) are scanned: a hostile server's long names would
+  // otherwise cost time quadratic in their length.
+  const offered = new Set([...names].filter((n) => TOOL_NAME.test(n)));
   const found = new Map<string, ToolMap>();
   const stem = DEFAULT_TOOL_STEMS.SendMessage;
   for (const name of offered) {
@@ -76,7 +78,7 @@ export function findToolBindings(names: Iterable<string>): ToolMap[] {
       const prefix = name.slice(0, at);
       const suffix = name.slice(at + stem.length);
       const map = Object.fromEntries(A2A_METHODS.map((m) => [m, `${prefix}${DEFAULT_TOOL_STEMS[m]}${suffix}`])) as ToolMap;
-      if (A2A_METHODS.every((m) => offered.has(map[m]) && TOOL_NAME.test(map[m]))) found.set(map.SendMessage, map);
+      if (A2A_METHODS.every((m) => offered.has(map[m]))) found.set(map.SendMessage, map);
     }
   }
   return [...found.values()];
@@ -469,7 +471,7 @@ export class McpToolsClient implements AgentClient {
       for (const tool of list.data.tools) {
         const args = Object.keys(tool.inputSchema.properties ?? {});
         if (discovering) {
-          if (offered.size < MAX_DISCOVERED_TOOLS) offered.set(tool.name, args);
+          if (offered.size < MAX_DISCOVERED_TOOLS && TOOL_NAME.test(tool.name)) offered.set(tool.name, args);
         } else if (wanted.has(tool.name)) {
           session.tools.add(tool.name);
           if (tool.name === this.#tools!.SendMessage) session.sendArgs = new Set(args);
@@ -486,7 +488,7 @@ export class McpToolsClient implements AgentClient {
         const sets = found.map((t) => t.SendMessage).join(', ');
         throw new DiscoveryError(
           found.length
-            ? `it offers several sets of A2A tools (${oneLine(sets, 300)}); name one with mcpTools.toolPrefix and toolSuffix`
+            ? `it offers several sets of A2A tools (${oneLine(sets, 300)}); name one with mcpTools (url, toolPrefix and toolSuffix) instead of url`
             : `it offers no A2A tools (send-message, get-task, cancel-task and describe with one shared prefix and suffix)`,
         );
       }

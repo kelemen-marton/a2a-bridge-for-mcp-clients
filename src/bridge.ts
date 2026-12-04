@@ -2,7 +2,7 @@
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { A2AClient, JsonRpcError, type AgentClient, type Quirks } from './a2a.ts';
-import { advertisesExtendedCard, fetchAgentCard, mergeCards, oauthHints, type AgentCard, type Endpoint } from './card.ts';
+import { advertisesExtendedCard, cardShape, fetchAgentCard, mergeCards, oauthHints, type AgentCard, type Endpoint } from './card.ts';
 import { bindingFromCard, confirmMcpCard, findStaticCard, staticCardUrls, type CardBinding } from './discovery.ts';
 import { credentialsFile, type Config } from './config.ts';
 import { assertNoDowngrade, assertSecureUrl, errorMessage, HttpError, type FetchFn } from './http.ts';
@@ -11,7 +11,7 @@ import { DiscoveryError, McpProtocolError, McpToolError, McpToolsClient } from '
 import { configuredAuthServer, discoverAuthServer, OAuthSession } from './oauth.ts';
 import { readSecret, type AgentProfile, type Profiles } from './profiles.ts';
 import { fillEndpoint, isAtlassianIssuer, normaliseSite, siteIdentityHook, SiteMismatchError, type SiteIdentity, type SiteIdentityHook } from './sites.ts';
-import { AuthStore } from './store.ts';
+import { AuthStore, type StoredAuth } from './store.ts';
 
 export interface Bridge {
   profile: AgentProfile;
@@ -42,6 +42,15 @@ export interface Bridge {
 }
 
 /**
+ * The sites a saved sign-in's token names, read by the site identity hook
+ * only when the sign-in comes from the hook's own provider.
+ */
+function tokenSites(hook: SiteIdentityHook | undefined, saved: StoredAuth): ReturnType<SiteIdentityHook['tokenSites']> {
+  if (!hook || !saved.tokens || !hook.acceptsIssuer(saved.issuer)) return undefined;
+  return hook.tokenSites(saved.tokens.accessToken);
+}
+
+/**
  * Sites an agent has a saved sign-in for: `<agent>@<host>.json` files with
  * tokens, plus the single sign-in's site once its host is known. Signing in
  * with `login --site` is therefore all it takes to add a site.
@@ -62,7 +71,7 @@ export async function savedSites(config: Config, agent: string, hook?: SiteIdent
     const saved = await new AuthStore(join(config.credentialsDir, file)).load().catch(() => undefined);
     if (!saved?.tokens) continue;
     // A sign-in the site identity hook can read counts only once it was confirmed for this site.
-    if (hook?.tokenSites(saved.tokens.accessToken)?.cloudIds.length && saved.site?.host !== host) continue;
+    if (tokenSites(hook, saved)?.cloudIds.length && saved.site?.host !== host) continue;
     hosts.push(host);
   }
   const single = await new AuthStore(credentialsFile(config, agent)).load().catch(() => undefined);
@@ -91,7 +100,7 @@ export async function signIns(config: Config, profile: AgentProfile, now = Date.
     if (site && !saved?.tokens && single?.tokens && single.site?.host === site) saved = single;
     const tokens = saved?.tokens;
     const expired = tokens?.expiresAt !== undefined && tokens.expiresAt <= now && !tokens.refreshToken;
-    const claims = tokens ? siteIdentityHook(profile.siteIdentity)?.tokenSites(tokens.accessToken) : undefined;
+    const claims = saved ? tokenSites(siteIdentityHook(profile.siteIdentity), saved) : undefined;
     // Prefer the identity confirmed at sign-in; else what the token itself says.
     const identity: SiteIdentity | undefined =
       saved?.site ??
@@ -147,7 +156,7 @@ async function adoptSavedCredentials(config: Config, profile: AgentProfile, site
     if (!saved?.tokens) continue;
     const named = file === `${profile.name}.json` ? undefined : file.slice(profile.name.length + 1, -'.json'.length);
     const confirmedElsewhere = named !== undefined && saved.site?.host === named;
-    const claims = hook?.tokenSites(saved.tokens.accessToken);
+    const claims = tokenSites(hook, saved);
     let belongs = saved.site?.host === site;
     if (hook && !belongs && (confirmedElsewhere ? saved.site?.cloudId : claims?.cloudIds.length)) {
       // An unknown site fails here; login reports that itself.
@@ -224,6 +233,11 @@ async function findAgent(profile: AgentProfile, site: string | undefined, fetchF
     tried.push(`${search.cardUrl} (names no JSON-RPC interface or MCP tools binding)`);
   }
   const listed = `Tried the agent card at ${tried.join(', ')}. `;
+  // Only a clear "no card" leads to the MCP server, which gets credentials: a card host that is down
+  // or rate-limited must not receive them (the next call tries again).
+  if (search.unsure) {
+    throw new DiscoveryError(`${label}: could not check for a static agent card, so the URL is not treated as an MCP server yet; try again. ${listed.trim()}`);
+  }
   // A .json URL is a card, not an MCP server.
   if (staticCardUrls(profile.url).length === 1) throw new DiscoveryError(`${label}: no A2A agent found. ${listed.trim()}`);
   log(`${label}: no static agent card at ${tried.join(', ')}; looking for A2A tools over MCP at ${profile.url}`);
@@ -338,8 +352,8 @@ export async function connect(
   const isNoCard = (err: unknown): boolean => err instanceof HttpError || err instanceof JsonRpcError || err instanceof McpProtocolError || err instanceof McpToolError;
   const fetchCards = (): Promise<AgentCard | undefined> => {
     resolving ??= (async () => {
-      const asCard = (raw: unknown): AgentCard | undefined =>
-        typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? (raw as AgentCard) : undefined;
+      // Cards from the agent are untrusted: wrong-typed fields are dropped, not trusted.
+      const asCard = cardShape;
       let fetched: AgentCard | undefined;
       if (!publicCardUrl && client.getEndpointCard) {
         try {

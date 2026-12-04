@@ -558,8 +558,10 @@ describe('saved conversations', () => {
       const withHistory = await call('get_agent_task', { agent: agentName, taskId: first.meta('taskId'), history: true });
       assert.equal(withHistory.answer, 'Thanks, noted: KEY-3', agentName);
       const messages = /The task's messages, oldest first.*\n<agent-answer>\n([\s\S]*?)\n<\/agent-answer>/.exec(withHistory.text)?.[1] ?? '';
-      const asked = messages.indexOf('[user]\nplease ask me for history');
-      const answered = messages.indexOf('[user]\nKEY-3');
+      const tag = /^\[user #([0-9a-f]{6})\]$/m.exec(messages)?.[1];
+      assert.ok(tag, `${agentName}: labels carry a tag: ${messages}`);
+      const asked = messages.indexOf(`[user #${tag}]\nplease ask me for history`);
+      const answered = messages.indexOf(`[user #${tag}]\nKEY-3`);
       assert.ok(asked >= 0 && answered > asked, `${agentName}: ${messages}`);
     }
   });
@@ -573,6 +575,13 @@ describe('saved conversations', () => {
     const listed = async () => (await call('list_agent_tasks', { refresh: false }, mine)).text;
 
     assert.match((await call('forget_agent_conversation', {}, mine)).text, /Pass either contextId or finished: true/);
+    // A site that is no hostname matches nothing (not the conversations without a site), and says so.
+    for (const [tool, args] of [['forget_agent_conversation', { finished: true }], ['list_agent_tasks', { refresh: false }]] as const) {
+      const bad = await call(tool, { ...args, site: 'acme' }, mine);
+      assert.equal(bad.isError, true, tool);
+      assert.match(bad.text, /"acme" is not a site hostname/);
+    }
+    assert.match(await listed(), new RegExp(done.meta('contextId')!));
     const finished = await call('forget_agent_conversation', { finished: true }, mine);
     assert.match(finished.text, new RegExp(`Forgot 1 conversation; the agents keep their own tasks\\.\\n- spec: ${done.meta('contextId')}`));
     assert.doesNotMatch(await listed(), new RegExp(done.meta('contextId')!));

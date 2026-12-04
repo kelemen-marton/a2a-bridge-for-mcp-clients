@@ -14,6 +14,7 @@
  * `/me` (scope `read:me`), once per sign-in, for the account's display name.
  */
 import { getJson, HttpError, parseJson, readTextLimited, type FetchFn } from './http.ts';
+import { log } from './log.ts';
 
 const ATLASSIAN_ISSUER = 'https://auth.atlassian.com';
 /** Atlassian's profile endpoint for the signed-in user (scope `read:me`). */
@@ -200,6 +201,9 @@ export interface SiteStore {
   saveSite(site: SiteIdentity): Promise<void>;
 }
 
+/** Sites already reported as unchecked, so each is logged once. */
+const unchecked = new Set<string>();
+
 /**
  * Works out (and stores) which site a sign-in belongs to. With a configured
  * `host`, the token must be for that site, or SiteMismatchError is thrown.
@@ -211,7 +215,14 @@ export async function identifySite(
 ): Promise<SiteIdentity | undefined> {
   const token = await sign.accessToken();
   const claims = atlassianTokenSites(token);
-  if (!claims || !claims.cloudIds.length) return host ? { host } : undefined;
+  if (!claims || !claims.cloudIds.length) {
+    // Nothing to check the site against: keep it as a label, never as a confirmed site.
+    if (host && !unchecked.has(host)) {
+      unchecked.add(host);
+      log(`Could not read the Atlassian site from this sign-in's token, so ${host} is not checked; it is a label only.`);
+    }
+    return host ? { host } : undefined;
+  }
 
   const stored = await sign.storedSite();
   const storedValid = stored?.cloudId !== undefined && claims.cloudIds.includes(stored.cloudId);

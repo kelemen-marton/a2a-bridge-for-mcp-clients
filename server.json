@@ -9,27 +9,27 @@
   },
   "icons": [
     {
-      "src": "https://raw.githubusercontent.com/kelemen-marton/a2a-bridge-for-mcp-clients/v0.2.6/assets/icon.png",
+      "src": "https://raw.githubusercontent.com/kelemen-marton/a2a-bridge-for-mcp-clients/v0.3.0/assets/icon.png",
       "mimeType": "image/png",
       "sizes": [
         "512x512"
       ]
     },
     {
-      "src": "https://raw.githubusercontent.com/kelemen-marton/a2a-bridge-for-mcp-clients/v0.2.6/assets/icon.svg",
+      "src": "https://raw.githubusercontent.com/kelemen-marton/a2a-bridge-for-mcp-clients/v0.3.0/assets/icon.svg",
       "mimeType": "image/svg+xml",
       "sizes": [
         "any"
       ]
     }
   ],
-  "version": "0.2.6",
+  "version": "0.3.0",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "a2a-bridge-for-mcp-clients",
-      "version": "0.2.6",
+      "version": "0.3.0",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"

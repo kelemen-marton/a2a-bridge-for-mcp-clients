@@ -162,7 +162,7 @@ Profiles live in `~/.config/a2a-bridge-for-mcp-clients/agents.json`. Use `A2A_BR
 
     "found": {
       "description": "An agent the bridge finds from one URL",
-      "url": "https://mcp.atlassian.com/forge/<app-id>"
+      "url": "https://agents.example.com/report-writer"
     },
 
     "helper": {
@@ -212,7 +212,7 @@ Profiles live in `~/.config/a2a-bridge-for-mcp-clients/agents.json`. Use `A2A_BR
 | `url` | Instead of `cardUrl`, `endpoint` and `mcpTools`: the agent's URL. The bridge finds its card and transport (a static card, else A2A tools over MCP); see [Finding an agent from one URL](#finding-an-agent-from-one-url). |
 | `cardUrl` | The agent card. It supplies the endpoint (a JSON-RPC interface, or the [MCP tools binding](#finding-an-agent-from-one-url)), protocol version, streaming support and OAuth hints. URLs in it may contain `{site}`, and with `siteIdentity` `{cloudId}`. |
 | `endpoint` | `{ url, version }` for agents without a public card. Overrides the card. The URL may contain `{site}`, filled per site, and with `siteIdentity` `{cloudId}` (see the `forge-app` example). |
-| `mcpTools` | Instead of `cardUrl` and `endpoint`: reach the agent through a remote MCP server whose tools implement the A2A methods. `{ url, toolPrefix?, toolSuffix?, tools?, version? }`; see [A2A over MCP tools](#a2a-over-mcp-tools). |
+| `mcpTools` | Instead of `cardUrl` and `endpoint`: reach the agent through a remote MCP server whose tools implement the A2A methods. `{ url, toolPrefix?, toolSuffix?, tools?, version? }`; see [Agents reachable as MCP tools](#agents-reachable-as-mcp-tools). |
 | `streaming` | Overrides the card's streaming capability. |
 | `auth` | Defaults to `{ "type": "oauth" }` (discovery + dynamic client registration). Options: `oauth` with optional `clientId`/`clientSecretEnv` (pre-registered client), `authorizationEndpoint` + `tokenEndpoint` (skips discovery), `scopes`, `issuer`, `resource`, `authorizeParams`, `redirectUri` (see [Callback URLs](#callback-urls)); `header` (`name` + `valueEnv`); `none`. |
 | `quirks.streamDeltasWithoutAppend` | For agents that stream text deltas with `append: false` while the artifact is still open. The A2A spec says such chunks replace the text, so without this flag only the last chunk would remain. The Rovo preset turns it on; it's off for every other profile unless set. When a stream looks like this but the flag is off, the bridge logs a hint and keeps following the spec. |
@@ -265,31 +265,92 @@ Forge app REST APIs are called with a pre-registered 3LO client (there is no dyn
 
 `audience=api.atlassian.com` and `prompt=consent` in `authorizeParams` are required by Atlassian's 3LO. Not yet verified against a live Forge app: which callback forms the developer console accepts, and whether these tokens name their site the way Rovo's do (if not, the configured site is shown as a label but not checked against the token).
 
-#### A2A over MCP tools
+#### Agents reachable as MCP tools
 
-Some agents can't be reached with A2A JSON-RPC over HTTP, but sit behind a remote MCP server whose tools implement the A2A methods. A Forge app, for example, can expose A2A methods as `rovo:mcp` tools at `https://mcp.atlassian.com/forge/<app-id>`; that needs no developer-console app or client secret, only standard MCP authorization. With `mcpTools` in a profile, the bridge runs its usual A2A flow (send, poll, answer an input-required task, cancel, read the card) by calling those tools:
+An agent doesn't need an A2A JSON-RPC endpoint of its own. It can sit behind a remote MCP server whose tools implement the A2A methods, for example on a platform that hosts MCP servers but not arbitrary HTTP routes. The bridge then runs its usual A2A flow (send, poll, answer an input-required task, cancel, read the card) by calling those tools. There are two ways to tell it so: a profile's `mcpTools`, or an agent card that declares the [MCP tools binding](#the-mcp-tools-binding-in-an-agent-card).
+
+**The tool contract.**
 
 | A2A method | Default tool name | Arguments | Tool result |
 | --- | --- | --- | --- |
-| `SendMessage` | `<toolPrefix>send-message<toolSuffix>` | `message` (text), `contextId`, `taskId` (to answer a task that needs input) | `{ "task": <Task> }` (or `{ "message": <Message> }`) |
-| `GetTask` | `<toolPrefix>get-task<toolSuffix>` | `taskId` | the Task |
-| `CancelTask` | `<toolPrefix>cancel-task<toolSuffix>` | `taskId` | the Task |
-| `GetExtendedAgentCard` | `<toolPrefix>describe<toolSuffix>` | none | the AgentCard |
+| `SendMessage` | `<prefix>send-message<suffix>` | `message` (text), `contextId`, `taskId` (to answer a task that needs input); `messageId` and `metadata` if the tool's input schema declares them | `{ "task": <Task> }` (or `{ "message": <Message> }`) |
+| `GetTask` | `<prefix>get-task<suffix>` | `taskId` | the Task |
+| `CancelTask` | `<prefix>cancel-task<suffix>` | `taskId` | the Task |
+| `GetExtendedAgentCard` | `<prefix>describe<suffix>` | none | the AgentCard |
 
-- **Tool names.** Gateways often add an app prefix and an environment suffix (`_development`). `toolPrefix` and `toolSuffix` (letters, digits, `_`, `-`, `.`) build the defaults above; `tools` names any of them explicitly, e.g. `"tools": { "GetExtendedAgentCard": "my-app-agent-card" }`. When a tool is missing, the error lists the tools the server does offer.
-- **Results.** A tool returns its A2A object (v1.0 by default; `"version": "1.1"` for 1.1 objects) as JSON text or as `structuredContent`. A gateway's wrapping as `{"content": "<the object as a JSON string>"}` is unwrapped, as Atlassian's Forge gateway adds it. Errors come back as `{ "error": { "code": "TASK_NOT_FOUND", "message": "…" } }`; A2A's error names (`TASK_NOT_FOUND`, `TASK_NOT_CANCELABLE`, `UNSUPPORTED_OPERATION`, …) are treated like the matching JSON-RPC errors, so a task the agent no longer knows is marked lost in [saved conversations](#conversations-and-task-lifecycle). Other codes (an agent's own, such as `TASK_ENDED`) are shown as they are.
-- **Polling only.** A tool call is one request and one response, so there is no streaming (`streaming: true` is rejected) and no MCP task to wait on: the send tool should return the task at once and do the work in the background.
-- **Only text and ids reach the agent.** Tool arguments carry no `tenant`, `A2A-Extensions` header or data part, so [targets](#addressing-agents-behind-an-endpoint) fall back to their text instruction, typed skill input is sent as text, and `metadata` is sent only when the send tool's input schema declares a `metadata` argument (tools usually refuse unknown arguments). The bridge logs each of these once. If the send tool declares `messageId`, each message gets a random one, kept when the message is re-sent after the server drops the MCP session.
-- **Sign-in.** `auth` defaults to OAuth with discovery: the MCP server answers `401` with `WWW-Authenticate: Bearer resource_metadata=…`, its protected-resource metadata names the authorization server, and the bridge registers a client dynamically. `a2a-bridge login forge-tools --site abc.atlassian.net` signs in; pick the site on the consent screen. The scopes requested are the ones the protected-resource metadata lists, unless `auth.scopes` names others.
+- **Tool names.** MCP hosts often add a prefix and a suffix (an app name, an environment such as `_development`). In a profile, `toolPrefix` and `toolSuffix` (letters, digits, `_`, `-`, `.`) build the defaults above, and `tools` names any of them explicitly, e.g. `"tools": { "GetExtendedAgentCard": "my-agent-card" }`. Without names (a `url` profile, or a card that gives none), the bridge lists the server's tools and uses the one set with a shared prefix and suffix. When a tool is missing, the error lists the tools the server does offer.
+- **Results.** A tool returns its A2A object (v1.0 by default; `"version": "1.1"` for 1.1 objects) as JSON text or as `structuredContent`. A host's wrapping as `{"content": "<the object as a JSON string>"}` is unwrapped. Errors come back as a result, `{ "error": { "code": "TASK_NOT_FOUND", "message": "…" } }`: A2A's error names (`TASK_NOT_FOUND`, `TASK_NOT_CANCELABLE`, `UNSUPPORTED_OPERATION`, …) and JSON-RPC codes are treated like the matching JSON-RPC errors, so a task the agent no longer knows is marked lost in [saved conversations](#conversations-and-task-lifecycle). Other codes (an agent's own, such as `TASK_ENDED`) are shown as they are.
+- **Polling only.** A tool call is one request and one response, so there is no streaming (`streaming: true` is rejected with `mcpTools`) and no MCP task to wait on: the send tool should return the task at once and do the work in the background.
+- **Only text and ids reach the agent.** Tool arguments carry no `tenant`, `A2A-Extensions` header or data part, so [targets](#addressing-agents-behind-an-endpoint) fall back to their text instruction, typed skill input is sent as text, and `metadata` is sent only when the send tool declares a `metadata` argument (tools usually refuse unknown arguments). The bridge logs each of these once. If the send tool declares `messageId`, each message gets a random one, kept when the message is re-sent after the server drops the MCP session.
+- **Sign-in.** `auth` defaults to OAuth with discovery, as MCP authorization specifies: the MCP server answers `401` with `WWW-Authenticate: Bearer resource_metadata=…`, its protected-resource metadata names the authorization server, and the bridge registers a client dynamically. The scopes requested are the ones the protected-resource metadata lists, unless `auth.scopes` names others.
 - **MCP.** The bridge speaks MCP over Streamable HTTP (JSON or SSE responses), keeps one MCP session per connection and starts a new one when the server drops it. Requests never follow redirects, responses are size-limited, and a 401 renews the token once, as for A2A endpoints.
+
+##### The MCP tools binding in an agent card
+
+An agent card says that its agent is reached this way by declaring this extension in `capabilities.extensions`, with `required: false` so that clients that don't know it still work:
+
+```
+tag:kelemen-marton.github.io,2026:a2a-bridge-for-mcp-clients/mcp-tools-binding/v1
+```
+
+The URI is an identifier ([RFC 4151](https://www.rfc-editor.org/rfc/rfc4151) tag), not a link. Its params:
+
+| Param | Required | Meaning |
+| --- | --- | --- |
+| `mcpUrl` | yes | The MCP server (Streamable HTTP). `https`, or `http` on loopback hosts for local testing. It may contain `{site}` and `{cloudId}`, filled per site as in a profile's `endpoint`. |
+| `version` | no | The A2A version of the objects the tools take and return: `"1.0"` (default) or `"1.1"`. |
+| `tools` | no | The tool for each of `SendMessage`, `GetTask`, `CancelTask` and `GetExtendedAgentCard`: all four, each a valid MCP tool name. Without it, the bridge finds the one set of default-named tools. |
+| `resultEnvelope` | no | `"content-json"`: text results are wrapped as `{"content": "<JSON>"}`. |
+
+Params the bridge doesn't know are ignored, so later versions can add optional ones. A card whose params can't be used (no `mcpUrl`, a cleartext one, an invalid tool name, an unknown envelope) is treated as if it didn't declare the extension, and the bridge logs why. The card can be a static file (see [Finding an agent from one URL](#finding-an-agent-from-one-url)) or the one the `describe` tool returns.
+
+A generic example, a static card naming an MCP server on another host:
+
+```json
+{
+  "name": "Report writer",
+  "description": "Drafts weekly status reports.",
+  "version": "1.0.0",
+  "capabilities": {
+    "extensions": [
+      {
+        "uri": "tag:kelemen-marton.github.io,2026:a2a-bridge-for-mcp-clients/mcp-tools-binding/v1",
+        "required": false,
+        "params": {
+          "mcpUrl": "https://mcp.example.com/agents/report-writer",
+          "version": "1.0",
+          "tools": {
+            "SendMessage": "report-writer-send-message",
+            "GetTask": "report-writer-get-task",
+            "CancelTask": "report-writer-cancel-task",
+            "GetExtendedAgentCard": "report-writer-describe"
+          }
+        }
+      }
+    ]
+  },
+  "skills": [{ "id": "weekly-report", "name": "Weekly report", "description": "Drafts a status report from the week's notes." }]
+}
+```
+
+**Example: an Atlassian Forge app.** A Forge app can expose its A2A methods as `rovo:mcp` tools, which Atlassian's MCP gateway serves at `https://mcp.atlassian.com/forge/<app-id>`, with tool names such as `<action-key>_development` and results wrapped as `{"content": …}`. No developer-console app or client secret is needed, only standard MCP authorization. A profile can name it directly:
+
+```json
+"forge-tools": {
+  "mcpTools": { "url": "https://mcp.atlassian.com/forge/<app-id>", "toolPrefix": "my-app-", "toolSuffix": "_development" },
+  "sites": ["abc.atlassian.net"]
+}
+```
+
+or just as `"url": "https://mcp.atlassian.com/forge/<app-id>"`. Its `describe` tool can return a card that declares the binding with `"mcpUrl": "https://mcp.atlassian.com/forge/<app-id>"` and `"resultEnvelope": "content-json"`. `a2a-bridge login forge-tools --site abc.atlassian.net` signs in; pick the site on the consent screen.
 
 #### Finding an agent from one URL
 
 With `url` instead of `cardUrl`, `endpoint` or `mcpTools`, the bridge works out the rest. It tries, in order:
 
-1. **A static card**, fetched publicly, without credentials or redirects: `url` itself if it ends in `.json`, otherwise `<url>/.well-known/agent-card.json`, then `<url>/.well-known/agent.json`. For a URL with a path, only cards under that path count, never the host's own card: on a shared host such as `mcp.atlassian.com` that would describe someone else's agent. An error status, an HTML page, an SSE stream, non-JSON or a timeout means there's no card there; the URL itself is never fetched with a plain GET (an MCP server may answer with an event stream).
+1. **A static card**, fetched publicly, without credentials or redirects: `url` itself if it ends in `.json`, otherwise `<url>/.well-known/agent-card.json`, then `<url>/.well-known/agent.json`. For a URL with a path, only cards under that path count, never the host's own card: on a shared host (an MCP gateway serving many agents) that would describe someone else's agent. An error status, an HTML page, an SSE stream, non-JSON or a timeout means there's no card there; the URL itself is never fetched with a plain GET (an MCP server may answer with an event stream).
 2. **A2A tools over MCP at `url`**, with credentials (the same sign-in discovery as `mcpTools`). The bridge lists the server's tools and uses the one set named `<prefix>send-message<suffix>`, `get-task`, `cancel-task` and `describe` with a shared prefix and suffix; no such set, or several, means there is no agent there (name one with `mcpTools` instead). The card comes from the `describe` tool.
-3. **The binding the card names.** A card that declares the [MCP tools binding extension](docs/extensions/mcp-tools-binding/v1/README.md) is reached through the MCP server and tools it names. Otherwise the bridge uses the card's JSON-RPC interface, as with `cardUrl`. URLs in a card may contain `{site}` and `{cloudId}`, filled per site as in `endpoint`.
+3. **The binding the card names.** A card that declares the [MCP tools binding](#the-mcp-tools-binding-in-an-agent-card) is reached through the MCP server and tools it names. Otherwise the bridge uses the card's JSON-RPC interface, as with `cardUrl`. URLs in a card may contain `{site}` and `{cloudId}`, filled per site as in `endpoint`.
 
 The chain runs once per connection. A card from step 1 that names no usable binding falls through to step 2; a `.json` URL that isn't a card stops there. When nothing is found, the error lists what was tried, and the next call looks again. `cardUrl`, `endpoint` and `mcpTools` still work as before and never start this search, and the MCP tools binding is also honoured in a card that `cardUrl` names.
 
@@ -298,8 +359,6 @@ What a card may do depends on where it came from:
 - A **static card** (step 1) may name an MCP server or JSON-RPC endpoint on any `https` origin, as a `cardUrl` card can. Sign-in is discovered at that URL and bound to it; an `https` card can't name a cleartext URL, but a card on a loopback host may name an `https` one.
 - A **card fetched over MCP** (step 2) may only confirm the server it came from (and the A2A version spoken there). JSON-RPC interfaces it lists, and an MCP tools binding for another URL, are ignored and logged.
 - When a card refresh (`A2A_BRIDGE_CARD_TTL_MS`) finds that the binding changed (another URL, even on the same origin, another transport or authorization server), the bridge keeps the current connection and logs it; the saved sign-in stays bound to the URL it was made for.
-
-The [extension's specification](docs/extensions/mcp-tools-binding/v1/README.md) describes the card params (`mcpUrl`, `version`, `tools`, `resultEnvelope`) and the tool contract, for agents that want to publish a card.
 
 #### Callback URLs
 
@@ -397,7 +456,7 @@ An instruction is only a request to the receiving agent's model; whether Rovo ha
 
 ## How it works
 
-1. **Endpoint.** Reads the agent card, or the profile's `endpoint`, to pick the JSON-RPC endpoint and the protocol version (or, with `mcpTools` or the MCP tools binding, calls an MCP server's tools instead; see [A2A over MCP tools](#a2a-over-mcp-tools); with `url`, finds the card first, see [Finding an agent from one URL](#finding-an-agent-from-one-url)) (v0.3, v1.0 or v1.1; later 1.x minors are spoken as 1.1). For v1.1 it sends `A2A-Version: 1.1`, reads the task `timeline` when there is no `history`, uses `generation` to tell task snapshots apart, records `messageUpdate` events, reports a `StreamError` as a failure, and skips stream payloads it does not know.
+1. **Endpoint.** Reads the agent card, or the profile's `endpoint`, to pick the JSON-RPC endpoint and the protocol version (or, with `mcpTools` or the MCP tools binding, calls an MCP server's tools instead; see [Agents reachable as MCP tools](#agents-reachable-as-mcp-tools); with `url`, finds the card first, see [Finding an agent from one URL](#finding-an-agent-from-one-url)) (v0.3, v1.0 or v1.1; later 1.x minors are spoken as 1.1). For v1.1 it sends `A2A-Version: 1.1`, reads the task `timeline` when there is no `history`, uses `generation` to tell task snapshots apart, records `messageUpdate` events, reports a `StreamError` as a failure, and skips stream payloads it does not know.
 2. **OAuth discovery.** For OAuth agents, it reads RFC 9728 protected-resource metadata, then RFC 8414 authorization-server metadata, checking the issuer and resource. If that metadata is missing, it falls back to the card's `securitySchemes`, and to a generic card hint: a client registration endpoint (a URL ending in `/register`) that a card extension names in a `target_url` param, as Atlassian's cards do. A profile can also set the OAuth endpoints directly.
 3. **Sign-in.** Registers a public client via dynamic client registration, unless the profile names a pre-registered client. Then it runs authorization code + PKCE (S256), with a loopback redirect to `http://127.0.0.1:33418/callback`.
 4. **Streaming.** Uses `message/stream` (SSE) when the agent supports it. Streaming keeps each exchange in one request, which avoids per-conversation limits on asynchronous tasks (Rovo has one) and proxy timeouts. If the stream drops before the task settles, the bridge re-attaches with `SubscribeToTask` (`tasks/resubscribe` in v0.3) up to twice, then follows the task with `GetTask`. Otherwise it sends a non-blocking `message/send` and polls.

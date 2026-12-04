@@ -9,7 +9,7 @@
  *      of default-stem tools the server offers, and the card from its card
  *      tool (see McpToolsClient);
  *   3. the binding a card names: the MCP tools binding extension
- *      (docs/extensions/mcp-tools-binding/v1), else a JSON-RPC interface, with
+ *      (see the README), else a JSON-RPC interface, with
  *      `{site}` and `{cloudId}` filled in as in a profile's `endpoint`.
  *
  * A card fetched over MCP (step 2) may only confirm the MCP server it came
@@ -23,8 +23,8 @@ import { DEFAULT_RETRY, withRetries } from './retry.ts';
 import { fillEndpoint, sampleEndpoint } from './sites.ts';
 import { oneLine } from './text.ts';
 
-/** The URI of the MCP tools binding extension; it resolves to the extension's specification. */
-export const MCP_TOOLS_EXTENSION = 'https://github.com/kelemen-marton/a2a-bridge-for-mcp-clients/tree/main/docs/extensions/mcp-tools-binding/v1';
+/** The URI of the MCP tools binding extension: an RFC 4151 tag, an identifier rather than a link. */
+export const MCP_TOOLS_EXTENSION = 'tag:kelemen-marton.github.io,2026:a2a-bridge-for-mcp-clients/mcp-tools-binding/v1';
 
 /** How long one static card probe may take. */
 const PROBE_TIMEOUT_MS = 15_000;

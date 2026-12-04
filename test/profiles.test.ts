@@ -72,9 +72,21 @@ describe('profiles', () => {
     ['unknown keys', { agents: { a: { cardUrl: 'https://x', script: 'rm -rf /' } } }, /script|Unrecognized/i],
     ['bad agent names', { agents: { '../escape': { cardUrl: 'https://x' } } }, /agent names/],
     ['unknown default', { default: 'nope', agents: { a: { cardUrl: 'https://x' } } }, /default agent "nope"/],
-    ['no card or endpoint', { agents: { a: { description: 'x' } } }, /set cardUrl, endpoint, mcpTools or a preset/],
+    ['no card or endpoint', { agents: { a: { description: 'x' } } }, /set url, cardUrl, endpoint, mcpTools or a preset/],
     ['no agents', { agents: {} }, /no agents/],
+    ['a plain http url', { agents: { a: { url: 'http://agent.example/mcp' } } }, /url: must be an https URL/],
+    ['url with a card', { agents: { a: { url: 'https://agent.example', cardUrl: 'https://agent.example/card' } } }, /url replaces cardUrl, endpoint and mcpTools/],
+    ['url with an endpoint', { agents: { a: { url: 'https://agent.example', endpoint: { url: 'https://agent.example/a2a', version: '1.0' } } } }, /url replaces/],
+    ['url with MCP tools', { agents: { a: { url: 'https://agent.example', mcpTools: { url: 'https://agent.example/mcp' } } } }, /url replaces/],
+    ['url with the Rovo preset', { agents: { a: { preset: 'rovo', url: 'https://agent.example' } } }, /url replaces/],
   ];
+
+  it('takes one url to find the agent from', () => {
+    const profile = parseProfiles({ agents: { auto: { url: 'https://mcp.example.com/apps/abc', streaming: true } } }).agents.get('auto')!;
+    assert.equal(profile.url, 'https://mcp.example.com/apps/abc');
+    assert.equal(profile.cardUrl, undefined);
+    assert.equal(profile.auth.type, 'oauth');
+  });
   for (const [label, raw, pattern] of invalid) {
     it(`rejects ${label}`, () => assert.throws(() => parseProfiles(raw), pattern));
   }

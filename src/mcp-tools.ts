@@ -12,6 +12,8 @@
  * A tool returns its A2A object as JSON text (or `structuredContent`); errors
  * come back as `{ "error": { "code": "TASK_NOT_FOUND", "message": ... } }`.
  * Polling only: there is no stream to follow and no MCP task to wait on.
+ * Without configured tool names, the client finds them when its first session
+ * starts: the one set of default-stem tools the server offers.
  */
 import { randomUUID } from 'node:crypto';
 import {
@@ -36,7 +38,7 @@ import {
   type TokenProvider,
 } from './a2a.ts';
 import type { Endpoint } from './card.ts';
-import { assertSecureUrl, HttpError, MAX_RESPONSE_BYTES, parseJson, readTextLimited, type FetchFn } from './http.ts';
+import { assertSecureUrl, errorMessage, HttpError, MAX_RESPONSE_BYTES, parseJson, readTextLimited, type FetchFn } from './http.ts';
 import { log } from './log.ts';
 import { APP_NAME, VERSION } from './meta.ts';
 import { DEFAULT_RETRY, withRetries, type RetryPolicy } from './retry.ts';
@@ -60,6 +62,25 @@ export const DEFAULT_TOOL_STEMS: ToolMap = {
 
 /** MCP tool names: 1–128 of letters, digits, `_`, `-` and `.`. */
 export const TOOL_NAME = /^[A-Za-z0-9_.-]{1,128}$/;
+
+/**
+ * The tool sets an MCP server offers under the default stems: each prefix and
+ * suffix for which all four tools exist (`<prefix>send-message<suffix>`, ...).
+ */
+export function findToolBindings(names: Iterable<string>): ToolMap[] {
+  const offered = new Set(names);
+  const found = new Map<string, ToolMap>();
+  const stem = DEFAULT_TOOL_STEMS.SendMessage;
+  for (const name of offered) {
+    for (let at = name.indexOf(stem); at !== -1; at = name.indexOf(stem, at + 1)) {
+      const prefix = name.slice(0, at);
+      const suffix = name.slice(at + stem.length);
+      const map = Object.fromEntries(A2A_METHODS.map((m) => [m, `${prefix}${DEFAULT_TOOL_STEMS[m]}${suffix}`])) as ToolMap;
+      if (A2A_METHODS.every((m) => offered.has(map[m]) && TOOL_NAME.test(map[m]))) found.set(map.SendMessage, map);
+    }
+  }
+  return [...found.values()];
+}
 
 /** The tool for each A2A method: an explicit name, else prefix + default stem + suffix. */
 export function toolNames(prefix = '', suffix = '', overrides: Partial<ToolMap> = {}): ToolMap {
@@ -199,6 +220,17 @@ export function toolPayload(result: CallToolResult, tool: string): Json {
   return value;
 }
 
+/**
+ * Finding the agent failed: no A2A tools at the MCP server (or no MCP server
+ * there), after whatever was tried before. Not cached: the next call tries again.
+ */
+export class DiscoveryError extends Error {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = 'DiscoveryError';
+  }
+}
+
 // ---------------------------------------------------------------- MCP over Streamable HTTP
 
 /** Bounds on one SSE response, so a misbehaving server cannot exhaust memory. */
@@ -207,6 +239,8 @@ const SSE_LIMITS = { maxEventBytes: MAX_RESPONSE_BYTES, maxTotalBytes: 2 * MAX_R
 const MAX_TOOL_PAGES = 20;
 /** Names of other tools kept for the "no such tool" error message. */
 const MAX_OTHER_TOOLS = 30;
+/** Tool names read at most while looking for the A2A tools. */
+const MAX_DISCOVERED_TOOLS = 2_000;
 /** A session id must be visible ASCII (MCP Streamable HTTP). */
 const SESSION_ID = /^[\x21-\x7e]{1,512}$/;
 
@@ -262,11 +296,21 @@ export interface McpToolsClientOptions {
   retry?: Partial<RetryPolicy>;
   /** Log each tool call (tool, endpoint, arguments), never credentials. */
   logPayloads?: boolean;
+  /** When the tools are discovered: what was tried before, for the error if they are not found. */
+  discoveryContext?: string;
 }
+
+/** Errors from the TokenProvider (sign-in, binding checks), passed on as they are, never as discovery failures. */
+const authErrors = new WeakSet<object>();
+const markAuth = (err: unknown): unknown => {
+  if (typeof err === 'object' && err !== null) authErrors.add(err);
+  return err;
+};
 
 export class McpToolsClient implements AgentClient {
   readonly endpoint: Endpoint;
-  readonly tools: ToolMap;
+  #tools: ToolMap | undefined;
+  readonly #discoveryContext: string;
   readonly #auth: TokenProvider | undefined;
   readonly #headers: Record<string, string>;
   readonly #fetch: FetchFn;
@@ -278,12 +322,17 @@ export class McpToolsClient implements AgentClient {
   #session: Promise<Session> | undefined;
   #nextId = 1;
 
-  /** `endpoint.url` is the MCP server; `endpoint.version` the A2A version of the objects its tools return. */
-  constructor(endpoint: Endpoint, tools: ToolMap, auth: TokenProvider | undefined, opts: McpToolsClientOptions = {}) {
+  /**
+   * `endpoint.url` is the MCP server; `endpoint.version` the A2A version of the
+   * objects its tools return. Without `tools`, they are found when the first
+   * session starts: the one set of default-stem tools the server offers.
+   */
+  constructor(endpoint: Endpoint, tools: ToolMap | undefined, auth: TokenProvider | undefined, opts: McpToolsClientOptions = {}) {
     // Credentials are only ever sent to this URL.
     assertSecureUrl(endpoint.url, 'MCP server');
     this.endpoint = endpoint;
-    this.tools = tools;
+    this.#tools = tools;
+    this.#discoveryContext = opts.discoveryContext ?? '';
     this.#auth = auth;
     this.#headers = auth ? {} : { ...opts.headers };
     this.#fetch = opts.fetchFn ?? fetch;
@@ -291,6 +340,11 @@ export class McpToolsClient implements AgentClient {
     this.#label = opts.label ?? endpoint.url;
     this.#retry = { ...DEFAULT_RETRY, ...opts.retry };
     this.#logPayloads = opts.logPayloads ?? false;
+  }
+
+  /** The tool for each A2A method; undefined until discovered. */
+  get tools(): ToolMap | undefined {
+    return this.#tools;
   }
 
   async sendMessage(msg: OutgoingMessage, routing: Routing = {}): Promise<SendResult> {
@@ -308,7 +362,7 @@ export class McpToolsClient implements AgentClient {
       if (session.sendArgs.has('messageId')) args['messageId'] = messageId;
       if (msg.metadata && Object.keys(msg.metadata).length) {
         if (session.sendArgs.has('metadata')) args['metadata'] = msg.metadata;
-        else this.#warnOnce('metadata', `${this.#label}: the ${this.tools.SendMessage} tool takes no metadata, so message metadata is not sent`);
+        else this.#warnOnce('metadata', `${this.#label}: the ${this.#tools!.SendMessage} tool takes no metadata, so message metadata is not sent`);
       }
       return args;
     };
@@ -339,13 +393,14 @@ export class McpToolsClient implements AgentClient {
    * dropped ours. `timeoutMs` bounds the whole call, session setup included.
    */
   async #callTool(method: A2AMethod, argsFor: Json | ((session: Session) => Json), { idempotent, timeoutMs }: { idempotent: boolean; timeoutMs?: number }): Promise<Json> {
-    const name = this.tools[method];
     const deadline = timeoutMs === undefined ? undefined : Date.now() + timeoutMs;
     const remaining = (): number | undefined => (deadline === undefined ? undefined : Math.max(1, deadline - Date.now()));
     for (let attempt = 0; ; attempt++) {
       const current = this.#currentSession();
       try {
         const session = await within(current, remaining(), 'Starting the MCP session');
+        // A session only starts once the tools are known.
+        const name = this.#tools![method];
         if (!session.tools.has(name)) {
           const offered = [...session.tools, ...session.others].join(', ');
           throw new McpProtocolError(-32601, `The MCP server has no tool ${name} (for A2A ${method}). Its tools: ${offered || 'none'}`);
@@ -370,7 +425,7 @@ export class McpToolsClient implements AgentClient {
   /** The current MCP session, initialised on first use (and again after a failed attempt). */
   #currentSession(): Promise<Session> {
     if (!this.#session) {
-      const starting = this.#initialize();
+      const starting = this.#tools ? this.#initialize() : this.#discover();
       this.#session = starting;
       starting.catch(() => {
         if (this.#session === starting) this.#session = undefined;
@@ -402,16 +457,22 @@ export class McpToolsClient implements AgentClient {
     }
     await this.#notify(session, 'notifications/initialized', signal);
 
-    // Only what the bridge uses is kept, and listing stops once every configured tool is found.
-    const wanted = new Set(Object.values(this.tools));
+    // Without known tools every name is read (to find them); otherwise only what the bridge
+    // uses is kept, and listing stops once every configured tool is found.
+    const discovering = !this.#tools;
+    const wanted = new Set(Object.values(this.#tools ?? {}));
+    const offered = new Map<string, string[]>();
     let cursor: string | undefined;
-    for (let page = 0; page < MAX_TOOL_PAGES && session.tools.size < wanted.size; page++) {
+    for (let page = 0; page < MAX_TOOL_PAGES && (discovering || session.tools.size < wanted.size); page++) {
       const list = ListToolsResultSchema.safeParse(await this.#rpc(session, 'tools/list', cursor ? { cursor } : {}, { idempotent: true, signal }));
       if (!list.success) throw new Error(`Malformed tools/list result from ${this.endpoint.url}`);
       for (const tool of list.data.tools) {
-        if (wanted.has(tool.name)) {
+        const args = Object.keys(tool.inputSchema.properties ?? {});
+        if (discovering) {
+          if (offered.size < MAX_DISCOVERED_TOOLS) offered.set(tool.name, args);
+        } else if (wanted.has(tool.name)) {
           session.tools.add(tool.name);
-          if (tool.name === this.tools.SendMessage) session.sendArgs = new Set(Object.keys(tool.inputSchema.properties ?? {}));
+          if (tool.name === this.#tools!.SendMessage) session.sendArgs = new Set(args);
         } else if (session.others.length < MAX_OTHER_TOOLS) {
           session.others.push(oneLine(tool.name, 128));
         }
@@ -419,9 +480,41 @@ export class McpToolsClient implements AgentClient {
       cursor = list.data.nextCursor;
       if (!cursor) break;
     }
-    const missing = A2A_METHODS.filter((m) => !session.tools.has(this.tools[m]));
-    if (missing.length) log(`${this.#label}: the MCP server has no tool for ${missing.map((m) => `${m} (${this.tools[m]})`).join(', ')}`);
+    if (discovering) {
+      const found = findToolBindings(offered.keys());
+      if (found.length !== 1) {
+        const sets = found.map((t) => t.SendMessage).join(', ');
+        throw new DiscoveryError(
+          found.length
+            ? `it offers several sets of A2A tools (${oneLine(sets, 300)}); name one with mcpTools.toolPrefix and toolSuffix`
+            : `it offers no A2A tools (send-message, get-task, cancel-task and describe with one shared prefix and suffix)`,
+        );
+      }
+      this.#tools = found[0]!;
+      for (const name of Object.values(this.#tools)) session.tools.add(name);
+      session.sendArgs = new Set(offered.get(this.#tools.SendMessage));
+      log(`${this.#label}: found the A2A tools ${Object.values(this.#tools).join(', ')}`);
+      return session;
+    }
+    const tools = this.#tools!;
+    const missing = A2A_METHODS.filter((m) => !session.tools.has(tools[m]));
+    if (missing.length) log(`${this.#label}: the MCP server has no tool for ${missing.map((m) => `${m} (${tools[m]})`).join(', ')}`);
     return session;
+  }
+
+  /**
+   * The first session of a client without known tools: finds them, or explains
+   * what was tried. Sign-in problems and timeouts are passed on unchanged.
+   */
+  async #discover(): Promise<Session> {
+    try {
+      return await this.#initialize();
+    } catch (err) {
+      if (authErrors.has(err as object) || (err instanceof HttpError && (err.status === 401 || err.status === 403))) throw err;
+      if (err instanceof DOMException && (err.name === 'TimeoutError' || err.name === 'AbortError')) throw err;
+      const reason = err instanceof DiscoveryError ? err.message : `it is not an MCP server with A2A tools (${errorMessage(err)})`;
+      throw new DiscoveryError(`${this.#label}: no A2A agent found. ${this.#discoveryContext}At ${this.endpoint.url}, ${reason}.`, { cause: err });
+    }
   }
 
   /** One JSON-RPC request; returns its `result`. */
@@ -495,11 +588,12 @@ export class McpToolsClient implements AgentClient {
     const post = (credentials: Record<string, string>): Promise<Response> =>
       withRetries(() => this.#send(session, body, signal, credentials), { idempotent, signal, label: `${this.#label} ${what}`, policy: this.#retry });
     if (!this.#auth) return post(this.#headers);
-    const token = await this.#auth.accessToken();
+    const auth = this.#auth;
+    const token = await auth.accessToken().catch((err: unknown) => Promise.reject(markAuth(err)));
     const res = await post({ authorization: `Bearer ${token}` });
     if (res.status !== 401) return res;
     await res.body?.cancel();
-    const renewed = (await this.#auth.renew(token)).accessToken;
+    const renewed = (await auth.renew(token).catch((err: unknown) => Promise.reject(markAuth(err)))).accessToken;
     return post({ authorization: `Bearer ${renewed}` });
   }
 

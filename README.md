@@ -160,6 +160,11 @@ Profiles live in `~/.config/a2a-bridge-for-mcp-clients/agents.json`. Use `A2A_BR
   "agents": {
     "rovo": { "preset": "rovo" },
 
+    "found": {
+      "description": "An agent the bridge finds from one URL",
+      "url": "https://mcp.atlassian.com/forge/<app-id>"
+    },
+
     "helper": {
       "description": "Internal helpdesk agent",
       "cardUrl": "https://helper.example.com/.well-known/agent-card.json"
@@ -204,7 +209,8 @@ Profiles live in `~/.config/a2a-bridge-for-mcp-clients/agents.json`. Use `A2A_BR
 | Field | Meaning |
 | --- | --- |
 | `preset` | `"rovo"` fills in Rovo's card, auth, quirk, site identity and hints. Other fields override it. |
-| `cardUrl` | The agent card. It supplies the endpoint, protocol version, streaming support and OAuth hints. |
+| `url` | Instead of `cardUrl`, `endpoint` and `mcpTools`: the agent's URL. The bridge finds its card and transport (a static card, else A2A tools over MCP); see [Finding an agent from one URL](#finding-an-agent-from-one-url). |
+| `cardUrl` | The agent card. It supplies the endpoint (a JSON-RPC interface, or the [MCP tools binding](#finding-an-agent-from-one-url)), protocol version, streaming support and OAuth hints. URLs in it may contain `{site}`, and with `siteIdentity` `{cloudId}`. |
 | `endpoint` | `{ url, version }` for agents without a public card. Overrides the card. The URL may contain `{site}`, filled per site, and with `siteIdentity` `{cloudId}` (see the `forge-app` example). |
 | `mcpTools` | Instead of `cardUrl` and `endpoint`: reach the agent through a remote MCP server whose tools implement the A2A methods. `{ url, toolPrefix?, toolSuffix?, tools?, version? }`; see [A2A over MCP tools](#a2a-over-mcp-tools). |
 | `streaming` | Overrides the card's streaming capability. |
@@ -276,6 +282,24 @@ Some agents can't be reached with A2A JSON-RPC over HTTP, but sit behind a remot
 - **Only text and ids reach the agent.** Tool arguments carry no `tenant`, `A2A-Extensions` header or data part, so [targets](#addressing-agents-behind-an-endpoint) fall back to their text instruction, typed skill input is sent as text, and `metadata` is sent only when the send tool's input schema declares a `metadata` argument (tools usually refuse unknown arguments). The bridge logs each of these once. If the send tool declares `messageId`, each message gets a random one, kept when the message is re-sent after the server drops the MCP session.
 - **Sign-in.** `auth` defaults to OAuth with discovery: the MCP server answers `401` with `WWW-Authenticate: Bearer resource_metadata=…`, its protected-resource metadata names the authorization server, and the bridge registers a client dynamically. `a2a-bridge login forge-tools --site abc.atlassian.net` signs in; pick the site on the consent screen. The scopes requested are the ones the protected-resource metadata lists, unless `auth.scopes` names others.
 - **MCP.** The bridge speaks MCP over Streamable HTTP (JSON or SSE responses), keeps one MCP session per connection and starts a new one when the server drops it. Requests never follow redirects, responses are size-limited, and a 401 renews the token once, as for A2A endpoints.
+
+#### Finding an agent from one URL
+
+With `url` instead of `cardUrl`, `endpoint` or `mcpTools`, the bridge works out the rest. It tries, in order:
+
+1. **A static card**, fetched publicly, without credentials or redirects: `url` itself if it ends in `.json`, otherwise `<url>/.well-known/agent-card.json`, then `<url>/.well-known/agent.json`. For a URL with a path, only cards under that path count, never the host's own card: on a shared host such as `mcp.atlassian.com` that would describe someone else's agent. An error status, an HTML page, an SSE stream, non-JSON or a timeout means there's no card there; the URL itself is never fetched with a plain GET (an MCP server may answer with an event stream).
+2. **A2A tools over MCP at `url`**, with credentials (the same sign-in discovery as `mcpTools`). The bridge lists the server's tools and uses the one set named `<prefix>send-message<suffix>`, `get-task`, `cancel-task` and `describe` with a shared prefix and suffix; no such set, or several, means there is no agent there (name one with `mcpTools` instead). The card comes from the `describe` tool.
+3. **The binding the card names.** A card that declares the [MCP tools binding extension](docs/extensions/mcp-tools-binding/v1/README.md) is reached through the MCP server and tools it names. Otherwise the bridge uses the card's JSON-RPC interface, as with `cardUrl`. URLs in a card may contain `{site}` and `{cloudId}`, filled per site as in `endpoint`.
+
+The chain runs once per connection. A card from step 1 that names no usable binding falls through to step 2; a `.json` URL that isn't a card stops there. When nothing is found, the error lists what was tried, and the next call looks again. `cardUrl`, `endpoint` and `mcpTools` still work as before and never start this search, and the MCP tools binding is also honoured in a card that `cardUrl` names.
+
+What a card may do depends on where it came from:
+
+- A **static card** (step 1) may name an MCP server or JSON-RPC endpoint on any `https` origin, as a `cardUrl` card can. Sign-in is discovered at that URL and bound to it; an `https` card can't name a cleartext URL, but a card on a loopback host may name an `https` one.
+- A **card fetched over MCP** (step 2) may only confirm the server it came from (and the A2A version spoken there). JSON-RPC interfaces it lists, and an MCP tools binding for another URL, are ignored and logged.
+- When a card refresh (`A2A_BRIDGE_CARD_TTL_MS`) finds that the binding changed (another URL, even on the same origin, another transport or authorization server), the bridge keeps the current connection and logs it; the saved sign-in stays bound to the URL it was made for.
+
+The [extension's specification](docs/extensions/mcp-tools-binding/v1/README.md) describes the card params (`mcpUrl`, `version`, `tools`, `resultEnvelope`) and the tool contract, for agents that want to publish a card.
 
 #### Callback URLs
 
@@ -373,14 +397,14 @@ An instruction is only a request to the receiving agent's model; whether Rovo ha
 
 ## How it works
 
-1. **Endpoint.** Reads the agent card, or the profile's `endpoint`, to pick the JSON-RPC endpoint and the protocol version (or, with `mcpTools`, calls an MCP server's tools instead; see [A2A over MCP tools](#a2a-over-mcp-tools)) (v0.3, v1.0 or v1.1; later 1.x minors are spoken as 1.1). For v1.1 it sends `A2A-Version: 1.1`, reads the task `timeline` when there is no `history`, uses `generation` to tell task snapshots apart, records `messageUpdate` events, reports a `StreamError` as a failure, and skips stream payloads it does not know.
+1. **Endpoint.** Reads the agent card, or the profile's `endpoint`, to pick the JSON-RPC endpoint and the protocol version (or, with `mcpTools` or the MCP tools binding, calls an MCP server's tools instead; see [A2A over MCP tools](#a2a-over-mcp-tools); with `url`, finds the card first, see [Finding an agent from one URL](#finding-an-agent-from-one-url)) (v0.3, v1.0 or v1.1; later 1.x minors are spoken as 1.1). For v1.1 it sends `A2A-Version: 1.1`, reads the task `timeline` when there is no `history`, uses `generation` to tell task snapshots apart, records `messageUpdate` events, reports a `StreamError` as a failure, and skips stream payloads it does not know.
 2. **OAuth discovery.** For OAuth agents, it reads RFC 9728 protected-resource metadata, then RFC 8414 authorization-server metadata, checking the issuer and resource. If that metadata is missing, it falls back to the card's `securitySchemes`, and to a generic card hint: a client registration endpoint (a URL ending in `/register`) that a card extension names in a `target_url` param, as Atlassian's cards do. A profile can also set the OAuth endpoints directly.
 3. **Sign-in.** Registers a public client via dynamic client registration, unless the profile names a pre-registered client. Then it runs authorization code + PKCE (S256), with a loopback redirect to `http://127.0.0.1:33418/callback`.
 4. **Streaming.** Uses `message/stream` (SSE) when the agent supports it. Streaming keeps each exchange in one request, which avoids per-conversation limits on asynchronous tasks (Rovo has one) and proxy timeouts. If the stream drops before the task settles, the bridge re-attaches with `SubscribeToTask` (`tasks/resubscribe` in v0.3) up to twice, then follows the task with `GetTask`. Otherwise it sends a non-blocking `message/send` and polls.
 5. **Credentials.** Keeps credentials per agent in `~/.config/a2a-bridge-for-mcp-clients/credentials/<agent>[@<site>].json` (mode 0600). They are bound to the agent's issuer, token endpoint and A2A endpoint, refreshed automatically, and retried once after a 401.
 6. **Retries.** Reading or cancelling a task and fetching metadata are retried up to 3 times on network errors, 429 and 502–504, with exponential backoff and jitter, honouring `Retry-After`. Sending a message is retried only on 429 (rate limited, normally not processed) with the same `messageId`, so an agent can recognise a duplicate; other failures could repeat an action and are not retried. Token requests are never retried. No retry outlives the request timeout.
 7. **Tracing.** Each tool call runs in one [W3C Trace Context](https://www.w3.org/TR/trace-context/) trace: every A2A request carries a `traceparent` with its trace id and a fresh span id, and the answer's metadata shows `trace: <id>`, as do the bridge's log lines. A `traceparent` the MCP client sends in the request's `_meta` is continued.
-8. **Card refresh.** Agent cards are re-read in the background after `A2A_BRIDGE_CARD_TTL_MS`, while the current connection keeps serving. A card that now names another endpoint origin or authorization server is not adopted until the MCP client restarts, and a saved sign-in is never replaced without an explicit `login`.
+8. **Card refresh.** Agent cards are re-read in the background after `A2A_BRIDGE_CARD_TTL_MS`, while the current connection keeps serving. A card that now names another endpoint (any other URL, even on the same origin), transport or authorization server is not adopted until the MCP client restarts, and a saved sign-in is never replaced without an explicit `login`.
 
 The bridge logs only to stderr; stdout carries the MCP protocol.
 

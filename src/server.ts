@@ -9,6 +9,7 @@ import { addSavedSites, connect, signIns, type Bridge, type SignIn } from './bri
 import { fetchAgentCard, tenantEndpoint, type AgentCard } from './card.ts';
 import type { Config } from './config.ts';
 import { formatAskResult, formatError, formatTask, MAX_HISTORY_MESSAGES, wrapUntrusted, type MetaFields, type ToolOutput } from './format.ts';
+import { DiscoveryError } from './mcp-tools.ts';
 import { SignInRequiredError, withoutSignIn } from './oauth.ts';
 import { errorMessage, sameOrigin } from './http.ts';
 import { log } from './log.ts';
@@ -163,9 +164,12 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
     return cached.bridge;
   };
 
-  /** Where a connection sends credentials: endpoint origin, authorization server and token endpoint. */
+  /**
+   * Where and how a connection sends credentials: endpoint (saved sign-ins are bound
+   * to its exact URL), transport, authorization server and token endpoint.
+   */
   const bindingOf = (b: Bridge): string =>
-    JSON.stringify([new URL(b.endpoint.url).origin, b.oauth?.as.issuer ?? '', b.oauth?.as.tokenEndpoint ?? '']);
+    JSON.stringify([b.endpoint.url, b.endpoint.transport ?? 'jsonrpc', b.oauth?.as.issuer ?? '', b.oauth?.as.tokenEndpoint ?? '']);
 
   const refresh = async (id: string, cached: Cached, open: () => Promise<Bridge>): Promise<void> => {
     cached.refreshing = true;
@@ -269,6 +273,8 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
       };
     } catch (err) {
       log(`${profile.name}${site ? `@${site}` : ''}: ${oneLine(errorMessage(err), 1_000)}`);
+      // The agent was not found where discovery looked: the next call looks again.
+      if (err instanceof DiscoveryError) bridges.delete(`${profile.name}@${site ?? ''}`);
       const text = formatError(err, {
         agent: profile.name,
         ...(site ? { site } : {}),

@@ -2,11 +2,12 @@
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { A2AClient, JsonRpcError, type AgentClient, type Quirks } from './a2a.ts';
-import { advertisesExtendedCard, fetchAgentCard, mergeCards, oauthHints, selectEndpoint, type AgentCard, type Endpoint } from './card.ts';
+import { advertisesExtendedCard, fetchAgentCard, mergeCards, oauthHints, type AgentCard, type Endpoint } from './card.ts';
+import { bindingFromCard, confirmMcpCard, findStaticCard, staticCardUrls, type CardBinding } from './discovery.ts';
 import { credentialsFile, type Config } from './config.ts';
 import { assertNoDowngrade, assertSecureUrl, errorMessage, HttpError, type FetchFn } from './http.ts';
 import { log } from './log.ts';
-import { McpProtocolError, McpToolError, McpToolsClient } from './mcp-tools.ts';
+import { DiscoveryError, McpProtocolError, McpToolError, McpToolsClient } from './mcp-tools.ts';
 import { configuredAuthServer, discoverAuthServer, OAuthSession } from './oauth.ts';
 import { readSecret, type AgentProfile, type Profiles } from './profiles.ts';
 import { fillEndpoint, isAtlassianIssuer, normaliseSite, siteIdentityHook, SiteMismatchError, type SiteIdentity, type SiteIdentityHook } from './sites.ts';
@@ -189,6 +190,45 @@ export function resolveQuirks(profile: AgentProfile): Quirks {
   return { streamDeltasWithoutAppend: profile.quirks.streamDeltasWithoutAppend ?? false };
 }
 
+interface FoundAgent {
+  /** The public card: the profile's `cardUrl`, or a static card found from its `url`; else empty. */
+  card: AgentCard;
+  cardUrl?: string;
+  /** The binding the card names; for a `url` profile without a usable card, its MCP tools. */
+  binding?: CardBinding;
+  /** For the discovery error: what was tried before the MCP tools. */
+  tried?: string;
+}
+
+/**
+ * The card and binding of a profile with `cardUrl` (fetched, as always) or
+ * `url` (found along the fallback chain in discovery.ts). Profiles with
+ * `endpoint` or `mcpTools` name their binding themselves.
+ */
+async function findAgent(profile: AgentProfile, site: string | undefined, fetchFn: FetchFn): Promise<FoundAgent> {
+  const label = `${profile.name}${site ? `@${site}` : ''}`;
+  const options = { ...(site ? { site } : {}), fetchFn, log: (m: string) => log(`${label}: ${m}`) };
+  if (profile.cardUrl) {
+    const card = await fetchAgentCard(profile.cardUrl, fetchFn);
+    if (profile.mcpTools || profile.endpoint) return { card, cardUrl: profile.cardUrl };
+    const binding = await bindingFromCard(card, profile.cardUrl, options);
+    if (!binding) throw new Error('Agent card does not advertise a JSON-RPC interface or the MCP tools binding');
+    return { card, cardUrl: profile.cardUrl, binding };
+  }
+  if (!profile.url) return { card: {} };
+  const search = await findStaticCard(profile.url, fetchFn);
+  const tried = search.tried;
+  if (search.card && search.cardUrl) {
+    const binding = await bindingFromCard(search.card, search.cardUrl, options);
+    if (binding) return { card: search.card, cardUrl: search.cardUrl, binding };
+    tried.push(`${search.cardUrl} (names no JSON-RPC interface or MCP tools binding)`);
+  }
+  const listed = `Tried the agent card at ${tried.join(', ')}. `;
+  // A .json URL is a card, not an MCP server.
+  if (staticCardUrls(profile.url).length === 1) throw new DiscoveryError(`${label}: no A2A agent found. ${listed.trim()}`);
+  return { card: {}, binding: { endpoint: { url: profile.url, version: '1.0', transport: 'mcp-tools' } }, tried: listed };
+}
+
 export async function connect(
   profile: AgentProfile,
   config: Config,
@@ -197,19 +237,23 @@ export async function connect(
   site?: string,
 ): Promise<Bridge> {
   if (site && !profile.sites.includes(site)) throw new Error(`Agent "${profile.name}" has no site ${site}`);
-  const card: AgentCard = profile.cardUrl ? await fetchAgentCard(profile.cardUrl, fetchFn) : {};
   const { mcpTools } = profile;
+  const found = await findAgent(profile, site, fetchFn);
+  const { card, cardUrl: publicCardUrl } = found;
   // A per-site endpoint ({site}/{cloudId}) is filled for this site. Over MCP tools, the endpoint is the MCP server.
-  const endpoint = mcpTools
+  const endpoint: Endpoint = mcpTools
     ? { url: mcpTools.url, version: mcpTools.version, transport: 'mcp-tools' as const }
     : profile.endpoint
       ? { ...profile.endpoint, url: await fillEndpoint(profile.endpoint.url, site, fetchFn, siteIdentityHook(profile.siteIdentity)) }
-      : selectEndpoint(card);
-  assertSecureUrl(endpoint.url, `${mcpTools ? 'MCP server' : 'A2A endpoint'} of "${profile.name}"`);
+      : found.binding!.endpoint;
+  const overMcp = endpoint.transport === 'mcp-tools';
+  // Without names, the MCP client finds the tools itself (a url profile, or a card that does not name them).
+  const tools = mcpTools?.tools ?? found.binding?.tools;
+  assertSecureUrl(endpoint.url, `${overMcp ? 'MCP server' : 'A2A endpoint'} of "${profile.name}"`);
   // An endpoint from an HTTPS card must be HTTPS too (no cleartext loopback).
-  if (!profile.endpoint && profile.cardUrl) assertNoDowngrade(endpoint.url, profile.cardUrl, `A2A endpoint of "${profile.name}"`);
+  if (!profile.endpoint && publicCardUrl) assertNoDowngrade(endpoint.url, publicCardUrl, `A2A endpoint of "${profile.name}"`);
   // Tool calls are request/response: nothing to stream.
-  const canStream = !mcpTools;
+  const canStream = !overMcp;
   const streaming = canStream && (profile.streaming ?? card.capabilities?.streaming === true);
   const quirks = resolveQuirks(profile);
 
@@ -261,13 +305,14 @@ export async function connect(
     ...(headers ? { headers } : {}),
     ...(config.logPayloads ? { logPayloads: true } : {}),
   };
-  const client: AgentClient = mcpTools
-    ? new McpToolsClient(endpoint, mcpTools.tools, oauth, clientOptions)
+  const client: AgentClient = overMcp
+    ? new McpToolsClient(endpoint, tools, oauth, { ...clientOptions, ...(found.tried ? { discoveryContext: found.tried } : {}) })
     : new A2AClient(endpoint, oauth, { ...clientOptions, quirks });
   log(
     `${profile.name}${site ? `@${site}` : ''}: ${card.name ?? 'agent'} at ${endpoint.url} (A2A ${endpoint.version}` +
-      `${mcpTools ? ' over MCP tools' : ''}, ${streaming ? 'streaming' : 'polling'}, auth ${auth.type}` +
-      `${quirks.streamDeltasWithoutAppend && !mcpTools ? ', delta quirk' : ''})`,
+      `${overMcp ? ' over MCP tools' : ''}, ${streaming ? 'streaming' : 'polling'}, auth ${auth.type}` +
+      `${quirks.streamDeltasWithoutAppend && !overMcp ? ', delta quirk' : ''}` +
+      `${profile.url ? (publicCardUrl ? `, card ${publicCardUrl}` : ', found over MCP') : ''})`,
   );
 
   /**
@@ -295,7 +340,7 @@ export async function connect(
       const asCard = (raw: unknown): AgentCard | undefined =>
         typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? (raw as AgentCard) : undefined;
       let fetched: AgentCard | undefined;
-      if (!profile.cardUrl && client.getEndpointCard) {
+      if (!publicCardUrl && client.getEndpointCard) {
         try {
           fetched = asCard(await client.getEndpointCard());
         } catch (err) {
@@ -304,10 +349,16 @@ export async function connect(
         }
       }
       const known = mergeCards(card, fetched);
-      const wanted = advertisesExtendedCard(known) || (!profile.cardUrl && !fetched && (auth.type !== 'none' || Boolean(mcpTools)));
+      const wanted = advertisesExtendedCard(known) || (!publicCardUrl && !fetched && (auth.type !== 'none' || overMcp));
       if (wanted) {
         try {
           const extended = asCard(await client.getExtendedCard());
+          // A card found over MCP may confirm its own server (and the A2A version there), never name another.
+          if (extended && profile.url && !publicCardUrl) {
+            const confirmed = await confirmMcpCard(extended, endpoint.url, { ...(site ? { site } : {}), fetchFn });
+            if (confirmed.version) endpoint.version = confirmed.version;
+            for (const note of confirmed.ignored) log(`${profile.name}: the card from ${endpoint.url} was used for its skills only; ignored ${note}`);
+          }
           if (extended) fetched = mergeCards(fetched ?? {}, extended);
         } catch (err) {
           if (!isNoCard(err)) throw err;
@@ -326,7 +377,7 @@ export async function connect(
     const effective = mergeCards(card, fetched);
     return {
       card: effective,
-      hasCard: Boolean(profile.cardUrl) || fetched !== undefined,
+      hasCard: Boolean(publicCardUrl) || fetched !== undefined,
       streaming: canStream && (profile.streaming ?? (fetched ? effective.capabilities?.streaming === true : streaming)),
     };
   };
@@ -366,6 +417,7 @@ export async function connect(
     client,
     identify,
     resolved: async () => merged(await fetchCards()),
-    knownCard: () => (fetchedValue ? mergeCards(card, fetchedValue) : undefined),
+    // A card the bridge found itself counts too (list_agents has no cardUrl to fetch for it).
+    knownCard: () => (fetchedValue ? mergeCards(card, fetchedValue) : profile.url && publicCardUrl ? card : undefined),
   };
 }

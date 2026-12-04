@@ -1,6 +1,7 @@
 /**
  * End-to-end: a real MCP client talks to the bridge (in process), which talks
- * to a real A2A agent built on the official SDK over loopback HTTP.
+ * to a real A2A agent built on the official SDK over loopback HTTP (and, for
+ * agents found from one URL, to a static card host and an MCP tools agent).
  */
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -11,10 +12,14 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { ElicitRequestSchema, type CallToolResult, type ElicitResult } from '@modelcontextprotocol/sdk/types.js';
 import { loadConfig, type Config } from '../src/config.ts';
+import { MCP_TOOLS_EXTENSION } from '../src/discovery.ts';
+import { toolNames } from '../src/mcp-tools.ts';
 import { parseProfiles, type Profiles } from '../src/profiles.ts';
 import { SessionStore } from '../src/sessions.ts';
 import { createServer } from '../src/server.ts';
 import { QUOTE_TYPE, ROUTING_EXTENSION, startTestAgent, TEST_API_KEY, type TestAgent } from './fixtures/a2a-test-agent.ts';
+import { startMcpToolsAgent, TOOL_PREFIX, TOOL_SUFFIX, type McpToolsAgent } from './fixtures/mcp-tools-agent.ts';
+import { startStaticCardServer, type StaticCardServer } from './fixtures/static-card-server.ts';
 
 const SLOW_MS = 1_500;
 const ASK_TIMEOUT_MS = 700;
@@ -691,5 +696,108 @@ describe('session titles turned off', () => {
     assert.match(listed.text, /- spec: started \d{4}-\d{2}-\d{2}T/);
     assert.doesNotMatch(await readFile(sessionsFile, 'utf8'), /confidential/);
     await untitled.close();
+  });
+});
+
+describe('finding agents from one url (static card, A2A tools over MCP)', () => {
+  let mcpAgent: McpToolsAgent;
+  let host: StaticCardServer;
+  let found: Client;
+
+  before(async () => {
+    mcpAgent = await startMcpToolsAgent();
+    host = await startStaticCardServer();
+    // A static card on a loopback host that names the MCP server and its tools.
+    host.set('/agents/demo/.well-known/agent-card.json', {
+      name: 'Static demo',
+      capabilities: {
+        extensions: [{ uri: MCP_TOOLS_EXTENSION, required: false, params: { mcpUrl: mcpAgent.url, version: '1.0', tools: toolNames(TOOL_PREFIX, TOOL_SUFFIX), resultEnvelope: 'content-json' } }],
+      },
+      skills: [{ id: 'comment', name: 'Comment', description: 'Comments on a work item.' }],
+    });
+    const urlProfiles = parseProfiles({
+      agents: {
+        // Steps 2 and 3: no static card, so A2A tools over MCP at the url.
+        'found-mcp': { url: mcpAgent.url, auth: { type: 'none' } },
+        // Steps 1 and 3: a static card naming the MCP tools binding.
+        'found-static': { url: `${host.origin}/agents/demo`, auth: { type: 'none' } },
+        // Steps 1 and 3: the agent's own card, naming its JSON-RPC interface.
+        'found-rpc': { url: new URL(agent.cardUrl).origin, auth: { type: 'none' } },
+        missing: { url: `${host.origin}/nobody`, auth: { type: 'none' } },
+      },
+    });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    found = new Client({ name: 'integration-found', version: '0' });
+    // The MCP tools agent completes after two polls, longer than the suite's short ask timeout.
+    const patient = loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: credentialsDir, A2A_BRIDGE_ASK_TIMEOUT_MS: '10000' });
+    await Promise.all([createServer(patient, urlProfiles).connect(serverTransport), found.connect(clientTransport)]);
+  });
+
+  after(async () => {
+    await found?.close();
+    await mcpAgent?.close();
+    await host?.close();
+  });
+
+  it('reaches an agent through its MCP tools from the MCP URL alone', async () => {
+    const reply = await call('ask_agent', { agent: 'found-mcp', message: 'Comment on DEMO-21 that it works' }, found);
+    assert.equal(reply.isError, false, reply.text);
+    assert.equal(reply.meta('state'), 'completed');
+    assert.equal(reply.answer, 'comment 10001 added to work item DEMO-21');
+    const skills = await call('get_agent_skills', { agent: 'found-mcp' }, found);
+    assert.match(skills.text, /protocol: A2A 1\.0 over MCP tools/);
+  });
+
+  it('follows a static card to the MCP server it names, sending no credentials to the card host', async () => {
+    const reply = await call('ask_agent', { agent: 'found-static', message: 'Comment on DEMO-22' }, found);
+    assert.equal(reply.meta('state'), 'completed', reply.text);
+    const listed = await call('list_agents', {}, found);
+    assert.match(listed.text, /found-static/);
+    assert.ok(host.requests.every((r) => r.method === 'GET' && r.authorization === undefined));
+  });
+
+  it("follows an agent's own card to its JSON-RPC interface", async () => {
+    const reply = await call('ask_agent', { agent: 'found-rpc', message: 'hello' }, found);
+    assert.equal(reply.isError, false, reply.text);
+    assert.ok(reply.meta('taskId'));
+  });
+
+  it('keeps the current connection when a refreshed card names another MCP server, even on the same origin', async () => {
+    let clock = 0;
+    const cardPath = '/moving/.well-known/agent-card.json';
+    const binding = (mcpUrl: string) => ({
+      name: 'Moving demo',
+      capabilities: { extensions: [{ uri: MCP_TOOLS_EXTENSION, params: { mcpUrl, tools: toolNames(TOOL_PREFIX, TOOL_SUFFIX) } }] },
+    });
+    host.set(cardPath, binding(mcpAgent.url));
+    const moving = parseProfiles({ agents: { moving: { url: `${host.origin}/moving`, auth: { type: 'none' } } } });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const c = new Client({ name: 'moving', version: '0' });
+    const patient = loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: credentialsDir, A2A_BRIDGE_ASK_TIMEOUT_MS: '10000', A2A_BRIDGE_CARD_TTL_MS: '1000' });
+    await Promise.all([createServer(patient, moving, { now: () => clock }).connect(serverTransport), c.connect(clientTransport)]);
+    try {
+      assert.equal((await call('ask_agent', { message: 'Comment on DEMO-30' }, c)).meta('state'), 'completed');
+      // Saved sign-ins are bound to the exact MCP URL, so a new path on the same origin is not adopted either.
+      host.set(cardPath, binding(`${mcpAgent.url}/elsewhere`));
+      clock = 1_001;
+      assert.equal((await call('ask_agent', { message: 'Comment on DEMO-31' }, c)).meta('state'), 'completed');
+      for (let i = 0; i < 100 && !/moving@: the agent card now names another endpoint/.test(logged); i++) await new Promise((r) => setTimeout(r, 20));
+      assert.match(logged, /moving@: the agent card now names another endpoint or authorization server \(\S+\/mcp\/app\/elsewhere\)/);
+      const before = mcpAgent.calls.length;
+      assert.equal((await call('ask_agent', { message: 'Comment on DEMO-32' }, c)).meta('state'), 'completed');
+      assert.ok(mcpAgent.calls.length > before, 'still served by the first MCP server');
+    } finally {
+      await c.close();
+    }
+  });
+
+  it('says what it tried when nothing is found, and looks again on the next call', async () => {
+    const probes = () => host.requests.filter((r) => r.path.startsWith('/nobody/.well-known/')).length;
+    const first = await call('ask_agent', { agent: 'missing', message: 'hello' }, found);
+    assert.equal(first.isError, true);
+    assert.match(first.text, /no A2A agent found\. Tried the agent card at \S+\/nobody\/\.well-known\/agent-card\.json \(HTTP 404\), \S+agent\.json \(HTTP 404\)\. At \S+\/nobody, it is not an MCP server/);
+    assert.equal(probes(), 2);
+    await call('ask_agent', { agent: 'missing', message: 'hello' }, found);
+    assert.equal(probes(), 4);
   });
 });

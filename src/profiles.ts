@@ -423,6 +423,15 @@ export function resolveProfile(name: string, input: ProfileInput): AgentProfile 
     if (merged.forwardedTools?.include && merged.forwardedTools.exclude) {
       throw new Error(`Agent "${name}": set forwardedTools.include or forwardedTools.exclude, not both`);
     }
+    // `__` separates the prefix from the tool name. A prefix containing it could be the start of another
+    // agent's names (`a` + `b__x` = `a__b` + `x`), letting one server's tool take another agent's name.
+    const prefix = merged.forwardedTools?.prefix ?? name;
+    if (prefix.includes('__')) {
+      throw new Error(
+        `Agent "${name}": the prefix of forwarded tools (${merged.forwardedTools?.prefix ? 'forwardedTools.prefix' : 'the agent name'}) must not contain "__"` +
+          (merged.forwardedTools?.prefix ? '' : '; set forwardedTools.prefix'),
+      );
+    }
   }
   return {
     name,

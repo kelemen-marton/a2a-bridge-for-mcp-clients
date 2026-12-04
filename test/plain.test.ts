@@ -70,6 +70,14 @@ describe('plain MCP mode: profiles', () => {
     it(`rejects ${label}`, () => assert.throws(() => parseProfiles({ agents: { x: raw } }), pattern));
   }
 
+  it('refuses a prefix containing __, which could overlap another agent’s names', () => {
+    assert.throws(() => plainProfile({}, 'a__b'), /prefix of forwarded tools \(the agent name\) must not contain "__"; set forwardedTools.prefix/);
+    assert.throws(() => plainProfile({ forwardedTools: { prefix: 'kb__x' } }), /\(forwardedTools.prefix\) must not contain "__"/);
+    assert.equal(plainProfile({ forwardedTools: { prefix: 'kb_x' } }, 'a__b').forwardedTools?.prefix, 'kb_x');
+    // A2A agents have no forwarded tools, so their names may contain __.
+    assert.ok(parseProfiles({ agents: { a__b: { mcpTools: { url: MCP_URL } } } }).agents.get('a__b'));
+  });
+
   it('requires distinct prefixes', () => {
     assert.throws(
       () =>

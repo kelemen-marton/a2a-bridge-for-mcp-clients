@@ -398,7 +398,7 @@ With `"mcpMode": "plain"`, the bridge forwards an MCP server's own tools to the 
 }
 ```
 
-- **Names.** Each tool is offered as `<prefix>__<tool>` (`rw__start-report`); the prefix defaults to the agent name, and prefixes must differ between agents. Names must fit `^[A-Za-z0-9_-]{1,64}$`, which every common client accepts; a tool whose forwarded name would not is left out and logged.
+- **Names.** Each tool is offered as `<prefix>__<tool>` (`rw__start-report`); the prefix defaults to the agent name, must not contain `__`, and must differ between agents. Names must fit `^[A-Za-z0-9_-]{1,64}$`, which every common client accepts; a tool whose forwarded name would not is left out and logged.
 - **Which tools.** `include` keeps only the named tools, `exclude` drops the named ones (not both). The A2A tools a server may also offer (the set the profile or card names, and any complete default-named set) are never forwarded. At most 100 tools per agent are forwarded.
 - **Definitions.** Descriptions are cut at 2,000 characters and labelled as the agent's own words; input schemas over 32 KB are left out; annotations keep only the standard hints. The server's input schema is shown as it is, and the server validates the arguments.
 - **Results.** Text only: text content is forwarded inside the same untrusted-content delimiters as A2A answers (structured content, as JSON text, when there is no text). Images, audio and resources are left out, and a separate block says what was left out. A tool error stays an error.

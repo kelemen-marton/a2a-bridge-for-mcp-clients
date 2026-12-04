@@ -214,22 +214,19 @@ export class SessionStore {
   }
 
   /**
-   * Removes conversations, identified by agent, site and contextId. Unlike the
-   * other writes this one throws, so the caller can tell the user it failed.
-   * Returns how many were removed.
+   * Removes the unexpired conversations `match` selects, deciding under the
+   * file's lock, so a conversation another process just changed is judged as
+   * it is now. Unlike the other writes this one throws, so the caller can tell
+   * the user it failed. Returns the conversations removed.
    */
-  async forget(conversations: Array<SessionKey & { contextId: string }>): Promise<number> {
-    let removed = 0;
+  async forget(match: (session: SessionRecord) => boolean): Promise<SessionRecord[]> {
+    let removed: SessionRecord[] = [];
     await this.#write((sessions) => {
-      for (const c of conversations) {
-        const i = sessions.findIndex((s) => sameKey(s, c) && s.contextId === c.contextId);
-        if (i >= 0) {
-          sessions.splice(i, 1);
-          removed++;
-        }
-      }
+      const cutoff = this.#now() - this.#maxAgeMs;
+      removed = sessions.filter((s) => s.updatedAt >= cutoff && match(s));
+      for (const s of removed) sessions.splice(sessions.indexOf(s), 1);
     });
-    return removed;
+    return removed.sort((a, b) => b.updatedAt - a.updatedAt);
   }
 
   /** Read-modify-write; best effort (sessions are a convenience). */

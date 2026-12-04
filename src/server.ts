@@ -821,16 +821,17 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
           .optional()
           .describe('Forget every conversation whose last task has ended (completed, failed, canceled or rejected) or that the agent no longer knows'),
       },
-      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+      // Not idempotent: with finished: true a later call also removes conversations that have ended since.
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     },
     traced(async ({ agent, site, contextId, finished = false }) => {
       if (Boolean(contextId) === finished) return errorResult('Pass either contextId or finished: true.');
       const host = site ? normaliseSite(site) : undefined;
       const me = clientName();
       // Only this MCP client's conversations, as list_agent_tasks shows them.
-      const mine = (await sessions.all()).filter(
-        (s) => (!s.client || s.client === me) && (!agent || s.agent === agent) && (!host || s.site === host),
-      );
+      const isMine = (s: SessionRecord): boolean =>
+        (!s.client || s.client === me) && (!agent || s.agent === agent) && (!host || s.site === host);
+      const mine = (await sessions.all()).filter(isMine);
       const ended = (s: SessionRecord): boolean => {
         const task = currentTask(s);
         return Boolean(s.lost) || !task || isTerminalState(task.state);
@@ -842,23 +843,23 @@ export function createServer(config: Config, profiles: Profiles, { now = Date.no
         return errorResult(`Conversation ${contextId} is saved for ${chosen.map(where).join(', ')}; pass agent and site to pick one.`);
       }
       if (!chosen.length) return { content: [{ type: 'text' as const, text: 'No finished conversations to forget.' }] };
+      const one = contextId ? chosen[0]! : undefined;
+      let removed: SessionRecord[];
       try {
-        const removed = await sessions.forget(
-          chosen.map((s) => ({ agent: s.agent, ...(s.site ? { site: s.site } : {}), contextId: s.contextId })),
+        // Decided again under the file's lock: another process may have started a new task meanwhile.
+        removed = await sessions.forget((s) =>
+          one ? s.agent === one.agent && s.site === one.site && s.contextId === one.contextId && isMine(s) : isMine(s) && ended(s),
         );
-        // Agent names, sites and ids are restricted to the accepted forms; titles (the user's words) are left out.
-        const lines = chosen.map((s) => `- ${where(s)}: ${s.contextId}`);
-        return {
-          content: [
-            {
-              type: 'text' as const,
-              text: `Forgot ${removed} conversation${removed === 1 ? '' : 's'}; the agents keep their own tasks.\n${lines.join('\n')}`,
-            },
-          ],
-        };
       } catch (err) {
-        return errorResult(`Could not update the saved conversations: ${errorMessage(err)}`);
+        // The details (paths, lock files) go to the log, not to the client.
+        log(`Could not forget conversations: ${errorMessage(err)}`);
+        return errorResult('Could not update the saved conversations; the bridge log has the details.');
       }
+      if (!removed.length) return { content: [{ type: 'text' as const, text: 'Nothing was forgotten: the conversations changed meanwhile.' }] };
+      // Agent names, sites and ids are restricted to the accepted forms; titles (the user's words) are left out.
+      const lines = removed.map((s) => `- ${where(s)}: ${s.contextId}`);
+      const count = `${removed.length} conversation${removed.length === 1 ? '' : 's'}`;
+      return { content: [{ type: 'text' as const, text: `Forgot ${count}; the agents keep their own tasks.\n${lines.join('\n')}` }] };
     }),
   );
 

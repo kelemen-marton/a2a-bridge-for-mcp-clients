@@ -106,18 +106,31 @@ describe('SessionStore', () => {
     assert.equal((await new SessionStore(file).all()).length, 8);
   });
 
-  it('forgets conversations by agent, site and context, and says how many', async () => {
+  it('forgets the conversations a predicate selects, and returns them', async () => {
     const { sessions } = await store();
     await sessions.record({ ...base, site: 'a.atlassian.net', contextId: 'same', taskId: 't1', state: 'completed' });
     await sessions.record({ ...base, site: 'b.atlassian.net', contextId: 'same', taskId: 't2', state: 'completed' });
     await sessions.record({ ...base, contextId: 'other' });
-    assert.equal(await sessions.forget([{ agent: 'rovo', site: 'a.atlassian.net', contextId: 'same' }, { agent: 'rovo', contextId: 'missing' }]), 1);
+    const removed = await sessions.forget((s) => s.site === 'a.atlassian.net' && s.contextId === 'same');
+    assert.deepEqual(removed.map((s) => [s.site, s.contextId]), [['a.atlassian.net', 'same']]);
     assert.deepEqual((await sessions.all()).map((s) => [s.site, s.contextId]).sort(), [[undefined, 'other'], ['b.atlassian.net', 'same']]);
-    assert.equal(await sessions.forget([{ agent: 'other', contextId: 'other' }]), 0);
+    assert.deepEqual(await sessions.forget(() => false), []);
+  });
+
+  it('judges conversations as they are when forgetting, not as a caller last saw them', async () => {
+    const { sessions } = await store();
+    await sessions.record({ ...base, contextId: 'c1', taskId: 't1', state: 'completed' });
+    const seen = await sessions.all();
+    assert.equal(currentTask(seen[0]!)?.state, 'completed');
+    // Another process starts a new task in the conversation before the forget runs.
+    await sessions.record({ ...base, contextId: 'c1', taskId: 't2', state: 'working' });
+    const removed = await sessions.forget((s) => currentTask(s)?.state === 'completed');
+    assert.deepEqual(removed, []);
+    assert.equal(currentTask((await sessions.all())[0]!)?.id, 't2');
   });
 
   it('reports a failed forget, unlike the best-effort writes', async () => {
-    await assert.rejects(new SessionStore('/nonexistent/dir/_sessions.json').forget([{ agent: 'rovo', contextId: 'c' }]));
+    await assert.rejects(new SessionStore('/nonexistent/dir/_sessions.json').forget(() => true));
   });
 
   it('is empty, never failing, when the file cannot be used', async () => {

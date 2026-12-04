@@ -20,7 +20,7 @@ import { findEndpoint, type AgentCard, type Endpoint } from './card.ts';
 import { assertNoDowngrade, assertSecureUrl, errorMessage, readTextLimited, type FetchFn } from './http.ts';
 import { A2A_METHODS, TOOL_NAME, type ToolMap } from './mcp-tools.ts';
 import { DEFAULT_RETRY, withRetries } from './retry.ts';
-import { fillEndpoint, sampleEndpoint } from './sites.ts';
+import { fillEndpoint, sampleEndpoint, type SiteIdentityHook } from './sites.ts';
 import { oneLine } from './text.ts';
 
 /** The URI of the MCP tools binding extension: an RFC 4151 tag, an identifier rather than a link. */
@@ -144,17 +144,22 @@ export interface CardBinding {
 
 /**
  * Step 3: the binding a public card names. The MCP tools binding extension
- * wins; else the card's JSON-RPC interface. URLs may use `{site}` and
- * `{cloudId}`, and may not downgrade from an https card to cleartext.
+ * wins; else the card's JSON-RPC interface. URLs may use `{site}`, and
+ * `{cloudId}` with the profile's site identity hook, and may not downgrade from an https card to cleartext.
  * Undefined when the card names neither; `log` hears about an unusable extension.
  */
 export async function bindingFromCard(
   card: AgentCard,
   cardUrl: string,
-  { site, fetchFn = fetch, log }: { site?: string; fetchFn?: FetchFn; log?: (message: string) => void } = {},
+  {
+    site,
+    fetchFn = fetch,
+    log,
+    hook,
+  }: { site?: string; fetchFn?: FetchFn; log?: (message: string) => void; hook?: SiteIdentityHook | undefined } = {},
 ): Promise<CardBinding | undefined> {
   const settle = async (template: string, what: string): Promise<string> => {
-    const url = await fillEndpoint(template, site, fetchFn);
+    const url = await fillEndpoint(template, site, fetchFn, hook);
     assertSecureUrl(url, what);
     assertNoDowngrade(url, cardUrl, what);
     return url;
@@ -181,7 +186,7 @@ export async function bindingFromCard(
 export async function confirmMcpCard(
   card: AgentCard,
   mcpUrl: string,
-  { site, fetchFn = fetch }: { site?: string; fetchFn?: FetchFn } = {},
+  { site, fetchFn = fetch, hook }: { site?: string; fetchFn?: FetchFn; hook?: SiteIdentityHook | undefined } = {},
 ): Promise<{ version?: '1.0' | '1.1'; ignored: string[] }> {
   const ignored: string[] = [];
   if (card.supportedInterfaces?.length || card.url || card.additionalInterfaces?.length) {
@@ -190,7 +195,7 @@ export async function confirmMcpCard(
   const extension = mcpToolsBinding(card);
   if (!extension) return { ignored };
   if ('problem' in extension) return { ignored: [...ignored, `its MCP tools binding (${oneLine(extension.problem, 200)})`] };
-  const named = await fillEndpoint(extension.params.mcpUrl, site, fetchFn).catch(() => extension.params.mcpUrl);
+  const named = await fillEndpoint(extension.params.mcpUrl, site, fetchFn, hook).catch(() => extension.params.mcpUrl);
   if (named !== mcpUrl) return { ignored: [...ignored, `its MCP tools binding for ${oneLine(named, 200)}, another server`] };
   return { ...(extension.params.version ? { version: extension.params.version } : {}), ignored };
 }

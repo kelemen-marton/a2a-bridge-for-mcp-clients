@@ -297,7 +297,7 @@ The URI is an identifier ([RFC 4151](https://www.rfc-editor.org/rfc/rfc4151) tag
 
 | Param | Required | Meaning |
 | --- | --- | --- |
-| `mcpUrl` | yes | The MCP server (Streamable HTTP). `https`, or `http` on loopback hosts for local testing. It may contain `{site}` and `{cloudId}`, filled per site as in a profile's `endpoint`. |
+| `mcpUrl` | yes | The MCP server (Streamable HTTP). `https`, or `http` on loopback hosts for local testing. It may contain `{site}`, and with the profile's `siteIdentity` `{cloudId}`, filled per site as in a profile's `endpoint`. |
 | `version` | no | The A2A version of the objects the tools take and return: `"1.0"` (default) or `"1.1"`. |
 | `tools` | no | The tool for each of `SendMessage`, `GetTask`, `CancelTask` and `GetExtendedAgentCard`: all four, each a valid MCP tool name. Without it, the bridge finds the one set of default-named tools. |
 | `resultEnvelope` | no | `"content-json"`: text results are wrapped as `{"content": "<JSON>"}`. |
@@ -338,7 +338,8 @@ A generic example, a static card naming an MCP server on another host:
 ```json
 "forge-tools": {
   "mcpTools": { "url": "https://mcp.atlassian.com/forge/<app-id>", "toolPrefix": "my-app-", "toolSuffix": "_development" },
-  "sites": ["abc.atlassian.net"]
+  "sites": ["abc.atlassian.net"],
+  "siteIdentity": "atlassian"
 }
 ```
 
@@ -370,7 +371,7 @@ With `url` instead of `cardUrl`, `endpoint` or `mcpTools`, the bridge works out 
 
 1. **A static card**, fetched publicly, without credentials or redirects: `url` itself if it ends in `.json`, otherwise `<url>/.well-known/agent-card.json`, then `<url>/.well-known/agent.json`. For a URL with a path, only cards under that path count, never the host's own card: on a shared host (an MCP gateway serving many agents) that would describe someone else's agent. An error status, an HTML page, an SSE stream, non-JSON or a timeout means there's no card there; the URL itself is never fetched with a plain GET (an MCP server may answer with an event stream).
 2. **A2A tools over MCP at `url`**, with credentials (the same sign-in discovery as `mcpTools`). The bridge lists the server's tools and uses the one set named `<prefix>send-message<suffix>`, `get-task`, `cancel-task` and `describe` with a shared prefix and suffix; no such set, or several, means there is no agent there (name one with `mcpTools` instead). The card comes from the `describe` tool.
-3. **The binding the card names.** A card that declares the [MCP tools binding](#the-mcp-tools-binding-in-an-agent-card) is reached through the MCP server and tools it names. Otherwise the bridge uses the card's JSON-RPC interface, as with `cardUrl`. URLs in a card may contain `{site}` and `{cloudId}`, filled per site as in `endpoint`.
+3. **The binding the card names.** A card that declares the [MCP tools binding](#the-mcp-tools-binding-in-an-agent-card) is reached through the MCP server and tools it names. Otherwise the bridge uses the card's JSON-RPC interface, as with `cardUrl`. URLs in a card may contain `{site}`, and with the profile's `siteIdentity` `{cloudId}`, filled per site as in `endpoint`.
 
 The chain runs once per connection. A card from step 1 that names no usable binding falls through to step 2; a `.json` URL that isn't a card stops there. When nothing is found, the error lists what was tried, and the next call looks again. `cardUrl`, `endpoint` and `mcpTools` still work as before and never start this search, and the MCP tools binding is also honoured in a card that `cardUrl` names.
 

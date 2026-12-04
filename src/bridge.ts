@@ -207,7 +207,7 @@ interface FoundAgent {
  */
 async function findAgent(profile: AgentProfile, site: string | undefined, fetchFn: FetchFn): Promise<FoundAgent> {
   const label = `${profile.name}${site ? `@${site}` : ''}`;
-  const options = { ...(site ? { site } : {}), fetchFn, log: (m: string) => log(`${label}: ${m}`) };
+  const options = { ...(site ? { site } : {}), fetchFn, log: (m: string) => log(`${label}: ${m}`), hook: siteIdentityHook(profile.siteIdentity) };
   if (profile.cardUrl) {
     const card = await fetchAgentCard(profile.cardUrl, fetchFn);
     if (profile.mcpTools || profile.endpoint) return { card, cardUrl: profile.cardUrl };
@@ -356,7 +356,7 @@ export async function connect(
           const extended = asCard(await client.getExtendedCard());
           // A card found over MCP may confirm its own server (and the A2A version there), never name another.
           if (extended && profile.url && !publicCardUrl) {
-            const confirmed = await confirmMcpCard(extended, endpoint.url, { ...(site ? { site } : {}), fetchFn });
+            const confirmed = await confirmMcpCard(extended, endpoint.url, { ...(site ? { site } : {}), fetchFn, hook: siteIdentityHook(profile.siteIdentity) });
             if (confirmed.version) endpoint.version = confirmed.version;
             for (const note of confirmed.ignored) log(`${profile.name}: the card from ${endpoint.url} was used for its skills only; ignored ${note}`);
           }

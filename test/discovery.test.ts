@@ -16,6 +16,7 @@ import { bindingFromCard, confirmMcpCard, findStaticCard, MCP_TOOLS_EXTENSION, m
 import type { FetchFn } from '../src/http.ts';
 import { DiscoveryError, findToolBindings, McpToolsClient, toolNames } from '../src/mcp-tools.ts';
 import { parseProfiles } from '../src/profiles.ts';
+import { ATLASSIAN_SITES } from '../src/sites.ts';
 import { startMcpToolsAgent, TOOL_PREFIX, TOOL_SUFFIX, type McpToolsAgent } from './fixtures/mcp-tools-agent.ts';
 import { startStaticCardServer, type StaticCardServer } from './fixtures/static-card-server.ts';
 
@@ -167,6 +168,21 @@ describe('discovery: step 3, the binding a public card names', () => {
     const mcp = await bindingFromCard(extension({ mcpUrl: 'https://{site}/mcp' }), cardUrl, { site: 'abc.atlassian.net' });
     assert.equal(mcp?.endpoint.url, 'https://abc.atlassian.net/mcp');
     await assert.rejects(bindingFromCard(jsonRpcCard('https://{site}/gateway/a2a'), cardUrl), /choose a site/);
+  });
+
+  it('fills {cloudId} only with the profile\'s site identity hook', async () => {
+    const CLOUD = '11111111-1111-4111-8111-111111111111';
+    const tenants: FetchFn = async (url) =>
+      new URL(String(url)).hostname === 'abc.atlassian.net' ? Response.json({ cloudId: CLOUD }) : new Response('not found', { status: 404 });
+    const card = extension({ mcpUrl: 'https://mcp.example.com/{cloudId}/app' });
+    const site = 'abc.atlassian.net';
+    const hooked = await bindingFromCard(card, cardUrl, { site, fetchFn: tenants, hook: ATLASSIAN_SITES });
+    assert.equal(hooked?.endpoint.url, `https://mcp.example.com/${CLOUD}/app`);
+    await assert.rejects(bindingFromCard(card, cardUrl, { site, fetchFn: tenants }), /\{cloudId\} needs "siteIdentity"/);
+    // A card read over MCP confirms its own server only when the template fills the same way.
+    const mcpUrl = `https://mcp.example.com/${CLOUD}/app`;
+    assert.deepEqual((await confirmMcpCard(card, mcpUrl, { site, fetchFn: tenants, hook: ATLASSIAN_SITES })).ignored, []);
+    assert.equal((await confirmMcpCard(card, mcpUrl, { site, fetchFn: tenants })).ignored.length, 1);
   });
 
   it('refuses a cleartext endpoint named by an https card, but lets a loopback card name an https server', async () => {

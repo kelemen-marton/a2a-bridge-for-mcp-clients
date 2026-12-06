@@ -205,6 +205,13 @@ Other clients are not measured yet. Where a client doesn't pass its environment 
 
 The conversation runs in the cloud, but local MCP servers from `claude_desktop_config.json` run on the user's machine, started by the app. So the bridge has environment variables there too: those in its registration's `env` block. Variables from a shell profile don't reach it, because apps started from the Dock or Finder don't read one.
 
+Measured with the probe in `claude_desktop_config.json`, on macOS:
+
+- The server gets only its registration's `env` and a minimal set: `HOME`, `LOGNAME`, `PATH`, `SHELL`, `USER` and `__CF_USER_TEXT_ENCODING`. Nothing from the shell or the app's own environment.
+- Its working folder is `/`, and it is offered no roots (an empty `roots/list`), so there is no folder to go by either.
+- The app starts the server **twice**, as two processes with the same `env`: one for chat (client `claude-ai`) and one for its local agent mode (client `local-agent-mode-<server name>`, which also declares roots). Both bridges load the same environment and share the credential and tool cache files, which already use atomic writes and a cross-process lock.
+- Both declare the MCP Apps UI extension (`text/html;profile=mcp-app`), which matters for [forwarding views](full-mcp-forwarding.md).
+
 - With nothing set, the profile's `default` environment loads, or every agent if there is none.
 - `"A2A_BRIDGE_ENV": "<name>"` in the registration chooses another. Put the name of an environment there, not a list of selectors: what it contains stays in the profile.
 - The app starts one bridge for all chats, until it restarts. Chats and Claude projects can't choose differently.

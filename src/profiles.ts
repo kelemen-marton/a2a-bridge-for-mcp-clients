@@ -256,6 +256,23 @@ const NamedSiteSchema = z
   .strict();
 
 /** Which tools may run on several sites at once (plain MCP mode). */
+/** A MIME type as `type/subtype`, lowercase, without parameters. */
+const MIME_TYPE = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,63}$/;
+const ForwardedContentSchema = z
+  .object({
+    /** Image, audio and file types forwarded in results besides the built-in allowlist. */
+    mimeTypes: z
+      .array(
+        z
+          .string()
+          .regex(MIME_TYPE, 'must be a lowercase MIME type such as image/avif')
+          .refine((t) => t !== 'text/html' && t !== 'image/svg+xml', 'text/html and image/svg+xml can carry script and are never forwarded'),
+      )
+      .min(1)
+      .max(50),
+  })
+  .strict();
+
 const FanOutSchema = z.union([
   z.literal(false),
   z
@@ -338,6 +355,8 @@ const ProfileSchema = z
     mcpMode: z.enum(['a2a', 'plain']).optional(),
     /** Which tools plain MCP mode forwards, and under what prefix. Only with `"mcpMode": "plain"`. */
     forwardedTools: ForwardedToolsSchema.optional(),
+    /** Which content types plain MCP mode forwards in results, besides the built-in allowlist. Only with `"mcpMode": "plain"`. */
+    forwardedContent: ForwardedContentSchema.optional(),
     /** Overrides the card's `capabilities.streaming`. */
     streaming: z.boolean().optional(),
     /**
@@ -443,6 +462,8 @@ export interface AgentProfile {
   mcpMode?: 'plain';
   /** Plain MCP mode's tool selection and name prefix. */
   forwardedTools?: ForwardedTools;
+  /** Plain MCP mode's additions to the forwarded content types. */
+  forwardedContent?: { mimeTypes: string[] };
   streaming?: boolean;
   auth: AuthConfig;
   quirks: { streamDeltasWithoutAppend?: boolean };
@@ -522,6 +543,7 @@ export function resolveProfile(name: string, input: ProfileInput): AgentProfile 
   }
   const plain = merged.mcpMode === 'plain';
   if (merged.forwardedTools && !plain) throw new Error(`Agent "${name}": forwardedTools is used only with "mcpMode": "plain"`);
+  if (merged.forwardedContent && !plain) throw new Error(`Agent "${name}": forwardedContent is used only with "mcpMode": "plain"`);
   if (merged.fanOut !== undefined && !plain) throw new Error(`Agent "${name}": fanOut is used only with "mcpMode": "plain"`);
   if (merged.fanOut && merged.fanOut.include && merged.fanOut.exclude) throw new Error(`Agent "${name}": set fanOut.include or fanOut.exclude, not both`);
   if (plain) {
@@ -576,6 +598,7 @@ export function resolveProfile(name: string, input: ProfileInput): AgentProfile 
     ...(defaultSite ? { defaultSite } : {}),
     ...(merged.instructions ? { instructions: merged.instructions } : {}),
     ...(merged.fanOut !== undefined ? { fanOut: merged.fanOut } : {}),
+    ...(merged.forwardedContent ? { forwardedContent: merged.forwardedContent } : {}),
     ...(merged.userSites !== undefined ? { userSites: merged.userSites } : {}),
     ...(merged.siteIdentity ? { siteIdentity: merged.siteIdentity } : {}),
     targets: Object.entries(merged.targets ?? {}).map(([targetName, t]) => {

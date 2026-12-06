@@ -1,6 +1,6 @@
 # Design note: plain MCP mode for agents behind an MCP server
 
-Status: proposed. Nothing here is implemented yet.
+Status: implemented in 0.4.0.
 
 ## Three ways to reach an agent
 

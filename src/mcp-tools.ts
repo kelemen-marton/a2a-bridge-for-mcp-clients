@@ -236,8 +236,13 @@ export class DiscoveryError extends Error {
 
 // ---------------------------------------------------------------- MCP over Streamable HTTP
 
+/**
+ * A plain-mode tool result read at most: up to 8 MiB of images, audio and files (base64), 1 MiB of
+ * structured content and the text. Other responses are read up to MAX_RESPONSE_BYTES.
+ */
+export const MAX_TOOL_RESULT_BYTES = 16 * 1024 * 1024;
 /** Bounds on one SSE response, so a misbehaving server cannot exhaust memory. */
-const SSE_LIMITS = { maxEventBytes: MAX_RESPONSE_BYTES, maxTotalBytes: 2 * MAX_RESPONSE_BYTES };
+const sseLimits = (maxBytes: number): { maxEventBytes: number; maxTotalBytes: number } => ({ maxEventBytes: maxBytes, maxTotalBytes: 2 * maxBytes });
 /** Pages of tools/list read at most. */
 const MAX_TOOL_PAGES = 20;
 /** Names of other tools kept for the "no such tool" error message. */
@@ -278,6 +283,8 @@ function within<T>(promise: Promise<T>, ms: number | undefined, what: string): P
 
 interface RequestOptions {
   idempotent: boolean;
+  /** The response read at most; default MAX_RESPONSE_BYTES. */
+  maxBytes?: number;
   timeoutMs?: number;
   signal?: AbortSignal;
 }
@@ -373,7 +380,7 @@ export class McpToolsClient implements AgentClient {
     if (!TOOL_NAME.test(name)) throw new Error(`Not a valid MCP tool name: ${oneLine(name, 130)}`);
     return this.#inSession(async (session) => {
       if (this.#logPayloads) log(payloadLine(this.#label, `tools/call ${name}`, { url: this.endpoint.url, params: args, headers: {} }));
-      const raw = await this.#rpc(session, 'tools/call', { name, arguments: args }, { idempotent: false, ...(signal ? { signal } : {}) });
+      const raw = await this.#rpc(session, 'tools/call', { name, arguments: args }, { idempotent: false, maxBytes: MAX_TOOL_RESULT_BYTES, ...(signal ? { signal } : {}) });
       const parsed = CallToolResultSchema.safeParse(raw);
       if (!parsed.success) throw new Error(`Malformed tools/call result from ${this.endpoint.url}`);
       return parsed.data;
@@ -577,7 +584,7 @@ export class McpToolsClient implements AgentClient {
   }
 
   /** `signal` (a shared deadline) or else `timeoutMs` bounds the request, never beyond the client's request timeout. */
-  async #exchange(session: Session, method: string, params: Json, { idempotent, timeoutMs, signal: shared }: RequestOptions): Promise<{ result: unknown; sessionId?: string }> {
+  async #exchange(session: Session, method: string, params: Json, { idempotent, timeoutMs, signal: shared, maxBytes = MAX_RESPONSE_BYTES }: RequestOptions): Promise<{ result: unknown; sessionId?: string }> {
     const id = this.#nextId++;
     const own = AbortSignal.timeout(Math.min(this.#timeoutMs, timeoutMs ?? Infinity));
     const signal = shared ? AbortSignal.any([shared, own]) : own;
@@ -587,7 +594,7 @@ export class McpToolsClient implements AgentClient {
       await res.body?.cancel();
       throw new SessionExpired(this.endpoint.url);
     }
-    const response = await this.#readResponse(res, id);
+    const response = await this.#readResponse(res, id, maxBytes);
     if (response.error) {
       const { code, message, data } = response.error;
       throw new McpProtocolError(typeof code === 'number' ? code : -32603, typeof message === 'string' ? message : 'Unknown error', data);
@@ -603,13 +610,13 @@ export class McpToolsClient implements AgentClient {
   }
 
   /** Reads the response to request `id`: one JSON body, or the SSE event that carries it. */
-  async #readResponse(res: Response, id: number): Promise<JsonRpcMessage> {
+  async #readResponse(res: Response, id: number, maxBytes: number): Promise<JsonRpcMessage> {
     const matching = (body: unknown): JsonRpcMessage | undefined => {
       const messages = Array.isArray(body) ? body : [body];
       return messages.find((m): m is JsonRpcMessage => isObject(m) && m['id'] === id && ('result' in m || 'error' in m));
     };
     if (res.ok && res.body && res.headers.get('content-type')?.includes('text/event-stream')) {
-      for await (const data of sseData(res.body, SSE_LIMITS)) {
+      for await (const data of sseData(res.body, sseLimits(maxBytes))) {
         let body: unknown;
         try {
           body = JSON.parse(data);
@@ -622,7 +629,7 @@ export class McpToolsClient implements AgentClient {
       }
       throw new Error(`The MCP server at ${this.endpoint.url} closed the stream without answering`);
     }
-    const text = await readTextLimited(res);
+    const text = await readTextLimited(res, maxBytes);
     let body: unknown;
     try {
       body = text ? parseJson<unknown>(text, this.endpoint.url) : undefined;

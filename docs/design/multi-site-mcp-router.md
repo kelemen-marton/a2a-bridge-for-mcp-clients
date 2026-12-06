@@ -1,6 +1,6 @@
 # Design note: a site-aware MCP router
 
-Status: proposed. Nothing here is implemented yet. It builds on [plain MCP mode](plain-mcp-mode.md).
+Status: implemented, except "Later: forwarding more than text", which [its own note](full-mcp-forwarding.md) plans. It builds on [plain MCP mode](plain-mcp-mode.md).
 
 ## Problem
 

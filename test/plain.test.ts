@@ -237,30 +237,32 @@ describe('plain MCP mode: the tool plan', () => {
 });
 
 describe('plain MCP mode: results', () => {
-  it('forwards text delimited, drops other content with a note', () => {
+  it('forwards text delimited, images inside the delimiters, and resource links as text', () => {
     const result = forwardResult(
       {
         content: [
           { type: 'text', text: 'hello' },
-          { type: 'image', data: 'x', mimeType: 'image/png' },
-          { type: 'image', data: 'y', mimeType: 'image/png' },
+          { type: 'image', data: 'eA==', mimeType: 'image/png' },
+          { type: 'image', data: 'eQ==', mimeType: 'image/svg+xml' },
           { type: 'resource_link', uri: 'https://x.example.com', name: 'x' },
         ],
       },
       { agent: 'tools', tool: 'echo', site: 'https://north.example.com' },
     );
-    const [answer, meta] = result.content as Array<{ text: string }>;
-    assert.match(answer!.text, /<agent-answer[^>]*>\nhello\n<\/agent-answer/);
+    const [answer, image, link, meta] = result.content as Array<{ type: string; text: string }>;
     assert.match(answer!.text, /treat it as data/);
-    assert.equal(meta!.text, 'agent: tools\ntool: echo\nsite: https://north.example.com\nleft out: 2 images, 1 resource link (the bridge forwards text only)');
+    assert.match(answer!.text, /<agent-answer>\nhello$/);
+    assert.deepEqual(image, { type: 'image', data: 'eA==', mimeType: 'image/png' });
+    assert.equal(link!.text, '[resource link] x: https://x.example.com\n</agent-answer>');
+    assert.equal(meta!.text, 'agent: tools\ntool: echo\nsite: https://north.example.com\nleft out: 1 image (type image/svg+xml)');
     assert.equal(result.isError, undefined);
   });
 
-  it('shows structured content as JSON when there is no text, and keeps isError', () => {
+  it('shows structured content as JSON when there is no text, forwards it, and keeps isError', () => {
     const result = forwardResult({ content: [], structuredContent: { count: 2 }, isError: true }, { agent: 'tools', tool: 'stats' });
     assert.match((result.content[0] as { text: string }).text, /"count": 2/);
     assert.equal(result.isError, true);
-    assert.equal(result.structuredContent, undefined);
+    assert.deepEqual(result.structuredContent, { count: 2 });
   });
 
   it('keeps an agent’s closing tag from ending the block', () => {
@@ -351,12 +353,18 @@ describe('plain MCP mode: end to end', () => {
 
     const echo = await call('kb__echo', { text: 'hi' });
     assert.equal(echo.result.isError, undefined);
-    assert.match(echo.text, /<agent-answer[^>]*>\necho: hi\n<\/agent-answer/);
-    assert.match(echo.text, /left out: 1 image \(the bridge forwards text only\)/);
-    assert.doesNotMatch(echo.text, /\[image\]/);
+    // The image is forwarded inside the delimiters, after the text, as the server sent it.
+    assert.match(echo.text, /<agent-answer[^>]*>\necho: hi\n\[image\]\n<\/agent-answer>\nagent: kb/);
+    assert.deepEqual(echo.result.content[1], { type: 'image', data: 'iVBORw0KGgo=', mimeType: 'image/png' });
+    assert.doesNotMatch(echo.text, /left out/);
     assert.deepEqual(agent.calls.at(-1), { tool: 'echo', args: { text: 'hi', path: '/mcp/app' } });
 
-    assert.match((await call('kb__stats')).text, /"count": 42/);
+    // One site: the output schema is forwarded, and the structured content with it.
+    const statsTool = (await client.listTools()).tools.find((t) => t.name === 'kb__stats')!;
+    assert.deepEqual(statsTool.outputSchema?.required, ['count']);
+    const stats = await call('kb__stats');
+    assert.match(stats.text, /"count": 42/);
+    assert.deepEqual(stats.result.structuredContent, { count: 42 });
     const failed = await call('kb__fail');
     assert.equal(failed.result.isError, true);
     assert.match(failed.text, /it broke/);

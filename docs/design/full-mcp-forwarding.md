@@ -1,6 +1,6 @@
 # Design note: forwarding all of MCP in plain mode
 
-Status: proposed. Nothing here is implemented yet. It builds on [plain MCP mode](plain-mcp-mode.md) and the [site-aware MCP router](multi-site-mcp-router.md).
+Status: step 1 (content in results) is implemented; steps 2–4 are proposed. It builds on [plain MCP mode](plain-mcp-mode.md) and the [site-aware MCP router](multi-site-mcp-router.md).
 
 ## Problem
 

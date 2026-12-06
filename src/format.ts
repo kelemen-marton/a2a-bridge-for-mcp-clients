@@ -48,16 +48,51 @@ function cleanAndCut(text: string, maxChars: number): string {
   return more > 0 ? `${cleaned.slice(0, maxChars)}\n[… ${more} more characters truncated]` : cleaned;
 }
 
+/** Agent text as shown inside the delimiters: cleaned, cut to `maxChars`, and unable to close the block early. */
+export function untrustedText(text: string, maxChars: number): string {
+  return cleanAndCut(text, maxChars).replace(/<(\/?)agent-answer/gi, '&lt;$1agent-answer');
+}
+
 export function wrapUntrusted(
   text: string,
   note: string = UNTRUSTED_NOTE,
   { site, maxChars = MAX_ANSWER_CHARS }: { /** A site label or hostname (restricted characters), shown on the opening tag. */ site?: string; maxChars?: number } = {},
 ): string {
-  const truncated = cleanAndCut(text, maxChars);
-  // Neutralise tags inside the answer so it cannot close the block early.
-  const escaped = truncated.replace(/<(\/?)agent-answer/gi, '&lt;$1agent-answer');
+  return wrapUntrustedParts([text], note, { site, maxChars })[0] as string;
+}
+
+/**
+ * Like `wrapUntrusted`, for an answer made of text and other items (images, resources) in order.
+ * The note and the opening tag start the first text block and the closing tag ends the last, so the
+ * other items sit between them; the texts share `maxChars`. Strings in the result are text blocks.
+ */
+export function wrapUntrustedParts<T extends object>(
+  parts: readonly (string | T)[],
+  note: string = UNTRUSTED_NOTE,
+  { site, maxChars = MAX_ANSWER_CHARS }: { site?: string | undefined; maxChars?: number } = {},
+): (string | T)[] {
   const open = site ? `<agent-answer site="${site.replace(/[^a-z0-9.-]/gi, '')}">` : '<agent-answer>';
-  return `${note ? `${note}\n` : ''}${open}\n${escaped}\n</agent-answer>`;
+  let left = maxChars;
+  const shown: (string | T)[] = [];
+  for (const part of parts) {
+    if (typeof part !== 'string') {
+      shown.push(part);
+      continue;
+    }
+    const text = untrustedText(part, left);
+    left = Math.max(0, left - text.length);
+    // Texts next to each other stay one block.
+    const last = shown.length - 1;
+    if (typeof shown[last] === 'string') shown[last] = `${shown[last]}\n${text}`;
+    else shown.push(text);
+  }
+  if (typeof shown[0] === 'string') shown[0] = `\n${shown[0]}`;
+  else shown.unshift('');
+  shown[0] = `${note ? `${note}\n` : ''}${open}${shown[0] as string}`;
+  const end = shown.length - 1;
+  if (typeof shown[end] === 'string') shown[end] = `${shown[end] as string}\n</agent-answer>`;
+  else shown.push('</agent-answer>');
+  return shown;
 }
 
 /**

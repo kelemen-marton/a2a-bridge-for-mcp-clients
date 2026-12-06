@@ -11,6 +11,15 @@ All notable changes to this project are documented here. The format follows
 - Named sites for plain MCP mode: `sites` may be an object of sites, each with its own `url`, `description`, `aliases`, `tags` and `auth`. `bridge_site` lists the sites with these facets and accepts aliases; `defaultSite` takes calls that name no site. See the README and `docs/design/multi-site-mcp-router.md`.
 - Environments: the profile's `environments` name lists of agents and sites (`<agent>`, `<agent>:<site>`, `tag:<tag>`, `!<selector>`); `A2A_BRIDGE_ENV` chooses one and `A2A_BRIDGE_ENABLED=false` loads nothing. Inactive agents and sites register no tools. The server instructions name the active environment.
 - Fan-out: in plain MCP mode with several sites, `bridge_sites` runs a tool on several sites at once (labels, aliases, `tag:<tag>`, `all`), in parallel, with one delimited section per site. Tools not marked read-only run only after the user confirms; `fanOut` lists tools that run without asking or never, or turns it off. Sites without a sign-in are signed in one at a time.
+- Plain MCP mode forwards more than text (step 1 of `docs/design/full-mcp-forwarding.md`):
+  - images, audio and embedded resources, between the untrusted-content delimiters in the server's order;
+  - only allowlisted types: raster images, common audio formats, and PDF for embedded files. `forwardedContent.mimeTypes` adds types, never `text/html` or `image/svg+xml`;
+  - at most 4 MiB per item and 8 MiB per result, shared between sites in a fan-out;
+  - structured content as it is (keyed by site in a fan-out), up to 1 MiB;
+  - output schemas, for tools that can't fan out;
+  - resource links, as a line of text.
+
+  What is left out is named with the reason.
 - `instructions`: a short note per agent from the user, added to the server instructions. Agent-level `tags`.
 - Adding sites: `add_site` and `remove_site` let the user add and remove named sites of a plain-mode agent from the chat, after confirming (offered only to clients with elicitation), and the `sites add` / `sites remove` commands do the same from the command line. Added sites are kept in their own file (`A2A_BRIDGE_USER_SITES`), never in the profile file, are checked like the profile's sites, and can't shadow them. `"userSites": false` refuses them.
 

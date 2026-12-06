@@ -1,6 +1,6 @@
 # Design note: forwarding all of MCP in plain mode
 
-Status: steps 1 (content in results), 2 (the SDK client; progress, cancellation, logs and list changes) and 3 (elicitation and sampling) are implemented; step 4 is proposed. It builds on [plain MCP mode](plain-mcp-mode.md) and the [site-aware MCP router](multi-site-mcp-router.md).
+Status: steps 1 (content in results), 2 (the SDK client; progress, cancellation, logs and list changes), 3 (elicitation and sampling) and 4 (resources, prompts and completions) are implemented. MCP Apps are not, pending the open question below. It builds on [plain MCP mode](plain-mcp-mode.md) and the [site-aware MCP router](multi-site-mcp-router.md).
 
 ## Problem
 
@@ -109,7 +109,7 @@ An agent forwards these only when it opts in with `"relay": { "resources": true,
 
 **Prompts** are named `<prefix>__<name>`, like tools. For an agent with several sites, each prompt gets a `bridge_site` argument (prompt arguments are strings). Prompt messages enter the conversation as the user's own words, so they are forwarded only with the opt-in, and their text is passed as it is: the user chose the prompt.
 
-**Completions** (`completion/complete`) are routed by the prompt name or resource template URI, with the site from `bridge_site` (if given) or the URI.
+**Completions** (`completion/complete`) are routed by the prompt name or resource template URI, with the site from `bridge_site` (if given), the default or only site, or the URI. When the site isn't known, nothing is completed rather than asking the user during typing.
 
 **Interactive UI resources (MCP Apps).** A tool can name a `ui://` resource in its `_meta`, which the client renders as an embedded view. The bridge rewrites that URI so the client reads the view through the bridge, and forwards `text/html` only for these resources, with the server's content security policy metadata passed on. **Open question:** a view calls tools back through the client with the server's own tool names, which the bridge forwards under `<prefix>__` names and with a site argument. Before MCP Apps are forwarded, check with a real client how it addresses those calls, and whether the bridge can map them to the site that served the view. Until then, the views' tools are forwarded as ordinary tools, and the `ui://` link is left out.
 

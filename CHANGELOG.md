@@ -28,6 +28,12 @@ All notable changes to this project are documented here. The format follows
 - Plain MCP mode passes a site's requests to the client during a call (step 3 of `docs/design/full-mcp-forwarding.md`):
   - **Questions to the user** (elicitation, form and URL mode), labelled with the agent and site and asked one at a time. URLs must be https. A call waiting for the user doesn't time out.
   - **Requests for the client's model** (sampling), only for agents with `"relay": { "sampling": true }`. They ask for no context, and the system prompt names the source.
+- Plain MCP mode forwards resources, prompts and completions for agents with `"relay": { "resources": true, "prompts": true }` (step 4 of `docs/design/full-mcp-forwarding.md`):
+  - **Resources** and templates under `a2a-bridge://<agent>/<site>/<site URI>`, labelled with their site, with reads held to the content rules of tool results and subscriptions passed through. Resource links in tool results become readable links.
+  - **Prompts** as `<prefix>__<name>`, with a `bridge_site` argument for agents with several sites.
+  - **Completions** routed to the prompt's or template's site.
+
+  MCP Apps (`ui://` views) aren't forwarded yet.
 
   Sites are told only what the client supports, and requests outside a call are refused. Tool lists at startup now wait until the client has connected, so sites learn what it supports.
 - `instructions`: a short note per agent from the user, added to the server instructions. Agent-level `tags`.

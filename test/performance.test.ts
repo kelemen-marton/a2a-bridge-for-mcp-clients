@@ -147,7 +147,7 @@ describe('performance: plain MCP tool lists', () => {
     const config = loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: await tempDir() });
     const bridgeServer = createServer(config, parseProfiles({ agents: { kb: { cardUrl: 'https://kb.example.com/card.json', auth: { type: 'none' } } } }), { plainStartup: false });
     const options = (bridgeServer.server as unknown as { _options?: { debouncedNotificationMethods?: string[] } })._options;
-    assert.deepEqual(options?.debouncedNotificationMethods, ['notifications/tools/list_changed']);
+    assert.ok(options?.debouncedNotificationMethods?.includes('notifications/tools/list_changed'));
 
     let list = tools(50);
     const server = new McpServer({ name: 't', version: '0' }, { debouncedNotificationMethods: ['notifications/tools/list_changed'] });

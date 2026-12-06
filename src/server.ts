@@ -22,6 +22,7 @@ import { currentTrace, inTrace } from './trace.ts';
 import { currentTask, isInterruptedState, isTerminalState, SessionStore, type SessionRecord } from './sessions.ts';
 import { describeSkills, MEDIA_TYPE_SCHEMAS, planSkill, skillCatalog, type SkillPlan } from './skills.ts';
 import { connectToolName, PlainAgent, prefixOf, SITE_ARG } from './plain.ts';
+import { relayCapabilities, RelayRouter } from './plain-relay.ts';
 import { addToProfile, deleteUserSite, removeFromProfile, saveUserSite } from './user-sites.ts';
 
 const MAX_MESSAGE_CHARS = 20_000;
@@ -495,6 +496,7 @@ export function createServer(
     );
   };
 
+  const relayed = relayCapabilities(plainProfiles);
   const server = new McpServer(
     { name: APP_NAME, title: DISPLAY_NAME, version: VERSION, description: DESCRIPTION, websiteUrl: REPOSITORY_URL, icons: ICONS },
     {
@@ -514,9 +516,10 @@ export function createServer(
         (activationNote ? `\n${activationNote}` : ''),
       // Tools are added and replaced in bursts (a site's list arriving re-registers every tool):
       // one tools/list_changed per burst, not one per tool, so the client lists the tools once.
-      debouncedNotificationMethods: ['notifications/tools/list_changed'],
-      // Plain-mode sites' log messages are passed on (see PlainAgent).
-      ...(plainProfiles.length ? { capabilities: { logging: {} } } : {}),
+      debouncedNotificationMethods: ['notifications/tools/list_changed', 'notifications/resources/list_changed', 'notifications/prompts/list_changed'],
+      // Plain-mode sites' log messages are passed on (see PlainAgent); resources, prompts and
+      // completions only for agents that opt in (plain-relay.ts).
+      ...(plainProfiles.length ? { capabilities: { logging: {}, ...relayed } } : {}),
     },
   );
 
@@ -1011,6 +1014,9 @@ export function createServer(
       clientCapabilities: () => server.server.getClientCapabilities(),
       askForSite: (p, sites) => askForSite(p, sites, SITE_ARG),
       confirm,
+      resourcesChanged: () => void server.server.sendResourceListChanged().catch(() => undefined),
+      promptsChanged: () => void server.server.sendPromptListChanged().catch(() => undefined),
+      resourceUpdated: (uri) => void server.server.sendResourceUpdated({ uri }).catch(() => undefined),
       errorResult: (err, p, site) => {
         log(`${p.name}${site ? `@${site}` : ''}: ${oneLine(errorMessage(err), 1_000)}`);
         const text = formatError(err, { agent: p.name, ...(site ? { site } : {}), forbiddenHint: p.forbiddenHint, command: CLI_NAME, authType: p.auth.type });
@@ -1019,6 +1025,9 @@ export function createServer(
     });
     plainAgents.set(profile.name, agent);
     void agent.start({ listInBackground: false }).catch((err: unknown) => log(`${profile.name}: ${oneLine(errorMessage(err), 300)}`));
+  }
+  if (Object.keys(relayed).length) {
+    new RelayRouter({ agents: plainAgents, askForSite: (p, sites) => askForSite(p, sites, SITE_ARG) }).register(server.server, relayed);
   }
   // The sites are listed once the client has said what it supports: a site's session tells the site
   // which of the client's capabilities (elicitation, sampling) the bridge can pass on.

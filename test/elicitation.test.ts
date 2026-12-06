@@ -55,7 +55,7 @@ describe('what sites are told the bridge supports', () => {
       () => parseProfiles({ agents: { a2a: { url: 'https://a.example.com', auth: { type: 'none' }, relay: { sampling: true } } } }),
       /relay is used only with "mcpMode": "plain"/,
     );
-    assert.throws(() => profile({ resources: true }), /Unrecognized key/);
+    assert.throws(() => profile({ files: true }), /Unrecognized key/);
   });
 });
 

@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Named sites for plain MCP mode: `sites` may be an object of sites, each with its own `url`, `description`, `aliases`, `tags` and `auth`. `bridge_site` lists the sites with these facets and accepts aliases; `defaultSite` takes calls that name no site. See the README and `docs/design/multi-site-mcp-router.md`.
+- Environments: the profile's `environments` name lists of agents and sites (`<agent>`, `<agent>:<site>`, `tag:<tag>`, `!<selector>`); `A2A_BRIDGE_ENV` chooses one and `A2A_BRIDGE_ENABLED=false` loads nothing. Inactive agents and sites register no tools. The server instructions name the active environment.
+- `instructions`: a short note per agent from the user, added to the server instructions. Agent-level `tags`.
+
 ## [0.4.0] - 2026-12-04
 
 ### Added

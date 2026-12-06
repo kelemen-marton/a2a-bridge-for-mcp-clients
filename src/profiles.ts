@@ -8,7 +8,7 @@ import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
 import { assertSecureUrl } from './http.ts';
 import { A2A_METHODS, TOOL_NAME, toolNames, type ToolMap } from './mcp-tools.ts';
-import { ATLASSIAN_SITES, normaliseSite, sampleEndpoint, SITE_IDENTITY_KINDS, siteIdentityHook, type SiteIdentityKind } from './sites.ts';
+import { ATLASSIAN_SITES, isEndpointTemplate, matchSite, normaliseSite, sampleEndpoint, SITE_IDENTITY_KINDS, siteIdentityHook, type SiteIdentityKind } from './sites.ts';
 
 export const DEFAULT_AGENT = 'rovo';
 
@@ -228,6 +228,26 @@ const ForwardedToolsSchema = z
   })
   .strict();
 
+/** A named site's label: what the model passes and the user chooses from. Never a URL. */
+export const SITE_LABEL = /^[a-z0-9][a-z0-9-]{0,31}$/;
+/** Aliases and tags: compared case-insensitively. */
+const FACET = /^[a-z0-9][a-z0-9 -]{0,31}$/i;
+const facet = z.string().regex(FACET, 'must be 1-32 letters, digits, spaces and -, starting with a letter or digit');
+const MAX_SITES = 20;
+
+/** A named site (see docs/design/multi-site-mcp-router.md): its own MCP server and facets for routing. */
+const NamedSiteSchema = z
+  .object({
+    /** The site's MCP server; replaces the agent's for this site. */
+    url: secureUrl.optional(),
+    description: z.string().max(200).optional(),
+    aliases: z.array(facet).max(10).optional(),
+    tags: z.array(facet).max(20).optional(),
+    /** Overrides the agent's auth for this site. */
+    auth: Auth.optional(),
+  })
+  .strict();
+
 /** An origin only: scheme, host and optional port. Loopback http is allowed for local testing. */
 const AllowedOrigin = z
   .string()
@@ -299,20 +319,27 @@ const ProfileSchema = z
      * Sites (e.g. Atlassian Cloud sites) to sign in to separately, each with its
      * own credentials. Hostnames; `abc` is short for `abc.atlassian.net`.
      */
-    sites: z
-      .array(siteName)
-      .min(1)
-      .max(20)
-      .optional(),
+    sites: z.union([z.array(siteName).min(1).max(MAX_SITES), z.record(z.string(), NamedSiteSchema)]).optional(),
+    /** Tags for every site of the agent (see `A2A_BRIDGE_ENV` environments). */
+    tags: z.array(facet).max(20).optional(),
+    /** The site for calls that name none. */
+    defaultSite: z.string().max(253).optional(),
+    /** A short note from the user, added to the bridge's server instructions. */
+    instructions: z.string().min(1).max(500).optional(),
   })
   .strict();
 
 export const AGENT_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
+/** Environment names, as `A2A_BRIDGE_ENV` gives them. */
+export const ENVIRONMENT_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
 const FileSchema = z
   .object({
     default: z.string().regex(AGENT_NAME).optional(),
     agents: z.record(z.string(), ProfileSchema),
+    /** Named lists of selectors: which agents and sites to load (see activation.ts). */
+    environments: z.record(z.string(), z.string().max(2000)).optional(),
   })
   .strict();
 
@@ -336,6 +363,18 @@ export interface Target {
   keepAlias: boolean;
 }
 export type AuthConfig = z.infer<typeof Auth>;
+
+/** A named site of an agent. */
+export interface NamedSite {
+  label: string;
+  url?: string;
+  description?: string;
+  /** Lowercase. */
+  aliases: string[];
+  /** Lowercase. */
+  tags: string[];
+  auth?: AuthConfig;
+}
 export type OAuthConfig = z.infer<typeof OAuthAuth>;
 
 export interface AgentProfile {
@@ -368,11 +407,23 @@ export interface AgentProfile {
   sites: string[];
   /** The site identity hook for sign-ins bound to one site (see sites.ts). */
   siteIdentity?: SiteIdentityKind;
+  /** Set when `sites` are named sites: by label, in `sites` order. */
+  namedSites?: Map<string, NamedSite>;
+  /** Lowercase tags of the agent (all its sites). */
+  tags: string[];
+  /** The site (a member of `sites`) for calls that name none. */
+  defaultSite?: string;
+  /** The user's note for the server instructions. */
+  instructions?: string;
+  /** Set when activation chose some of the agent's sites: saved sign-ins add no others. */
+  sitesFixed?: boolean;
 }
 
 export interface Profiles {
   defaultAgent: string;
   agents: Map<string, AgentProfile>;
+  /** Named selector lists from the profile file. */
+  environments?: Record<string, string>;
 }
 
 export const ROVO_CARD_URL = 'https://a2a.atlassian.com/.well-known/agent.json';
@@ -405,8 +456,9 @@ export function resolveProfile(name: string, input: ProfileInput): AgentProfile 
   } else if (merged.mcpTools) {
     if (merged.cardUrl || merged.endpoint) throw new Error(`Agent "${name}": mcpTools replaces cardUrl and endpoint; set only one of them`);
     if (merged.streaming) throw new Error(`Agent "${name}": streaming is not available over MCP tools`);
-  } else if (!merged.cardUrl && !merged.endpoint) {
-    throw new Error(`Agent "${name}": set url, cardUrl, endpoint, mcpTools or a preset`);
+  } else if (!merged.cardUrl && !merged.endpoint && !isNamed(merged.sites)) {
+    // Named sites check their own URLs (namedSites).
+    throw new Error(`Agent "${name}": set url, cardUrl, endpoint, mcpTools or a preset (or a url for each named site)`);
   }
   const mcp = merged.mcpTools;
   const hook = siteIdentityHook(merged.siteIdentity);
@@ -433,6 +485,15 @@ export function resolveProfile(name: string, input: ProfileInput): AgentProfile 
       );
     }
   }
+  const named = isNamed(merged.sites) ? namedSites(name, merged, plain) : undefined;
+  const sites = named ? [...named.keys()] : uniqueSites(name, (merged.sites as string[] | undefined) ?? [], merged.siteIdentity);
+  let defaultSite: string | undefined;
+  if (merged.defaultSite !== undefined) {
+    // A2A calls choose their site from the request or the conversation (server.ts), so a default would be ignored.
+    if (!plain) throw new Error(`Agent "${name}": defaultSite is used only with "mcpMode": "plain"`);
+    defaultSite = named ? findSite({ sites, namedSites: named }, merged.defaultSite) : matchSite(merged.defaultSite, sites, siteIdentityHook(merged.siteIdentity));
+    if (!defaultSite) throw new Error(`Agent "${name}": defaultSite "${merged.defaultSite}" is not one of its sites (${sites.join(', ') || 'none'})`);
+  }
   return {
     name,
     description: merged.description,
@@ -452,7 +513,11 @@ export function resolveProfile(name: string, input: ProfileInput): AgentProfile 
     ...(merged.metadata ? { metadata: merged.metadata } : {}),
     ...(merged.siteMetadata ? { siteMetadata: normaliseSiteKeys(`Agent "${name}"`, merged.siteMetadata, merged.siteIdentity) } : {}),
     ...(merged.defaultTarget ? { defaultTarget: merged.defaultTarget } : {}),
-    sites: uniqueSites(name, merged.sites ?? [], merged.siteIdentity),
+    sites,
+    ...(named ? { namedSites: named } : {}),
+    tags: (merged.tags ?? []).map((t) => t.toLowerCase()),
+    ...(defaultSite ? { defaultSite } : {}),
+    ...(merged.instructions ? { instructions: merged.instructions } : {}),
     ...(merged.siteIdentity ? { siteIdentity: merged.siteIdentity } : {}),
     targets: Object.entries(merged.targets ?? {}).map(([targetName, t]) => {
       if (!AGENT_NAME.test(targetName)) {
@@ -472,6 +537,77 @@ export function resolveProfile(name: string, input: ProfileInput): AgentProfile 
       };
     }),
   };
+}
+
+const isNamed = (sites: ProfileInput['sites']): boolean => sites !== undefined && !Array.isArray(sites);
+
+/** Named sites, checked: labels, a URL for each site the agent's own server can't serve, unique aliases. */
+function namedSites(name: string, merged: ProfileInput, plain: boolean): Map<string, NamedSite> {
+  const owner = `Agent "${name}"`;
+  const input = merged.sites as Record<string, z.infer<typeof NamedSiteSchema>>;
+  // For now named sites route plain MCP mode; A2A agents keep hostname sites.
+  if (!plain) throw new Error(`${owner}: named sites (an object of sites) need "mcpMode": "plain"; A2A agents list sites as hostnames`);
+  if (merged.siteIdentity) throw new Error(`${owner}: siteIdentity needs hostname sites (a list), not named sites`);
+  const labels = Object.keys(input);
+  if (!labels.length) throw new Error(`${owner}: sites is empty`);
+  if (labels.length > MAX_SITES) throw new Error(`${owner}: at most ${MAX_SITES} sites`);
+  const fallback = merged.mcpTools?.url ?? merged.url ?? merged.cardUrl;
+  const taken = new Map<string, string>();
+  const sites = new Map<string, NamedSite>();
+  for (const label of labels) {
+    if (!SITE_LABEL.test(label)) throw new Error(`${owner}: site label "${label}" must be 1-32 lowercase letters, digits and -, starting with a letter or digit`);
+    taken.set(label, label);
+  }
+  for (const label of labels) {
+    const site = input[label]!;
+    if (!site.url) {
+      if (!fallback) throw new Error(`${owner}: site ${label} has no url, and the agent has no MCP server of its own`);
+      if (merged.mcpTools?.url && isEndpointTemplate(merged.mcpTools.url)) {
+        throw new Error(`${owner}: site ${label} has no url, and mcpTools.url is per site ({site}), which needs hostname sites`);
+      }
+    }
+    const aliases = [...new Set((site.aliases ?? []).map((a) => a.toLowerCase()))];
+    for (const alias of aliases) {
+      const other = taken.get(alias);
+      if (other && other !== label) throw new Error(`${owner}: alias "${alias}" of site ${label} is already ${other === alias ? 'a site label' : `an alias of site ${other}`}`);
+      taken.set(alias, label);
+    }
+    sites.set(label, {
+      label,
+      ...(site.url ? { url: site.url } : {}),
+      ...(site.description ? { description: site.description } : {}),
+      aliases,
+      tags: [...new Set((site.tags ?? []).map((t) => t.toLowerCase()))],
+      ...(site.auth ? { auth: site.auth } : {}),
+    });
+  }
+  return sites;
+}
+
+/**
+ * The site `input` names, for an agent: a label or alias (case-insensitive) of a named site,
+ * else a hostname as the agent's site identity hook normalises it.
+ */
+export function findSite(profile: Pick<AgentProfile, 'sites' | 'namedSites' | 'siteIdentity'>, input: string): string | undefined {
+  if (profile.namedSites) {
+    const key = input.trim().toLowerCase();
+    for (const site of profile.namedSites.values()) if (site.label === key || site.aliases.includes(key)) return profile.sites.includes(site.label) ? site.label : undefined;
+    return undefined;
+  }
+  return matchSite(input, profile.sites, siteIdentityHook(profile.siteIdentity));
+}
+
+/** The auth settings for one site: the site's own, else the agent's. */
+export function authFor(profile: AgentProfile, site: string | undefined): AuthConfig {
+  return (site && profile.namedSites?.get(site)?.auth) || profile.auth;
+}
+
+/** One line per site, for tool descriptions and instructions: `prod-eu: Production, EU (aliases: eu; tags: prod, eu)`. */
+export function describeSiteFacets(profile: AgentProfile, site: string): string {
+  const named = profile.namedSites?.get(site);
+  if (!named) return site;
+  const facets = [named.aliases.length ? `aliases: ${named.aliases.join(', ')}` : '', named.tags.length ? `tags: ${named.tags.join(', ')}` : ''].filter(Boolean);
+  return `${site}${named.description ? `: ${named.description}` : ''}${facets.length ? ` (${facets.join('; ')})` : ''}`;
 }
 
 /** A site from the profile file, with bare names expanded only by the profile's own hook. */
@@ -626,7 +762,11 @@ export function parseProfiles(raw: unknown, source = 'profiles'): Profiles {
   if (parsed.data.default && agents.get(defaultAgent)!.mcpMode === 'plain') {
     throw new Error(`Invalid ${source}: default agent "${defaultAgent}" uses "mcpMode": "plain"; the default must be an A2A agent`);
   }
-  return { defaultAgent, agents };
+  const environments = parsed.data.environments;
+  for (const env of Object.keys(environments ?? {})) {
+    if (!ENVIRONMENT_NAME.test(env)) throw new Error(`Invalid ${source}: environment names must be lowercase letters, digits, - and _ (got "${env}")`);
+  }
+  return { defaultAgent, agents, ...(environments ? { environments } : {}) };
 }
 
 /** Built-in configuration when no profile file exists: just Rovo. */

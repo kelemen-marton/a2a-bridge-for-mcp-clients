@@ -246,7 +246,7 @@ describe('plain MCP mode: results', () => {
           { type: 'resource_link', uri: 'https://x.example.com', name: 'x' },
         ],
       },
-      { agent: 'tools', tool: 'echo', site: 'north.example.com' },
+      { agent: 'tools', tool: 'echo', site: 'https://north.example.com' },
     );
     const [answer, meta] = result.content as Array<{ text: string }>;
     assert.match(answer!.text, /<agent-answer[^>]*>\nhello\n<\/agent-answer/);
@@ -423,6 +423,60 @@ describe('plain MCP mode: end to end', () => {
       const stats = await call('kb__stats');
       assert.equal(stats.result.isError, undefined, stats.text);
       assert.deepEqual(agent.calls.at(-1), { tool: 'stats', args: { path: '/mcp/south.example.com' } });
+    });
+  });
+  describe('with named sites', () => {
+    const url = (path: string) => agent.url.replace('/mcp/app', `/mcp/${path}`);
+    const profile = (extra: Record<string, unknown> = {}) => ({
+      mon: {
+        mcpMode: 'plain',
+        auth: { type: 'none' },
+        forwardedTools: { prefix: 'mon' },
+        sites: {
+          north: { url: url('north.example.com'), description: 'Production, north', aliases: ['N'], tags: ['prod'] },
+          south: { url: url('south.example.com'), description: 'Production, south', aliases: ['s'], tags: ['prod'] },
+        },
+        ...extra,
+      },
+    });
+
+    it('routes by label or alias to each site\'s own URL, and describes the sites', async () => {
+      await open(profile());
+      assert.equal((await call('mon__connect', { [SITE_ARG]: 'north' })).result.isError, undefined);
+      const viaAlias = await call('mon__connect', { [SITE_ARG]: 'S' });
+      assert.equal(viaAlias.result.isError, undefined, viaAlias.text);
+
+      const stats = (await client.listTools()).tools.find((t) => t.name === 'mon__stats')!;
+      const arg = (stats.inputSchema.properties as Record<string, { enum: string[]; description: string }>)[SITE_ARG]!;
+      assert.deepEqual(arg.enum, ['north', 'south']);
+      assert.match(arg.description, /- south: Production, south \(aliases: s; tags: prod\)/);
+      assert.match(arg.description, /Without it, the user is asked/);
+
+      const south = await call('mon__stats', { [SITE_ARG]: 's' });
+      assert.deepEqual(agent.calls.at(-1), { tool: 'stats', args: { path: '/mcp/south.example.com' } });
+      assert.match(south.text, /^site: south$/m);
+      const unknown = await call('mon__stats', { [SITE_ARG]: 'west' });
+      assert.equal(unknown.result.isError, true);
+      assert.match(unknown.text, /not offered on west/);
+    });
+
+    it('sends calls that name no site to defaultSite, and says so', async () => {
+      await open(profile({ defaultSite: 'n' }));
+      await call('mon__connect', { [SITE_ARG]: 'north' });
+      await call('mon__connect', { [SITE_ARG]: 'south' });
+      const stats = (await client.listTools()).tools.find((t) => t.name === 'mon__stats')!;
+      assert.match((stats.inputSchema.properties as Record<string, { description: string }>)[SITE_ARG]!.description, /Without it, the call goes to north/);
+      const result = await call('mon__stats');
+      assert.deepEqual(agent.calls.at(-1), { tool: 'stats', args: { path: '/mcp/north.example.com' } });
+      assert.match(result.text, /^site: north \(the default site; pass bridge_site for another\)$/m);
+    });
+
+    it('names the sites and the user\'s note in the server instructions', async () => {
+      await open(profile({ defaultSite: 'south', instructions: 'For monitoring, use the mon__ tools.' }));
+      const instructions = client.getInstructions() ?? '';
+      assert.match(instructions, /Sites: north: Production, north \(aliases: n; tags: prod\); south: Production, south/);
+      assert.match(instructions, /Default site: south\./);
+      assert.match(instructions, /Notes from the user's profile:\n- mon: For monitoring, use the mon__ tools\./);
     });
   });
 });

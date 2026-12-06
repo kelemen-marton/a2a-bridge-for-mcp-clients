@@ -19,7 +19,8 @@ import { signInPrompt } from './oauth.ts';
 import { helpText } from './help.ts';
 import { log } from './log.ts';
 import { APP_NAME, CLI_NAME, VERSION } from './meta.ts';
-import { AGENT_NAME, loadProfiles, type AgentProfile, type Profiles } from './profiles.ts';
+import { activate, describeActivation } from './activation.ts';
+import { AGENT_NAME, findSite, loadProfiles, type AgentProfile, type Profiles } from './profiles.ts';
 import { createServer, describeAgents } from './server.ts';
 import { describeSite, matchSite, missingSiteIdentity, normaliseSite, siteIdentityHook, type SiteIdentity } from './sites.ts';
 import { AuthStore } from './store.ts';
@@ -53,9 +54,10 @@ function parseArgs(args: string[]): { agent?: string; site?: string } {
  */
 function pickSite(profile: AgentProfile, site: string | undefined, { allowNew = false } = {}): string | undefined {
   if (site) {
-    const hook = siteIdentityHook(profile.siteIdentity);
-    const match = matchSite(site, profile.sites, hook);
+    const match = findSite(profile, site);
     if (match) return match;
+    if (profile.namedSites) throw new Error(`Agent "${profile.name}" has no site "${site}". Its sites: ${profile.sites.join(', ')}`);
+    const hook = siteIdentityHook(profile.siteIdentity);
     const host = normaliseSite(site, hook);
     if (!host) throw new Error(`"${site}" is not a site hostname`);
     if (allowNew) return host;
@@ -114,8 +116,17 @@ async function main(argv: string[]): Promise<void> {
 
   switch (command) {
     case 'serve': {
-      await createServer(config, profiles).connect(new StdioServerTransport());
-      log(`${APP_NAME} ${VERSION} ready on stdio with agents: ${[...profiles.agents.keys()].join(', ')}`);
+      // Only the server is narrowed to this environment; the CLI commands see every agent.
+      const activation = activate(profiles);
+      for (const warning of activation.warnings) log(`Environment ${activation.environment}: ${warning}`);
+      if (activation.disabled) log(`No agents are loaded: ${activation.disabled}`);
+      const activationNote = describeActivation(activation, profiles);
+      await createServer(config, activation.profiles, activationNote ? { activationNote } : {}).connect(new StdioServerTransport());
+      const loaded = [...activation.profiles.agents.keys()];
+      log(
+        `${APP_NAME} ${VERSION} ready on stdio with agents: ${loaded.join(', ') || 'none'}` +
+          (activation.environment ? ` (environment ${activation.environment})` : ''),
+      );
       return;
     }
     case 'agents': {

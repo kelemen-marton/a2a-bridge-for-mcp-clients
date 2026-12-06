@@ -933,6 +933,16 @@ export function createServer(
       config,
       getBridge,
       askForSite: (p, sites) => askForSite(p, sites, SITE_ARG),
+      confirm: async (message) => {
+        if (!server.server.getClientCapabilities()?.elicitation) return undefined;
+        try {
+          const result = await server.server.elicitInput({ mode: 'form', message, requestedSchema: { type: 'object', properties: {} } });
+          return result.action === 'accept';
+        } catch (err) {
+          log(`Could not ask the user: ${errorMessage(err)}`);
+          return undefined;
+        }
+      },
       errorResult: (err, p, site) => {
         log(`${p.name}${site ? `@${site}` : ''}: ${oneLine(errorMessage(err), 1_000)}`);
         const text = formatError(err, { agent: p.name, ...(site ? { site } : {}), forbiddenHint: p.forbiddenHint, command: CLI_NAME, authType: p.auth.type });

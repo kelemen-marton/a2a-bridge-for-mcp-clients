@@ -208,3 +208,131 @@ describe('router: the server in an environment', () => {
     }
   });
 });
+
+describe('router: fan-out', () => {
+  const p = () => named(three, { tags: ['observability'] });
+  const exposed = (sites = ['stage', 'prod-us', 'prod-eu']): Exposed => ({ name: 'mon__q', upstream: 'q', tool: { name: 'q', inputSchema: { type: 'object' } }, sites });
+
+  it('expands labels, aliases, tags and all, in the tool’s site order', async () => {
+    const { expandSites } = await import('../src/plain.ts');
+    assert.deepEqual(expandSites(p(), exposed(), ['eu', 'Prod-US']), ['prod-us', 'prod-eu']);
+    assert.deepEqual(expandSites(p(), exposed(), ['tag:prod']), ['prod-us', 'prod-eu']);
+    assert.deepEqual(expandSites(p(), exposed(), ['tag:observability']), ['stage', 'prod-us', 'prod-eu'], 'agent tags select every site');
+    assert.deepEqual(expandSites(p(), exposed(['stage', 'prod-eu']), ['all']), ['stage', 'prod-eu']);
+    assert.throws(() => expandSites(p(), exposed(['stage', 'prod-eu']), ['us']), /us in bridge_sites matches none of the sites that offer q: stage, prod-eu/);
+    assert.throws(() => expandSites(p(), exposed(), 'all'), /non-empty list/);
+    assert.throws(() => expandSites(p(), exposed(), [1]), /non-empty list/);
+  });
+
+  it('refuses more than 10 sites, and fanOut settings outside plain mode or with both lists', async () => {
+    const { expandSites, MAX_FAN_OUT_SITES } = await import('../src/plain.ts');
+    const many = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`s${i}`, { url: `https://s${i}.example.com/mcp` }]));
+    const big = named(many);
+    assert.throws(() => expandSites(big, exposed(big.sites), ['all']), new RegExp(`names 12 sites; at most ${MAX_FAN_OUT_SITES}`));
+    assert.throws(() => named(three, { fanOut: { include: ['a'], exclude: ['b'] } }), /fanOut.include or fanOut.exclude, not both/);
+    assert.throws(
+      () => parseProfiles({ agents: { a: { cardUrl: 'https://a.example.com/card.json', auth: { type: 'none' }, fanOut: false } } }),
+      /fanOut is used only with "mcpMode": "plain"/,
+    );
+  });
+
+  it('combines sections, shares the size, and is an error only when no site answered', async () => {
+    const { combineResults } = await import('../src/plain.ts');
+    const { MAX_ANSWER_CHARS } = await import('../src/format.ts');
+    const long = 'x'.repeat(MAX_ANSWER_CHARS);
+    const result = combineResults(
+      [
+        { site: 'prod-us', result: { content: [{ type: 'text', text: long }] } },
+        { site: 'prod-eu', error: 'timed out' },
+        { site: 'stage', skipped: 'not signed in' },
+      ],
+      { agent: 'mon', tool: 'q', selection: 'all', siteName: (s) => s },
+    );
+    const [answer, meta] = (result.content as { text: string }[]).map((c) => c.text);
+    assert.equal(result.isError, undefined);
+    assert.match(answer!, /Ran on 3 sites \(all\): prod-us, prod-eu, stage\./);
+    assert.match(answer!, new RegExp(`\\[… ${MAX_ANSWER_CHARS - Math.floor(MAX_ANSWER_CHARS / 3)} more characters truncated\\]`));
+    assert.match(answer!, /<agent-answer site="prod-eu">\n\[the call failed\] timed out\n<\/agent-answer>/);
+    assert.match(answer!, /<agent-answer site="stage">\n\[not run\] not signed in/);
+    assert.match(meta!, /^no answer from: prod-eu, stage$/m);
+    const allFailed = combineResults([{ site: 'a', error: 'x' }, { site: 'b', skipped: 'y' }], { agent: 'mon', tool: 'q', selection: 'all', siteName: (s) => s });
+    assert.equal(allFailed.isError, true);
+  });
+
+  it('signs in to sites without a sign-in one at a time after asking, and reports skipped ones', async () => {
+    const { McpServer } = await import('@modelcontextprotocol/sdk/server/mcp.js');
+    const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+    const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
+    const { PlainAgent, SITES_ARG } = await import('../src/plain.ts');
+    const { SignInRequiredError } = await import('../src/oauth.ts');
+    const { loadConfig } = await import('../src/config.ts');
+    const { mkdtemp, rm } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+
+    const dir = await mkdtemp(join(tmpdir(), 'a2a-fanout-'));
+    const profile = named(three, { fanOut: { include: ['q'] } });
+    const signedIn = new Set(['stage']);
+    const events: string[] = [];
+    let open = 0;
+    const tool = { name: 'q', inputSchema: { type: 'object' as const }, annotations: { readOnlyHint: true } };
+    const bridgeFor = (site: string) => ({
+      identify: async () => {
+        // A site without a sign-in fails on the first, browser-less check; the real sign-in then succeeds.
+        if (!signedIn.has(site)) {
+          if (events.filter((e) => e === `check ${site}`).length === 0) {
+            events.push(`check ${site}`);
+            throw new SignInRequiredError();
+          }
+          open++;
+          assert.equal(open, 1, 'one sign-in at a time');
+          await new Promise((r) => setTimeout(r, 5));
+          events.push(`sign in ${site}`);
+          signedIn.add(site);
+          open--;
+        }
+      },
+      plain: { tools: undefined, listTools: async () => [tool], callTool: async () => ({ content: [{ type: 'text' as const, text: `from ${site}` }] }) },
+    });
+    for (const answer of [true, false]) {
+      signedIn.clear();
+      signedIn.add('stage');
+      events.length = 0;
+      const server = new McpServer({ name: 't', version: '0' });
+      const agent = new PlainAgent(profile, {
+        server,
+        config: loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: dir }),
+        getBridge: async (_p, site) => bridgeFor(site!) as never,
+        askForSite: async () => 'stage',
+        errorResult: (err) => ({ content: [{ type: 'text', text: String(err) }], isError: true }),
+        confirm: async (message) => {
+          events.push(`ask: ${message}`);
+          return answer;
+        },
+      });
+      await agent.start({ listInBackground: false });
+      for (const site of ['stage', 'prod-us', 'prod-eu']) {
+        signedIn.add(site);
+        await agent.refresh(site);
+      }
+      signedIn.clear();
+      signedIn.add('stage');
+      const [ct, st] = InMemoryTransport.createLinkedPair();
+      const client = new Client({ name: 'c', version: '0' });
+      await Promise.all([server.connect(st), client.connect(ct)]);
+      const result = (await client.callTool({ name: 'mon__q', arguments: { [SITES_ARG]: ['all'] } })) as { content: { text: string }[] };
+      const text = result.content[0]!.text;
+      assert.equal(events[2], 'ask: mon needs a sign-in for prod-us, prod-eu. Sign in now? A browser window opens for each, one at a time; sites you skip are reported as not run.');
+      if (answer) {
+        assert.deepEqual(events.slice(3), ['sign in prod-us', 'sign in prod-eu']);
+        assert.match(text, /<agent-answer site="prod-eu">\nfrom prod-eu/);
+      } else {
+        assert.equal(events.length, 3);
+        assert.match(text, /<agent-answer site="prod-us">\n\[not run\] not signed in; the user skipped the sign-in/);
+        assert.match(text, /<agent-answer site="stage">\nfrom stage/);
+      }
+      await client.close();
+    }
+    await rm(dir, { recursive: true, force: true });
+  });
+});

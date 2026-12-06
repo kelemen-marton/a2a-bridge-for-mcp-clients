@@ -25,6 +25,7 @@ import {
   MAX_SCHEMA_BYTES,
   planTools,
   SITE_ARG,
+  SITES_ARG,
   toolCacheFile,
 } from '../src/plain.ts';
 import { parseProfiles, type AgentProfile } from '../src/profiles.ts';
@@ -281,15 +282,23 @@ describe('plain MCP mode: end to end', () => {
   };
   const names = async () => (await client.listTools()).tools.map((t) => t.name).sort();
 
-  async function open(agents: Record<string, unknown>, options: { plainStartup?: boolean; elicit?: (sites: string[]) => string } = {}): Promise<void> {
+  const asked: string[] = [];
+  async function open(
+    agents: Record<string, unknown>,
+    options: { plainStartup?: boolean; elicit?: (sites: string[]) => string; confirm?: (message: string) => boolean } = {},
+  ): Promise<void> {
     await client?.close();
     const profiles = parseProfiles({ agents });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-    client = new Client({ name: 'plain', version: '0' }, options.elicit ? { capabilities: { elicitation: {} } } : {});
-    if (options.elicit) {
+    const asking = options.elicit || options.confirm;
+    client = new Client({ name: 'plain', version: '0' }, asking ? { capabilities: { elicitation: {} } } : {});
+    if (asking) {
       const { ElicitRequestSchema } = await import('@modelcontextprotocol/sdk/types.js');
       client.setRequestHandler(ElicitRequestSchema, async (req) => {
-        const schema = (req.params as { requestedSchema: { properties: Record<string, { enum: string[] }> } }).requestedSchema;
+        const params = req.params as { message: string; requestedSchema: { properties: Record<string, { enum: string[] }> } };
+        asked.push(params.message);
+        const schema = params.requestedSchema;
+        if (!Object.keys(schema.properties).length) return { action: options.confirm?.(params.message) ? 'accept' : 'decline' };
         const [key, prop] = Object.entries(schema.properties)[0]!;
         return { action: 'accept', content: { [key]: options.elicit!(prop.enum) } };
       });
@@ -311,6 +320,7 @@ describe('plain MCP mode: end to end', () => {
   beforeEach(async () => {
     await rm(join(credentialsDir, 'plain-tools'), { recursive: true, force: true });
     agent.calls.length = 0;
+    asked.length = 0;
   });
   after(async () => {
     await client?.close();
@@ -477,6 +487,93 @@ describe('plain MCP mode: end to end', () => {
       assert.match(instructions, /Sites: north: Production, north \(aliases: n; tags: prod\); south: Production, south/);
       assert.match(instructions, /Default site: south\./);
       assert.match(instructions, /Notes from the user's profile:\n- mon: For monitoring, use the mon__ tools\./);
+    });
+    const connectBoth = async () => {
+      await call('mon__connect', { [SITE_ARG]: 'north' });
+      await call('mon__connect', { [SITE_ARG]: 'south' });
+    };
+
+    it('runs a read-only tool on several sites at once, one section per site', async () => {
+      // echo is read-only, but differs on south; stats is offered on both and is not marked.
+      await open(profile({ fanOut: { include: ['stats'] } }));
+      await connectBoth();
+      const stats = (await client.listTools()).tools.find((t) => t.name === 'mon__stats')!;
+      const arg = (stats.inputSchema.properties as Record<string, { description: string; type: string }>)[SITES_ARG]!;
+      assert.equal(arg.type, 'array');
+      assert.match(arg.description, /tag:<tag> \(tag:prod\), or all/);
+      assert.doesNotMatch(arg.description, /asked to confirm/);
+
+      const result = await call('mon__stats', { [SITES_ARG]: ['tag:prod'] });
+      assert.equal(result.result.isError, undefined, result.text);
+      assert.match(result.text, /Ran on 2 sites \(tag:prod\): north, south\./);
+      assert.match(result.text, /<agent-answer site="north">\n[\s\S]*\n<\/agent-answer>\n<agent-answer site="south">/);
+      assert.match(result.text, /^sites: north, south$/m);
+      assert.deepEqual(
+        agent.calls.map((c) => c.args['path']).sort(),
+        ['/mcp/north.example.com', '/mcp/south.example.com'],
+      );
+      assert.equal(asked.length, 0, 'read-only fan-outs are not confirmed');
+    });
+
+    it('asks before running a tool not marked read-only on several sites, and runs only on accept', async () => {
+      await open(profile(), { confirm: () => false });
+      await connectBoth();
+      const declined = await call('mon__stats', { [SITES_ARG]: ['all'] });
+      assert.match(declined.text, /The user declined: stats was not run/);
+      assert.deepEqual(asked, ['Run stats of mon on 2 sites: north, south?']);
+      assert.equal(agent.calls.length, 0);
+
+      await open(profile(), { confirm: () => true });
+      await connectBoth();
+      const accepted = await call('mon__stats', { [SITES_ARG]: ['N', 'south'] });
+      assert.match(accepted.text, /Ran on 2 sites \(N, south\): north, south\./);
+      assert.equal(agent.calls.length, 2);
+    });
+
+    it('refuses an unconfirmed fan-out in a client that cannot ask', async () => {
+      await open(profile());
+      await connectBoth();
+      const refused = await call('mon__stats', { [SITES_ARG]: ['all'] });
+      assert.equal(refused.result.isError, true);
+      assert.match(refused.text, /needs the user's confirmation, which this client can't ask for/);
+      assert.equal(agent.calls.length, 0);
+    });
+
+    it('reports a failing site in its section, and is an error only when every site fails', async () => {
+      await open(profile({ fanOut: { include: ['fail', 'stats'] } }));
+      await connectBoth();
+      const failed = await call('mon__fail', { [SITES_ARG]: ['all'] });
+      assert.equal(failed.result.isError, true);
+      assert.match(failed.text, /<agent-answer site="north">\n\[the tool reported an error\]\nit broke/);
+      assert.match(failed.text, /^no answer from: north, south$/m);
+    });
+
+    it('checks the selection before anything is sent', async () => {
+      await open(profile({ fanOut: { exclude: ['fail'] } }));
+      await connectBoth();
+      const listed = (await client.listTools()).tools;
+      const props = (name: string) => listed.find((t) => t.name === name)!.inputSchema.properties as Record<string, unknown>;
+      assert.ok(!(SITES_ARG in props('mon__fail')), 'excluded tools take no bridge_sites');
+      assert.ok(!(SITES_ARG in props('mon__south-only')), 'a tool on one site takes no bridge_sites');
+
+      const cases: [Record<string, unknown>, RegExp][] = [
+        [{ [SITES_ARG]: ['north'], [SITE_ARG]: 'north' }, /not both/],
+        [{ [SITES_ARG]: ['west'] }, /west in bridge_sites matches none of the sites that offer stats: north, south/],
+        [{ [SITES_ARG]: ['tag:stage'] }, /tag:stage in bridge_sites matches none/],
+        [{ [SITES_ARG]: [] }, /non-empty list/],
+      ];
+      for (const [args, message] of cases) {
+        const result = await call('mon__stats', args);
+        assert.equal(result.result.isError, true, JSON.stringify(args));
+        assert.match(result.text, message);
+      }
+      const excluded = await call('mon__fail', { [SITES_ARG]: ['all'] });
+      assert.match(excluded.text, /fail does not run on several sites at once/);
+      assert.equal(agent.calls.length, 0);
+
+      // One site is a plain call.
+      const one = await call('mon__stats', { [SITES_ARG]: ['s'] });
+      assert.match(one.text, /^site: south$/m);
     });
   });
 });

@@ -248,6 +248,20 @@ const NamedSiteSchema = z
   })
   .strict();
 
+/** Which tools may run on several sites at once (plain MCP mode). */
+const FanOutSchema = z.union([
+  z.literal(false),
+  z
+    .object({
+      /** Tools that run on several sites without asking the user (for servers that don't mark read-only tools). */
+      include: z.array(z.string().regex(TOOL_NAME, 'must be an MCP tool name')).min(1).max(200).optional(),
+      /** Tools that never run on several sites. */
+      exclude: z.array(z.string().regex(TOOL_NAME, 'must be an MCP tool name')).min(1).max(200).optional(),
+    })
+    .strict(),
+]);
+export type FanOut = z.infer<typeof FanOutSchema>;
+
 /** An origin only: scheme, host and optional port. Loopback http is allowed for local testing. */
 const AllowedOrigin = z
   .string()
@@ -324,6 +338,8 @@ const ProfileSchema = z
     tags: z.array(facet).max(20).optional(),
     /** The site for calls that name none. */
     defaultSite: z.string().max(253).optional(),
+    /** Plain MCP mode: which tools run on several sites at once (`bridge_sites`); `false` for none. */
+    fanOut: FanOutSchema.optional(),
     /** A short note from the user, added to the bridge's server instructions. */
     instructions: z.string().min(1).max(500).optional(),
   })
@@ -415,6 +431,8 @@ export interface AgentProfile {
   defaultSite?: string;
   /** The user's note for the server instructions. */
   instructions?: string;
+  /** Which tools run on several sites at once (plain MCP mode). */
+  fanOut?: FanOut;
   /** Set when activation chose some of the agent's sites: saved sign-ins add no others. */
   sitesFixed?: boolean;
 }
@@ -467,6 +485,8 @@ export function resolveProfile(name: string, input: ProfileInput): AgentProfile 
   }
   const plain = merged.mcpMode === 'plain';
   if (merged.forwardedTools && !plain) throw new Error(`Agent "${name}": forwardedTools is used only with "mcpMode": "plain"`);
+  if (merged.fanOut !== undefined && !plain) throw new Error(`Agent "${name}": fanOut is used only with "mcpMode": "plain"`);
+  if (merged.fanOut && merged.fanOut.include && merged.fanOut.exclude) throw new Error(`Agent "${name}": set fanOut.include or fanOut.exclude, not both`);
   if (plain) {
     // A JSON-RPC endpoint has no tools to forward. A card's binding is checked when connecting.
     if (merged.endpoint) throw new Error(`Agent "${name}": "mcpMode": "plain" needs an MCP server (url, cardUrl or mcpTools), not an endpoint`);
@@ -518,6 +538,7 @@ export function resolveProfile(name: string, input: ProfileInput): AgentProfile 
     tags: (merged.tags ?? []).map((t) => t.toLowerCase()),
     ...(defaultSite ? { defaultSite } : {}),
     ...(merged.instructions ? { instructions: merged.instructions } : {}),
+    ...(merged.fanOut !== undefined ? { fanOut: merged.fanOut } : {}),
     ...(merged.siteIdentity ? { siteIdentity: merged.siteIdentity } : {}),
     targets: Object.entries(merged.targets ?? {}).map(([targetName, t]) => {
       if (!AGENT_NAME.test(targetName)) {

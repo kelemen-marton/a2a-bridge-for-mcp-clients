@@ -201,6 +201,18 @@ The probe also saw, for reference: the server's working folder is the project fo
 
 Other clients are not measured yet. Where a client doesn't pass its environment on, the variables go into the bridge's registration in that client's per-project config instead (`.cursor/mcp.json`, `.vscode/mcp.json`, and so on), and in single-list apps (Claude Desktop, Windsurf) the environment is the whole app. Clients that only connect to remote MCP servers can't start the bridge at all.
 
+### Claude Desktop's chat (the Claude tab)
+
+The conversation runs in the cloud, but local MCP servers from `claude_desktop_config.json` run on the user's machine, started by the app. So the bridge has environment variables there too: those in its registration's `env` block. Variables from a shell profile don't reach it, because apps started from the Dock or Finder don't read one.
+
+- With nothing set, the profile's `default` environment loads, or every agent if there is none.
+- `"A2A_BRIDGE_ENV": "<name>"` in the registration chooses another. Put the name of an environment there, not a list of selectors: what it contains stays in the profile.
+- The app starts one bridge for all chats, until it restarts. Chats and Claude projects can't choose differently.
+- For a choice per chat, register the bridge more than once under different names with different `A2A_BRIDGE_ENV` values (`a2a-work`, `a2a-observability`), and turn on the one a chat needs in its connector menu. Their environments should not overlap.
+- Later, as a desktop extension (`.mcpb`), the environment can be a setting in the app's extension settings instead of JSON.
+
+Claude in a browser or on mobile can't start local servers, so the bridge isn't available there.
+
 ### Using the bridge or other connectors, not both
 
 The bridge sits beside other MCP servers and can't see them (see below), so this is a recommendation, not something it enforces:

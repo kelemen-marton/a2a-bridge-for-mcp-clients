@@ -31,15 +31,17 @@ export function cleanUntrusted(text: string): string {
     );
 }
 
-export function wrapUntrusted(text: string, note: string = UNTRUSTED_NOTE): string {
+export function wrapUntrusted(
+  text: string,
+  note: string = UNTRUSTED_NOTE,
+  { site, maxChars = MAX_ANSWER_CHARS }: { /** A site label or hostname (restricted characters), shown on the opening tag. */ site?: string; maxChars?: number } = {},
+): string {
   text = cleanUntrusted(text);
-  const truncated =
-    text.length > MAX_ANSWER_CHARS
-      ? `${text.slice(0, MAX_ANSWER_CHARS)}\n[… ${text.length - MAX_ANSWER_CHARS} more characters truncated]`
-      : text;
+  const truncated = text.length > maxChars ? `${text.slice(0, maxChars)}\n[… ${text.length - maxChars} more characters truncated]` : text;
   // Neutralise tags inside the answer so it cannot close the block early.
   const escaped = truncated.replace(/<(\/?)agent-answer/gi, '&lt;$1agent-answer');
-  return `${note}\n<agent-answer>\n${escaped}\n</agent-answer>`;
+  const open = site ? `<agent-answer site="${site.replace(/[^a-z0-9.-]/gi, '')}">` : '<agent-answer>';
+  return `${note ? `${note}\n` : ''}${open}\n${escaped}\n</agent-answer>`;
 }
 
 /**

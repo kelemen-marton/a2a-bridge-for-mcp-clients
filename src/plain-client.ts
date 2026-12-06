@@ -17,9 +17,19 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport, StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import {
   CallToolResultSchema,
+  CreateMessageRequestSchema,
+  ElicitRequestSchema,
+  ErrorCode,
   LoggingMessageNotificationSchema,
+  McpError,
   ToolListChangedNotificationSchema,
   type CallToolResult,
+  type ClientCapabilities,
+  type CreateMessageRequest,
+  type CreateMessageResult,
+  type CreateMessageResultWithTools,
+  type ElicitRequest,
+  type ElicitResult,
   type LoggingLevel,
   type LoggingMessageNotification,
   type Progress,
@@ -65,6 +75,27 @@ export interface PlainClientEvents {
   toolsChanged?: () => void;
   /** A log message from the site. */
   log?: (params: LoggingMessageNotification['params']) => void;
+  /**
+   * What the bridge tells the site it supports (elicitation, sampling), read when a session starts:
+   * only what the MCP client itself supports, so a site never asks for something that can't be passed on.
+   */
+  capabilities?: () => ClientCapabilities;
+}
+
+/**
+ * Where a site's requests to the client go during one call: to the MCP client, as part of the
+ * client's own request. Outside a call, a site's requests are refused.
+ */
+export interface SiteRelay {
+  elicit(params: ElicitRequest['params'], signal: AbortSignal): Promise<ElicitResult>;
+  sample(params: CreateMessageRequest['params'], signal: AbortSignal): Promise<CreateMessageResult | CreateMessageResultWithTools>;
+}
+
+/** A call in progress: its relay, and its idle timer, which pauses while a relayed request waits for the user. */
+interface ActiveCall {
+  relay: SiteRelay;
+  waiting: number;
+  touch(): void;
 }
 
 /**
@@ -190,6 +221,8 @@ export class PlainMcpClient {
   readonly #logPayloads: boolean;
   #client: Promise<{ client: Client; transport: StreamableHTTPClientTransport }> | undefined;
   #events: PlainClientEvents = {};
+  /** Calls in progress that relay requests, oldest first. */
+  readonly #calls: ActiveCall[] = [];
   #level: LoggingLevel | undefined;
   #closed = false;
 
@@ -240,17 +273,72 @@ export class PlainMcpClient {
   /**
    * Calls one tool and returns its result as the server sent it. Aborting `signal` cancels the call on
    * the server too (`notifications/cancelled`). With `onprogress`, the server is asked for progress.
+   * With `relay`, the site's elicitation and sampling requests during the call go there; the call's
+   * timeout then counts only time without progress, and stops while the user is asked.
    */
-  async callTool(name: string, args: Record<string, unknown>, { signal, onprogress }: { signal?: AbortSignal; onprogress?: (progress: Progress) => void } = {}): Promise<CallToolResult> {
+  async callTool(
+    name: string,
+    args: Record<string, unknown>,
+    { signal, onprogress, relay }: { signal?: AbortSignal; onprogress?: (progress: Progress) => void; relay?: SiteRelay } = {},
+  ): Promise<CallToolResult> {
     return this.#inSession(async (client) => {
       if (this.#logPayloads) log(payloadLine(this.#label, `tools/call ${name}`, { url: this.endpoint.url, params: args, headers: {} }));
-      const result = await client.callTool({ name, arguments: args }, CallToolResultSchema, {
-        timeout: this.#timeoutMs,
-        ...(signal ? { signal } : {}),
-        ...(onprogress ? { onprogress, resetTimeoutOnProgress: true, maxTotalTimeout: this.#timeoutMs * 5 } : {}),
-      });
-      return result as CallToolResult;
+      if (!relay) {
+        const result = await client.callTool({ name, arguments: args }, CallToolResultSchema, {
+          timeout: this.#timeoutMs,
+          ...(signal ? { signal } : {}),
+          ...(onprogress ? { onprogress, resetTimeoutOnProgress: true, maxTotalTimeout: this.#timeoutMs * 5 } : {}),
+        });
+        return result as CallToolResult;
+      }
+      // The SDK's timeout can't pause while the user answers a site's question, so the call has its own.
+      const idle = new AbortController();
+      let timer: NodeJS.Timeout | undefined;
+      const call: ActiveCall = {
+        relay,
+        waiting: 0,
+        touch: () => {
+          clearTimeout(timer);
+          if (call.waiting === 0) {
+            timer = setTimeout(() => idle.abort(new DOMException(`No answer from ${this.#label} within ${this.#timeoutMs} ms`, 'TimeoutError')), this.#timeoutMs);
+          }
+        },
+      };
+      call.touch();
+      this.#calls.push(call);
+      try {
+        const result = await client.callTool({ name, arguments: args }, CallToolResultSchema, {
+          // Bounded by the idle timer above instead.
+          timeout: 2 ** 31 - 1,
+          signal: signal ? AbortSignal.any([signal, idle.signal]) : idle.signal,
+          onprogress: (p) => {
+            call.touch();
+            onprogress?.(p);
+          },
+        });
+        return result as CallToolResult;
+      } finally {
+        clearTimeout(timer);
+        this.#calls.splice(this.#calls.indexOf(call), 1);
+      }
     });
+  }
+
+  /**
+   * Passes a site's request to the call it belongs to. A request names no call, so when several run on
+   * this site at once, the latest one gets it. With no call running, the request is refused.
+   */
+  async #relayed<T>(what: string, send: (relay: SiteRelay) => Promise<T>): Promise<T> {
+    const call = this.#calls.at(-1);
+    if (!call) throw new McpError(ErrorCode.InvalidRequest, `The bridge passes on ${what} only during a tool call`);
+    call.waiting++;
+    call.touch();
+    try {
+      return await send(call.relay);
+    } finally {
+      call.waiting--;
+      call.touch();
+    }
   }
 
   /** Ends the session and the standing stream. */
@@ -263,7 +351,14 @@ export class PlainMcpClient {
 
   async #connect(): Promise<{ client: Client; transport: StreamableHTTPClientTransport }> {
     if (this.#closed) throw new Error(`${this.#label}: the connection was closed`);
-    const client = new Client({ name: APP_NAME, version: VERSION }, { capabilities: {} });
+    const capabilities = this.#events.capabilities?.() ?? {};
+    const client = new Client({ name: APP_NAME, version: VERSION }, { capabilities });
+    if (capabilities.elicitation) {
+      client.setRequestHandler(ElicitRequestSchema, (request, extra) => this.#relayed('a question to the user', (relay) => relay.elicit(request.params, extra.signal)));
+    }
+    if (capabilities.sampling) {
+      client.setRequestHandler(CreateMessageRequestSchema, (request, extra) => this.#relayed('a request for the model', (relay) => relay.sample(request.params, extra.signal)));
+    }
     // The SDK reports a failed standing stream here; the next call starts again if needed.
     client.onerror = (err) => log(`${this.#label}: ${oneLine(err.message, 300)}`);
     client.setNotificationHandler(ToolListChangedNotificationSchema, () => this.#events.toolsChanged?.());

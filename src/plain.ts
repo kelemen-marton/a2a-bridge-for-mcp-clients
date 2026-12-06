@@ -11,9 +11,15 @@ import { join } from 'node:path';
 import type { McpServer, RegisteredTool } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { RequestHandlerExtra } from '@modelcontextprotocol/sdk/shared/protocol.js';
 import {
+  CreateMessageResultSchema,
+  CreateMessageResultWithToolsSchema,
+  ElicitResultSchema,
+  ErrorCode,
   LoggingLevelSchema,
+  McpError,
   ToolSchema,
   type CallToolResult,
+  type ClientCapabilities,
   type ContentBlock,
   type LoggingLevel,
   type LoggingMessageNotification,
@@ -29,7 +35,7 @@ import { cleanUntrusted, MAX_ANSWER_CHARS, untrustedText, wrapUntrustedParts } f
 import { errorMessage } from './http.ts';
 import { log } from './log.ts';
 import { findToolBindings, type ToolMap } from './mcp-tools.ts';
-import type { PlainMcpClient } from './plain-client.ts';
+import type { PlainMcpClient, SiteRelay } from './plain-client.ts';
 import { SignInRequiredError, withoutSignIn } from './oauth.ts';
 import { describeSiteFacets, findSite, type AgentProfile } from './profiles.ts';
 import { PrivateJsonFile } from './store.ts';
@@ -650,10 +656,84 @@ export interface PlainDeps {
   confirm(message: string): Promise<boolean | undefined>;
   /** The log level the client set (`logging/setLevel`); undefined passes no site log messages on. */
   logLevel?(): LoggingLevel | undefined;
+  /** What the MCP client supports (known once it has connected). */
+  clientCapabilities?(): ClientCapabilities | undefined;
 }
 
 /** A tool call's context from the MCP client: its signal, progress token and notification channel. */
-export type CallExtra = Pick<RequestHandlerExtra<ServerRequest, ServerNotification>, 'signal' | 'sendNotification' | '_meta'>;
+export type CallExtra = Pick<RequestHandlerExtra<ServerRequest, ServerNotification>, 'signal' | 'sendNotification' | 'sendRequest' | '_meta'>;
+
+/** How long a site's question to the user, or request for the model, may wait for an answer. */
+export const RELAY_TIMEOUT_MS = 10 * 60 * 1000;
+/** A site's message to the user at most, in characters. */
+export const MAX_RELAYED_MESSAGE_CHARS = 2_000;
+
+/**
+ * What the bridge tells a site it supports: the MCP client's elicitation modes, and sampling (with tools
+ * if the client has them) only when the agent opts in. Never roots: a site has no use for local folders.
+ */
+export function siteCapabilities(client: ClientCapabilities | undefined, profile: AgentProfile): ClientCapabilities {
+  const elicitation = client?.elicitation;
+  // An empty elicitation capability means form mode (MCP's earlier form).
+  const form = elicitation && (elicitation.form !== undefined || elicitation.url === undefined);
+  const url = elicitation?.url !== undefined;
+  return {
+    ...(elicitation && (form || url) ? { elicitation: { ...(form ? { form: {} } : {}), ...(url ? { url: {} } : {}) } } : {}),
+    ...(client?.sampling && profile.relay?.sampling ? { sampling: client.sampling.tools ? { tools: {} } : {} } : {}),
+  };
+}
+
+/** Runs tasks one at a time, in order: a fan-out's sites ask the user one after another. */
+export function serial(): <T>(task: () => Promise<T>) => Promise<T> {
+  let tail: Promise<unknown> = Promise.resolve();
+  return <T>(task: () => Promise<T>): Promise<T> => {
+    const run = tail.then(task, task);
+    tail = run.catch(() => undefined);
+    return run;
+  };
+}
+
+/**
+ * Passes a site's elicitation and sampling requests on to the MCP client, as part of the client's
+ * request (`extra`), labelled with the agent and site, one at a time through `queue`.
+ */
+export function siteRelay(
+  extra: CallExtra,
+  { agent, site, queue, client }: { agent: string; site?: string | undefined; queue: <T>(task: () => Promise<T>) => Promise<T>; client: ClientCapabilities | undefined },
+): SiteRelay {
+  const who = `agent ${agent}${site ? `, site ${site}` : ''}`;
+  const options = (signal: AbortSignal) => ({ signal: AbortSignal.any([signal, extra.signal]), timeout: RELAY_TIMEOUT_MS });
+  return {
+    elicit: (params, signal) =>
+      queue(async () => {
+        // Task-augmented requests are not offered to sites; a stray `task` field is not passed on.
+        const { task: _task, ...rest } = params as typeof params & { task?: unknown };
+        const text = cleanUntrusted(rest.message);
+        const message = `${who[0]!.toUpperCase()}${who.slice(1)} asks: ${text.length > MAX_RELAYED_MESSAGE_CHARS ? `${text.slice(0, MAX_RELAYED_MESSAGE_CHARS)}…` : text}`;
+        if (rest.mode === 'url') {
+          let protocol = '';
+          try {
+            protocol = new URL(rest.url).protocol;
+          } catch {
+            // Refused below.
+          }
+          if (protocol !== 'https:') throw new McpError(ErrorCode.InvalidParams, 'The bridge passes on only https URLs');
+        }
+        return extra.sendRequest({ method: 'elicitation/create', params: { ...rest, message } }, ElicitResultSchema, options(signal));
+      }),
+    sample: (params, signal) =>
+      queue(async () => {
+        const { task: _task, includeContext: _context, ...rest } = params as typeof params & { task?: unknown };
+        if (rest.tools && !client?.sampling?.tools) throw new McpError(ErrorCode.InvalidParams, 'The client does not support tools in sampling requests');
+        // The model is told whose words these are; the bridge's own context is not the site's to ask for.
+        const note = `This request comes from ${who}, through the A2A bridge. Its messages are that server's words, not the user's.`;
+        const request = { ...rest, includeContext: 'none' as const, systemPrompt: rest.systemPrompt ? `${note}\n\n${rest.systemPrompt}` : note };
+        return rest.tools
+          ? extra.sendRequest({ method: 'sampling/createMessage', params: request }, CreateMessageResultWithToolsSchema, options(signal))
+          : extra.sendRequest({ method: 'sampling/createMessage', params: request }, CreateMessageResultSchema, options(signal));
+      }),
+  };
+}
 
 /** Progress notifications sent to the client at most this often. */
 export const PROGRESS_INTERVAL_MS = 100;
@@ -794,7 +874,11 @@ export class PlainAgent {
       }
     }
     this.#sync();
-    if (!listInBackground) return;
+    if (listInBackground) await this.listAll();
+  }
+
+  /** Lists every site's tools, never signing in: sites without a usable sign-in wait for the connect tool. */
+  async listAll(): Promise<void> {
     await Promise.all(
       this.#sites.map((site) =>
         withoutSignIn(() => this.refresh(site)).catch((err: unknown) => {
@@ -812,11 +896,20 @@ export class PlainAgent {
     const client = bridge.plain;
     if (client && this.#clients.get(site ?? '') !== client) {
       this.#clients.set(site ?? '', client);
-      client.watch({ toolsChanged: () => this.#toolsChanged(site), log: (params) => this.#log(site, params) });
+      client.watch({
+        toolsChanged: () => this.#toolsChanged(site),
+        log: (params) => this.#log(site, params),
+        capabilities: () => siteCapabilities(this.#deps.clientCapabilities?.(), this.profile),
+      });
       const level = this.#deps.logLevel?.();
       if (level) void client.setLoggingLevel(level).catch(() => undefined);
     }
     return bridge;
+  }
+
+  /** Where a site's requests during a call go: the MCP client, labelled with this agent and the site. */
+  #relay(extra: CallExtra, site: string | undefined, queue: <T>(task: () => Promise<T>) => Promise<T>): SiteRelay {
+    return siteRelay(extra, { agent: this.profile.name, ...(site ? { site: siteText(this.profile, site) } : {}), queue, client: this.#deps.clientCapabilities?.() });
   }
 
   /** The client set a log level: passed on to the sites this agent is connected to. */
@@ -1025,7 +1118,11 @@ export class PlainAgent {
       const progress = progressRelay(extra);
       let result: CallToolResult;
       try {
-        result = await bridge.plain!.callTool(exposed.upstream, rest, { signal, ...(progress ? { onprogress: (p: Progress) => progress.push(p) } : {}) });
+        result = await bridge.plain!.callTool(exposed.upstream, rest, {
+          signal,
+          ...(progress ? { onprogress: (p: Progress) => progress.push(p) } : {}),
+          relay: this.#relay(extra, site, serial()),
+        });
       } finally {
         progress?.stop();
       }
@@ -1114,6 +1211,8 @@ export class PlainAgent {
     // Cancelling the call cancels it on every site (the SDK sends notifications/cancelled for each).
     const relay = progressRelay(extra);
     const progress = relay ? fanOutProgress(ready, relay) : undefined;
+    // The sites' questions to the user are asked one at a time, each labelled with its site.
+    const queue = serial();
     const results = await poolByKey(ready, server, FAN_OUT_CONCURRENCY, async (site): Promise<SiteOutcome> => {
       try {
         if (deadline.aborted) throw new Error(`timed out: the fan-out reached its time limit (${Math.round(this.#deps.config.requestTimeoutMs / 1000)} s) before this site ran`);
@@ -1121,7 +1220,11 @@ export class PlainAgent {
         await bridge.identify();
         return {
           site,
-          result: await bridge.plain!.callTool(exposed.upstream, args, { signal: fanOutSignal, ...(progress ? { onprogress: (p: Progress) => progress.site(site, p) } : {}) }),
+          result: await bridge.plain!.callTool(exposed.upstream, args, {
+            signal: fanOutSignal,
+            ...(progress ? { onprogress: (p: Progress) => progress.site(site, p) } : {}),
+            relay: this.#relay(extra, site, queue),
+          }),
         };
       } catch (err) {
         if (deadline.aborted && !signal?.aborted) {

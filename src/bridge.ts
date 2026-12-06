@@ -9,7 +9,7 @@ import { assertNoDowngrade, assertSecureUrl, errorMessage, HttpError, type Fetch
 import { log } from './log.ts';
 import { DiscoveryError, McpProtocolError, McpToolError, McpToolsClient } from './mcp-tools.ts';
 import { configuredAuthServer, discoverAuthServer, OAuthSession } from './oauth.ts';
-import { readSecret, type AgentProfile, type Profiles } from './profiles.ts';
+import { authFor, readSecret, type AgentProfile, type Profiles } from './profiles.ts';
 import { fillEndpoint, isAtlassianIssuer, normaliseSite, siteIdentityHook, SiteMismatchError, type SiteIdentity, type SiteIdentityHook } from './sites.ts';
 import { AuthStore, withLocks, type StoredAuth } from './store.ts';
 
@@ -123,6 +123,8 @@ export async function signIns(config: Config, profile: AgentProfile, now = Date.
 export async function addSavedSites(config: Config, profiles: Profiles | Iterable<AgentProfile>): Promise<void> {
   const list = 'agents' in profiles ? profiles.agents.values() : profiles;
   for (const profile of list) {
+    // Named sites are labels from the profile, and activation may have chosen some sites on purpose.
+    if (profile.namedSites || profile.sitesFixed) continue;
     for (const host of await savedSites(config, profile.name, siteIdentityHook(profile.siteIdentity))) {
       if (!profile.sites.includes(host)) profile.sites.push(host);
     }
@@ -260,10 +262,14 @@ export async function connect(
 ): Promise<Bridge> {
   if (site && !profile.sites.includes(site)) throw new Error(`Agent "${profile.name}" has no site ${site}`);
   const { mcpTools } = profile;
-  const found = await findAgent(profile, site, fetchFn);
+  // A named site with its own URL is an MCP server of its own: no card to find.
+  const siteUrl = site ? profile.namedSites?.get(site)?.url : undefined;
+  const found: FoundAgent = siteUrl ? { card: {} } : await findAgent(profile, site, fetchFn);
   const { card, cardUrl: publicCardUrl } = found;
   // A per-site endpoint ({site}/{cloudId}) is filled for this site. Over MCP tools, the endpoint is the MCP server.
-  const endpoint: Endpoint = mcpTools
+  const endpoint: Endpoint = siteUrl
+    ? { url: siteUrl, version: mcpTools?.version ?? '1.0', transport: 'mcp-tools' as const }
+    : mcpTools
     ? { url: await fillEndpoint(mcpTools.url, site, fetchFn, siteIdentityHook(profile.siteIdentity)), version: mcpTools.version, transport: 'mcp-tools' as const }
     : profile.endpoint
       ? { ...profile.endpoint, url: await fillEndpoint(profile.endpoint.url, site, fetchFn, siteIdentityHook(profile.siteIdentity)) }
@@ -279,7 +285,7 @@ export async function connect(
   if (!profile.endpoint && publicCardUrl) assertNoDowngrade(endpoint.url, publicCardUrl, `A2A endpoint of "${profile.name}"`);
   // A url profile's card may name an endpoint or MCP server on another origin than the url only if the profile
   // lists that origin. Refused here, before any credential is attached to a request.
-  if (profile.url && !profile.endpoint) {
+  if (profile.url && !profile.endpoint && !siteUrl) {
     const endpointOrigin = new URL(endpoint.url).origin;
     const urlOrigin = new URL(profile.url).origin;
     if (endpointOrigin !== urlOrigin && !profile.allowedOrigins?.includes(endpointOrigin)) {
@@ -296,7 +302,7 @@ export async function connect(
 
   let oauth: OAuthSession | undefined;
   let headers: Record<string, string> | undefined;
-  const { auth } = profile;
+  const auth = authFor(profile, site);
   if (auth.type === 'oauth') {
     const hints = oauthHints(card);
     const as =

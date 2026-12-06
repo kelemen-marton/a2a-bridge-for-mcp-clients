@@ -18,7 +18,7 @@ import { errorMessage } from './http.ts';
 import { log } from './log.ts';
 import { findToolBindings, type ToolMap } from './mcp-tools.ts';
 import { SignInRequiredError, withoutSignIn } from './oauth.ts';
-import type { AgentProfile } from './profiles.ts';
+import { describeSiteFacets, findSite, type AgentProfile } from './profiles.ts';
 import { PrivateJsonFile } from './store.ts';
 import { oneLine } from './text.ts';
 
@@ -181,10 +181,28 @@ export function exposedSchema(profile: AgentProfile, exposed: Exposed): Json {
       [SITE_ARG]: {
         type: 'string',
         enum: exposed.sites,
-        description: `Site to run the tool on (added by the bridge). Sites that offer this tool: ${exposed.sites.join(', ')}`,
+        description: siteArgDescription(profile, exposed.sites),
       },
     },
   };
+}
+
+/** What `bridge_site` means for one tool: its sites with their facets, and the default. */
+function siteArgDescription(profile: AgentProfile, sites: string[]): string {
+  const fallback =
+    profile.defaultSite && sites.includes(profile.defaultSite)
+      ? ` Without it, the call goes to ${profile.defaultSite}.`
+      : ' Without it, the user is asked.';
+  if (!profile.namedSites) return `Site to run the tool on (added by the bridge). Sites that offer this tool: ${sites.join(', ')}.${fallback}`;
+  return (
+    `Site to run the tool on (added by the bridge): a label below; an alias works too.${fallback} Sites that offer this tool:\n` +
+    sites.map((s) => `- ${describeSiteFacets(profile, s)}`).join('\n')
+  );
+}
+
+/** How a site is named in results: a named site by its label, a hostname site by its URL. */
+export function siteText(profile: AgentProfile, site: string): string {
+  return profile.namedSites ? site : `https://${site}`;
 }
 
 /** The description the MCP client sees: labelled as the agent's own words. */
@@ -204,7 +222,10 @@ const CONTENT_WORDS: Record<string, string> = { image: 'image', audio: 'audio cl
  * as JSON text) delimited as untrusted, everything else left out with a note,
  * and the bridge's own metadata in a separate block.
  */
-export function forwardResult(result: CallToolResult, { agent, tool, site }: { agent: string; tool: string; site?: string }): CallToolResult {
+export function forwardResult(
+  result: CallToolResult,
+  { agent, tool, site, siteNote }: { agent: string; tool: string; site?: string; siteNote?: string },
+): CallToolResult {
   const texts: string[] = [];
   const dropped = new Map<string, number>();
   for (const item of result.content) {
@@ -217,7 +238,8 @@ export function forwardResult(result: CallToolResult, { agent, tool, site }: { a
   const meta = [
     `agent: ${agent}`,
     `tool: ${oneLine(tool, 128)}`,
-    ...(site ? [`site: https://${site}`] : []),
+    // `site` is as the caller names it (see siteText); one line, since it can come from a profile.
+    ...(site ? [`site: ${oneLine(site, 300)}${siteNote ? ` (${siteNote})` : ''}`] : []),
     ...(leftOut.length ? [`left out: ${leftOut.join(', ')} (the bridge forwards text only)`] : []),
   ].join('\n');
   return {
@@ -378,14 +400,15 @@ export class PlainAgent {
         description:
           `Sign in to agent ${this.profile.name} (this may open a browser window) and list its tools, which then appear as ${prefixOf(this.profile)}__<tool>.` +
           (multi ? ` Pass ${SITE_ARG} to choose the site.` : ''),
-        inputSchema: multi ? { [SITE_ARG]: z.enum(this.profile.sites as [string, ...string[]]).optional().describe('Site to sign in to') } : {},
+        inputSchema: multi ? { [SITE_ARG]: z.string().max(253).optional().describe(`Site to sign in to: ${this.profile.sites.join(', ')}`) } : {},
         annotations: { readOnlyHint: true, openWorldHint: true },
       },
       async (args: Record<string, unknown>) => {
         let site: string | undefined;
         try {
           const given = args[SITE_ARG];
-          site = typeof given === 'string' ? given : multi ? await this.#deps.askForSite(this.profile, this.profile.sites) : this.profile.sites[0];
+          site = typeof given === 'string' ? findSite(this.profile, given) : multi ? await this.#deps.askForSite(this.profile, this.profile.sites) : this.profile.sites[0];
+          if (typeof given === 'string' && !site) throw new Error(`Agent ${this.profile.name} has no site ${oneLine(given, 100)}. Its sites: ${this.profile.sites.join(', ')}.`);
           const count = await this.refresh(site);
           const names = this.exposedNames;
           return {
@@ -411,12 +434,18 @@ export class PlainAgent {
     const { [SITE_ARG]: given, ...rest } = args;
     let site: string | undefined;
     try {
+      let siteNote: string | undefined;
       if (takesSite(this.profile)) {
         if (given !== undefined) {
-          if (typeof given !== 'string' || !exposed.sites.includes(given)) {
+          // A label, an alias or (for hostname sites) a hostname.
+          const found = typeof given === 'string' ? findSite(this.profile, given) : undefined;
+          if (!found || !exposed.sites.includes(found)) {
             throw new Error(`${exposed.upstream} is not offered on ${oneLine(String(given), 100)}. Sites that offer it: ${exposed.sites.join(', ')}.`);
           }
-          site = given;
+          site = found;
+        } else if (this.profile.defaultSite && exposed.sites.includes(this.profile.defaultSite)) {
+          site = this.profile.defaultSite;
+          siteNote = `the default site; pass ${SITE_ARG} for another`;
         } else {
           site = exposed.sites.length === 1 ? exposed.sites[0] : await this.#deps.askForSite(this.profile, exposed.sites);
         }
@@ -427,7 +456,7 @@ export class PlainAgent {
       // May sign in; refuses a sign-in that belongs to another site.
       await bridge.identify();
       const result = await bridge.plain!.callTool(exposed.upstream, rest, { signal });
-      return forwardResult(result, { agent: this.profile.name, tool: exposed.upstream, ...(site ? { site } : {}) });
+      return forwardResult(result, { agent: this.profile.name, tool: exposed.upstream, ...(site ? { site: siteText(this.profile, site) } : {}), ...(siteNote ? { siteNote } : {}) });
     } catch (err) {
       return this.#deps.errorResult(err, this.profile, site);
     }

@@ -422,6 +422,65 @@ With `"mcpMode": "plain"`, the bridge forwards an MCP server's own tools to the 
 - **Sites.** With several `sites`, each site's tools are listed separately (from its own server when the MCP URL contains `{site}`, else from the same server under that site's sign-in), and each tool takes a `bridge_site` argument whose values are the sites that offer it; when it is left out and several sites offer the tool, the user is asked. When sites define a tool differently, the first site's definition (in profile order) is used, and the others are left out of that tool's sites and logged. A server tool with its own `bridge_site` argument is not forwarded.
 - **A2A-only settings** (`streaming`, `targets`, `defaultTarget`, `metadata`, `siteMetadata`) are rejected in plain mode, a target cannot route to a plain agent, and the default agent must be an A2A agent.
 
+##### Named sites: several instances of one server
+
+When the same MCP server runs as several instances (stage and production, or one per region), give each its own name, URL and facets. The model routes by the facets; the user signs in to each instance once.
+
+```json
+{
+  "agents": {
+    "monitoring": {
+      "mcpMode": "plain",
+      "forwardedTools": { "prefix": "mon" },
+      "tags": ["observability"],
+      "sites": {
+        "stage": { "url": "https://monitoring-stage.example.com/api/mcp", "description": "Staging, all regions", "aliases": ["staging"], "tags": ["stage"] },
+        "prod-us": { "url": "https://monitoring-us.example.com/api/mcp", "description": "Production, US", "aliases": ["us"], "tags": ["prod"] },
+        "prod-eu": { "url": "https://monitoring-eu.example.com/api/mcp", "description": "Production, EU data residency", "aliases": ["eu"], "tags": ["prod"] }
+      },
+      "defaultSite": "prod-eu",
+      "instructions": "For monitoring questions, use the mon__ tools; name the region with bridge_site."
+    }
+  }
+}
+```
+
+- **Labels** (`stage`, `prod-us`) are 1-32 lowercase letters, digits and `-`. They are what `bridge_site` takes and what the user is asked to choose from, never URLs, so a tool argument can't send credentials anywhere new.
+- **`url`** is the site's MCP server (HTTPS, or http on loopback). A site without one uses the agent's own server (`mcpTools.url`, `url` or `cardUrl`), which then must not be per site (`{site}`).
+- **Facets:** `description` (up to 200 characters), `aliases` and `tags`, compared case-insensitively. `bridge_site` lists each site with its facets, and accepts an alias as well as a label. An alias may not repeat another site's label or alias.
+- **`defaultSite`** (a label or alias) takes calls that name no site, and the result says so. Without it, the user is asked.
+- **`auth`** per site overrides the agent's, for instances with their own client registration or API key. Each site has its own sign-in, stored as `<agent>@<label>.json`.
+- **`instructions`** (up to 500 characters) is your own note, added to the bridge's server instructions. Agent-level **`tags`** apply to all of the agent's sites, for [environments](#environments-which-agents-load-where).
+- Named sites are for plain MCP mode; A2A agents list sites as hostnames, as before. `siteIdentity` needs hostname sites.
+
+##### Environments: which agents load where
+
+A project or client environment should load only the agents and sites it uses: the rest then cost no context at all. Name environments in the profile:
+
+```json
+{
+  "agents": { "...": {} },
+  "environments": {
+    "default": "rovo",
+    "payments": "tag:prod, rovo",
+    "observability": "monitoring, !monitoring:stage"
+  }
+}
+```
+
+Each is a comma-separated list of selectors: `<agent>`, `<agent>:<site>` (label or alias), `tag:<tag>` (agent or site tags), and `!<selector>` to exclude after the inclusions. Two environment variables choose what loads:
+
+| `A2A_BRIDGE_ENABLED` | `A2A_BRIDGE_ENV` | What loads |
+| --- | --- | --- |
+| unset or `true` | unset | The `default` environment; without one, every agent |
+| unset or `true` | a name | That environment |
+| unset or `true` | an unknown name | Nothing (a typo should not load the wrong tools) |
+| `false`, or any other value | ignored | Nothing |
+
+The bridge's server instructions name the active environment and the others, so the model can say when a request may need another environment. Selectors that match nothing are logged at startup. If the default agent is inactive, the first active A2A agent becomes the default. The CLI (`login`, `logout`, `agents`) always sees every agent.
+
+**Where to set them.** Register the bridge once, at user level, and set the variables per project without touching that registration, where the client passes its environment on to MCP servers. In Claude Code it does: a project's `.claude/settings.json` (or `settings.local.json`) can say `{ "env": { "A2A_BRIDGE_ENV": "payments" } }`. Don't forward them with `${VAR}` in the registration, which only sees the shell Claude Code started from. Claude Desktop passes a server only its registration's `env`, so there the environment is set in `claude_desktop_config.json` and applies to every chat. Load each service either through the bridge or with its own connector, never both: the model would see two tool sets for it.
+
 #### Finding an agent from one URL
 
 With `url` instead of `cardUrl`, `endpoint` or `mcpTools`, the bridge works out the rest. It tries, in order:
@@ -563,6 +622,8 @@ Agents may create, edit and delete content with your permissions, and their answ
 | `A2A_BRIDGE_SESSIONS_FILE` | `<credentials dir>/_sessions.json` (saved conversations) |
 | `A2A_BRIDGE_SESSION_TITLES` | on. `0` saves no message text in saved conversations (see [Conversations](#conversations-and-task-lifecycle)) |
 | `A2A_BRIDGE_LOG_PAYLOADS` | off. `1` logs every JSON-RPC request (or MCP tool call) sent to an agent; see [Inspecting what is sent](#inspecting-what-is-sent) |
+| `A2A_BRIDGE_ENABLED` | `true`. `false` loads no agents (see [Environments](#environments-which-agents-load-where)) |
+| `A2A_BRIDGE_ENV` | `default` if the profile defines it, else every agent loads |
 | `A2A_BRIDGE_SECRET_*` | Secrets referenced by profiles |
 
 ### Inspecting what is sent

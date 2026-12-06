@@ -292,7 +292,7 @@ What needs a better flow is adding a site, which today means editing the profile
 
 ## Later: forwarding more than text
 
-Plain mode forwards text only: other content is dropped with a note, and only tool calls are forwarded. That was right for an experimental bridge to Rovo agents. As a general router it means some connectors can't be fully used through the bridge; a monitoring server's panel images and rendered views, for example, are lost. The router doesn't depend on this, so it is a separate track, planned in its own design note. The outline:
+Plain mode forwards text only: other content is dropped with a note, and only tool calls are forwarded. That was right for an experimental bridge to Rovo agents. As a general router it means some connectors can't be fully used through the bridge; a monitoring server's panel images and rendered views, for example, are lost. The router doesn't depend on this, so it is a separate track, planned in [its own design note](full-mcp-forwarding.md). The outline:
 
 1. **All content types in tool results:** images, audio, embedded resources (text and binary) and resource links, plus `structuredContent`. Text stays inside the `<agent-answer>` delimiters; binary content passes through with a MIME allowlist and per-item and per-result size bounds; in a fan-out, each item is labelled with its site. `outputSchema` is not forwarded, because a fan-out result can't match it; `structuredContent` is, keyed by site in a fan-out.
 2. **Flows during a call:** progress notifications, cancellation (`notifications/cancelled` upstream, not only an aborted request), log messages, and `tools/list_changed` from a site.
@@ -308,7 +308,7 @@ Plain mode forwards text only: other content is dropped with a note, and only to
 
 A message the bridge has no routing rule for can't be forwarded: it would not know which site it is for. So new MCP methods are added as they appear, each as a routing rule rather than an implementation. Single-site calls are close to transparent; only fan-out needs more than routing, as above.
 
-This needs the bridge's MCP client to read requests and notifications from a call's stream and answer them. The choice is between extending today's small client and moving to the SDK's client and server plumbing with the bridge's own `fetch` (HTTPS checks, no redirects on POST, size bounds); the separate note decides.
+This needs the bridge's MCP client to read requests and notifications from a call's stream and answer them. The choice is between extending today's small client and moving to the SDK's client and server plumbing with the bridge's own `fetch` (HTTPS checks, no redirects on POST, size bounds); [the forwarding note](full-mcp-forwarding.md) chooses the SDK client.
 
 ## Alternatives considered
 

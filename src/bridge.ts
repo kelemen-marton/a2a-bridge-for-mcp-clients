@@ -219,15 +219,41 @@ interface FoundAgent {
 }
 
 /**
+ * Public discovery results (agent cards, authorization server metadata) shared by the connections
+ * of all sites of an agent for `ttlMs`: N sites of one service fetch them once, not N times. Keyed
+ * by the fetch function too (tests pass their own); failures are not kept; callers get a copy.
+ */
+const discovered = new WeakMap<FetchFn, Map<string, { at: number; value: Promise<unknown> }>>();
+export async function sharedDiscovery<T>(fetchFn: FetchFn, key: string, ttlMs: number, load: () => Promise<T>, reload = false): Promise<T> {
+  let byKey = discovered.get(fetchFn);
+  if (!byKey) discovered.set(fetchFn, (byKey = new Map()));
+  const now = Date.now();
+  for (const [k, entry] of byKey) if (now - entry.at > ttlMs) byKey.delete(k);
+  // A refresh reads them again, and the new result serves the other sites too.
+  let entry = reload ? undefined : byKey.get(key);
+  if (!entry) {
+    const value = load();
+    const stored = { at: now, value };
+    byKey.set(key, stored);
+    value.catch(() => {
+      if (byKey.get(key) === stored) byKey.delete(key);
+    });
+    entry = stored;
+  }
+  return structuredClone((await entry.value) as T);
+}
+
+/**
  * The card and binding of a profile with `cardUrl` (fetched, as always) or
  * `url` (found along the fallback chain in discovery.ts). Profiles with
  * `endpoint` or `mcpTools` name their binding themselves.
  */
-async function findAgent(profile: AgentProfile, site: string | undefined, fetchFn: FetchFn): Promise<FoundAgent> {
+async function findAgent(profile: AgentProfile, site: string | undefined, fetchFn: FetchFn, ttlMs: number, reload: boolean): Promise<FoundAgent> {
   const label = `${profile.name}${site ? `@${site}` : ''}`;
   const options = { ...(site ? { site } : {}), fetchFn, log: (m: string) => log(`${label}: ${m}`), hook: siteIdentityHook(profile.siteIdentity) };
   if (profile.cardUrl) {
-    const card = await fetchAgentCard(profile.cardUrl, fetchFn);
+    const cardUrl = profile.cardUrl;
+    const card = await sharedDiscovery(fetchFn, `card ${cardUrl}`, ttlMs, () => fetchAgentCard(cardUrl, fetchFn), reload);
     if (profile.mcpTools || profile.endpoint) return { card, cardUrl: profile.cardUrl };
     const binding = await bindingFromCard(card, profile.cardUrl, options);
     if (!binding) throw new Error('Agent card does not advertise a JSON-RPC interface or the MCP tools binding');
@@ -259,12 +285,14 @@ export async function connect(
   fetchFn: FetchFn = fetch,
   env: NodeJS.ProcessEnv = process.env,
   site?: string,
+  /** Read the agent card and authorization server metadata again, not from the shared results. */
+  reload = false,
 ): Promise<Bridge> {
   if (site && !profile.sites.includes(site)) throw new Error(`Agent "${profile.name}" has no site ${site}`);
   const { mcpTools } = profile;
   // A named site with its own URL is an MCP server of its own: no card to find.
   const siteUrl = site ? profile.namedSites?.get(site)?.url : undefined;
-  const found: FoundAgent = siteUrl ? { card: {} } : await findAgent(profile, site, fetchFn);
+  const found: FoundAgent = siteUrl ? { card: {} } : await findAgent(profile, site, fetchFn, config.cardTtlMs, reload);
   const { card, cardUrl: publicCardUrl } = found;
   // A per-site endpoint ({site}/{cloudId}) is filled for this site. Over MCP tools, the endpoint is the MCP server.
   const endpoint: Endpoint = siteUrl
@@ -323,7 +351,9 @@ export async function connect(
             },
             hints,
           )
-        : await discoverAuthServer(endpoint.url, hints, fetchFn, auth.scopes);
+        : await sharedDiscovery(fetchFn, `as ${JSON.stringify([endpoint.url, hints, auth.scopes ?? null])}`, config.cardTtlMs, () =>
+            discoverAuthServer(endpoint.url, hints, fetchFn, auth.scopes), reload,
+          );
     if (site) await adoptSavedCredentials(config, profile, site, fetchFn);
     oauth = new OAuthSession(as, {
       store: new AuthStore(credentialsFile(config, profile.name, site)),

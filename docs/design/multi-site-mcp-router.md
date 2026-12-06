@@ -120,7 +120,7 @@ With several active sites, tools take a second argument, `bridge_sites`, except 
 
 ### Running and combining
 
-- The calls run in parallel, at most 4 at a time, each with the usual timeout and limits.
+- The calls run in parallel, at most 4 at a time per server origin, within one request timeout for the whole fan-out, with the usual limits.
 - Sites without a saved sign-in are signed in one at a time, never in parallel, so at most one browser window opens at once. With elicitation, the bridge first asks which of them to sign in to now; a site the user skips gets a section saying so, and the other sites still run.
 - The result has one section per site, in profile order, each in its own untrusted-content delimiters and labelled with the site:
 
@@ -302,7 +302,7 @@ What needs a better flow is adding a site, which today means editing the profile
 
 - Labels, aliases and tags come from the user's profile, never from a server or the model. The model chooses among them; it can't add to them.
 - Every existing invariant holds: HTTPS only, no redirects on POST, bounded responses, tokens bound per site, nothing logs a token, results delimited as untrusted.
-- Fan-out is bounded: at most 4 calls at a time, and at most 10 sites per call.
+- Fan-out is bounded: at most 4 calls at a time per server, at most 10 sites per call, and one request timeout in all.
 - No silent fallback from one site to another.
 
 ## Testing

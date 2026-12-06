@@ -205,6 +205,26 @@ export class SessionStore {
     });
   }
 
+  /**
+   * Several task updates in one read-modify-write: new states, and tasks the agent no longer knows.
+   * Used when many tasks are refreshed at once, instead of one locked rewrite per task.
+   */
+  async updateTasks(updates: Array<{ key: SessionKey; taskId: string } & ({ state: TaskState } | { lost: string })>): Promise<void> {
+    if (!updates.length) return;
+    await this.#change((sessions) => {
+      const now = this.#now();
+      for (const update of updates) {
+        const session = sessions.find((s) => sameKey(s, update.key) && s.tasks.some((t) => t.id === update.taskId));
+        if (!session) continue;
+        if ('lost' in update) session.lost = oneLine(update.lost, 200);
+        else {
+          setTask(session, update.taskId, update.state, now);
+          session.updatedAt = now;
+        }
+      }
+    });
+  }
+
   /** Marks the session of a task the agent no longer knows. */
   async markLost(key: SessionKey, taskId: string, reason: string): Promise<void> {
     await this.#change((sessions) => {

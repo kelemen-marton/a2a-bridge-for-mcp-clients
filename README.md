@@ -457,10 +457,10 @@ When the same MCP server runs as several instances (stage and production, or one
 
 With several sites, each tool also takes `bridge_sites`: a list of site labels or aliases, `tag:<tag>` (agent or site tags) or `all`. "Search the production sites" becomes `"bridge_sites": ["tag:prod"]`, which runs on prod-us and prod-eu but not on stage.
 
-- The calls run in parallel, at most 4 at a time and at most 10 sites per call, each with the usual timeout and limits.
+- The calls run in parallel, at most 4 at a time per server (sites on separate servers don't wait for each other) and at most 10 sites per call, with the usual limits. The whole fan-out takes at most one request timeout (`A2A_BRIDGE_REQUEST_TIMEOUT_MS`); a site still running then is reported as timed out.
 - **Any tool can run on several sites; writes are confirmed.** A tool the server marks `readOnlyHint: true` runs at once. Any other tool runs only after the user confirms ("Run create-annotation of mon on 3 sites: stage, prod-us, prod-eu?"); in a client that can't ask (no MCP elicitation) it is refused. `"fanOut": { "include": [...] }` lists tools that run without asking, for servers that don't mark their read-only tools; `"fanOut": { "exclude": [...] }` lists tools that never run on several sites (they get no `bridge_sites`); `"fanOut": false` turns it off for the agent.
 - Sites without a usable sign-in are signed in one at a time, so at most one browser window opens at once. If the client can ask, the user first confirms the sign-ins; skipped sites are reported as not run.
-- The result has one `<agent-answer site="...">` section per site, in profile order, sharing the usual size limit equally. A site that fails gets a section with its error; the result is an error only if no site answered.
+- The result has one `<agent-answer site="...">` section per site, in profile order, sharing the usual size limit: each gets an equal share, and what short answers leave unused goes to longer ones. A site that fails gets a section with its error; the result is an error only if no site answered.
 - `bridge_site` and `bridge_sites` can't be combined, and a selector that matches none of the sites offering the tool is refused before anything is sent. A failed call is never retried on another site.
 
 ##### Adding sites from the chat or the command line

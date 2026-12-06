@@ -236,6 +236,14 @@ describe('router: fan-out', () => {
     );
   });
 
+  it('shares the size equally, giving what short sections leave to the longer ones', async () => {
+    const { fairShares } = await import('../src/plain.ts');
+    assert.deepEqual(fairShares([10, 1000, 1000], 900), [10, 445, 445]);
+    assert.deepEqual(fairShares([10, 20, 30], 900), [10, 20, 30]);
+    assert.deepEqual(fairShares([10, 200, 1000], 600), [10, 200, 390]);
+    assert.deepEqual(fairShares([], 900), []);
+  });
+
   it('combines sections, shares the size, and is an error only when no site answered', async () => {
     const { combineResults } = await import('../src/plain.ts');
     const { MAX_ANSWER_CHARS } = await import('../src/format.ts');
@@ -251,12 +259,90 @@ describe('router: fan-out', () => {
     const [answer, meta] = (result.content as { text: string }[]).map((c) => c.text);
     assert.equal(result.isError, undefined);
     assert.match(answer!, /Ran on 3 sites \(all\): prod-us, prod-eu, stage\./);
-    assert.match(answer!, new RegExp(`\\[… ${MAX_ANSWER_CHARS - Math.floor(MAX_ANSWER_CHARS / 3)} more characters truncated\\]`));
+    // The short sections leave their unused share to the long one.
+    const shortBodies = '[the call failed] timed out'.length + '[not run] not signed in'.length;
+    assert.match(answer!, new RegExp(`\\[… ${shortBodies} more characters truncated\\]`));
     assert.match(answer!, /<agent-answer site="prod-eu">\n\[the call failed\] timed out\n<\/agent-answer>/);
     assert.match(answer!, /<agent-answer site="stage">\n\[not run\] not signed in/);
     assert.match(meta!, /^no answer from: prod-eu, stage$/m);
     const allFailed = combineResults([{ site: 'a', error: 'x' }, { site: 'b', skipped: 'y' }], { agent: 'mon', tool: 'q', selection: 'all', siteName: (s) => s });
     assert.equal(allFailed.isError, true);
+  });
+
+  it('checks and calls sites on separate servers side by side, within one time limit', async () => {
+    const { McpServer } = await import('@modelcontextprotocol/sdk/server/mcp.js');
+    const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+    const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
+    const { PlainAgent, SITES_ARG } = await import('../src/plain.ts');
+    const { loadConfig } = await import('../src/config.ts');
+    const { mkdtemp, rm } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+
+    const dir = await mkdtemp(join(tmpdir(), 'a2a-fanout-'));
+    const profile = named(three, { fanOut: { include: ['q'] } });
+    const tool = { name: 'q', inputSchema: { type: 'object' as const }, annotations: { readOnlyHint: true } };
+    let checking = 0;
+    let mostChecks = 0;
+    let listing = true;
+    const bridgeFor = (site: string) => ({
+      identify: async () => {
+        if (listing) return;
+        checking++;
+        mostChecks = Math.max(mostChecks, checking);
+        await new Promise((r) => setTimeout(r, 30));
+        checking--;
+      },
+      plain: {
+        tools: undefined,
+        listTools: async () => [tool],
+        // prod-eu never answers: the fan-out's time limit ends it.
+        callTool: (_name: string, _args: unknown, { signal }: { signal?: AbortSignal } = {}) =>
+          site === 'prod-eu'
+            ? new Promise((_, reject) => signal?.addEventListener('abort', () => reject(signal.reason)))
+            : Promise.resolve({ content: [{ type: 'text' as const, text: `from ${site}` }] }),
+      },
+    });
+    const server = new McpServer({ name: 't', version: '0' });
+    const agent = new PlainAgent(profile, {
+      server,
+      config: loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: dir, A2A_BRIDGE_REQUEST_TIMEOUT_MS: '300' }),
+      getBridge: async (_p, site) => bridgeFor(site!) as never,
+      askForSite: async () => 'stage',
+      errorResult: (err) => ({ content: [{ type: 'text', text: String(err) }], isError: true }),
+      confirm: async () => true,
+    });
+    await agent.start({ listInBackground: false });
+    for (const site of ['stage', 'prod-us', 'prod-eu']) await agent.refresh(site);
+    listing = false;
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'c', version: '0' });
+    await Promise.all([server.connect(st), client.connect(ct)]);
+    const started = Date.now();
+    const result = (await client.callTool({ name: 'mon__q', arguments: { [SITES_ARG]: ['all'] } })) as { content: { text: string }[]; isError?: boolean };
+    const text = result.content[0]!.text;
+    assert.equal(mostChecks, 3, 'sign-ins of the three servers are checked at once');
+    assert.ok(Date.now() - started < 2_000);
+    assert.match(text, /<agent-answer site="stage">\nfrom stage/);
+    assert.match(text, /<agent-answer site="prod-us">\nfrom prod-us/);
+    assert.match(text, /<agent-answer site="prod-eu">\n\[the call failed\] timed out: no answer within the fan-out's time limit/);
+    assert.equal(result.isError, undefined);
+    await client.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('describes each site in bridge_site only for a few sites, else points to the instructions', async () => {
+    const { exposedSchema, INLINE_SITE_FACETS } = await import('../src/plain.ts');
+    const many = named({
+      ...three,
+      dev: { url: 'https://dev.example.com/mcp', description: 'Development' },
+    });
+    const exposed: Exposed = { name: 'mon__q', upstream: 'q', tool: { name: 'q', inputSchema: { type: 'object' } }, sites: [...many.sites] };
+    assert.ok(many.sites.length > INLINE_SITE_FACETS);
+    const arg = (exposedSchema(many, exposed)['properties'] as Record<string, { description: string; enum: string[] }>)[SITE_ARG]!;
+    assert.deepEqual(arg.enum, ['stage', 'prod-us', 'prod-eu', 'dev']);
+    assert.doesNotMatch(arg.description, /Production, EU/);
+    assert.match(arg.description, /The server instructions describe each site of mon; sites that offer this tool: stage, prod-us, prod-eu, dev\./);
   });
 
   it('signs in to sites without a sign-in one at a time after asking, and reports skipped ones', async () => {

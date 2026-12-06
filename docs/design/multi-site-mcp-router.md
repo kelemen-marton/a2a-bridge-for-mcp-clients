@@ -208,17 +208,28 @@ MCP lets a server send instructions, which clients add to the model's context. T
 
 Nobody has to run a terminal command to sign in. Today a sign-in starts on the first call that needs it (or `<prefix>__connect`): the bridge opens the site's sign-in page in the browser, and the token is saved for that site. That stays.
 
-What needs a better flow is adding a site, which today means editing the profile file.
+What needs a better flow is adding a site, which today means editing the profile file. Both ways below are part of the first implementation, and they combine: an administrator ships the agents and the usual sites, and each user adds or removes sites from the chat.
 
 1. **An administrator ships the profile.** For an organisation, the agents, sites, facets and tags are the same for everyone. One profile file is written once and distributed with the user's other configuration (or packaged with the bridge in a plugin or desktop extension). Users then only sign in to each site, in the browser, the first time they use it.
-2. **`add_site`, confirmed by the user.** A bridge tool that adds a named site to an existing plain-mode agent of the user's profile: label, URL, description, aliases, tags. The model fills it from the user's request ("add our EU monitoring at https://..."). The bridge then:
-   - checks the URL (HTTPS, a public host) and that the label and aliases are free;
+2. **`add_site` from the chat, confirmed by the user.** A bridge tool that adds a named site to an existing plain-mode agent: label, URL, description, aliases, tags. The model fills it from the user's request ("add our EU monitoring at https://..."). The bridge then:
+   - checks the URL (HTTPS, a public host) and that the label and aliases are free in that agent, the administrator's sites included;
    - asks the user with elicitation, showing exactly what will be written: "Add site prod-eu, https://monitoring-eu.example.com/api/mcp, to agent mon?";
-   - writes the profile file only if the user accepts, then lists the site's tools, which opens the browser sign-in.
+   - writes the site only if the user accepts, then lists the site's tools, which opens the browser sign-in;
+   - announces the changed tool list (`notifications/tools/list_changed`), so the new site appears in `bridge_site` without a restart.
+3. **`remove_site` from the chat**, with the same confirmation, removes a site the user added and its saved sign-in.
 
-   Without elicitation, `add_site` is not offered: a model must not change where the user signs in without the user seeing it. It can't add agents, change auth settings or set secrets; those stay in the file.
-3. **`remove_site`**, with the same confirmation, removes a named site and its saved sign-in.
-4. **The CLI** keeps `login`, `logout` and `agents` for those who prefer a terminal, but no flow requires it.
+**Where chat-added sites live.** Not in the administrator's profile file, which may be shared, read-only or replaced by the next update. The bridge keeps them in its own file, `<configDir>/user-sites.json` (owner-only permissions, like the credentials), keyed by agent, and merges them into the profile at startup:
+
+- a user site can't replace or shadow an administrator's site: same label or alias is refused;
+- an administrator's site can't be removed from the chat. `remove_site` on one says so and offers what the user can do: sign out of it (its saved sign-in is deleted), or hide it in this environment with `A2A_BRIDGE_ACTIVATE` (`!mon:stage`);
+- an agent the administrator removes takes its user sites with it: they stay in the file but are ignored, with a note on stderr;
+- an administrator can turn chat-added sites off for an agent with `"userSites": false`, for example where every instance must be approved centrally.
+
+**What the chat can't change.** `add_site` and `remove_site` can't add or remove agents, change auth settings (client IDs, scopes, API keys) or set secrets; those stay in the profile file and `A2A_BRIDGE_SECRET_*` variables. A user site uses its agent's auth settings.
+
+**Without elicitation**, neither tool is offered: a model must not change where the user signs in without the user seeing it. In such clients the user edits `user-sites.json` or the profile file.
+
+4. **The CLI** keeps `login`, `logout` and `agents`, and gains `sites add` and `sites remove` with the same checks, for those who prefer a terminal and for scripted setups. No flow requires it.
 
 ## Trust and limits
 
@@ -236,7 +247,7 @@ What needs a better flow is adding a site, which today means editing the profile
   - fan-out guard: no question for `readOnlyHint: true` or `fanOut.include`; a question otherwise, run on accept, refused on decline or without elicitation; no `bridge_sites` with `fanOut.exclude` or `false`;
   - `bridge_sites` expansion for labels, aliases, `tag:` and `all`; the errors for an unknown selector and for both arguments set;
   - combined results: sections, errors per site, `isError` only when all fail, the size share, a site without a sign-in;
-  - `add_site` and `remove_site`: checks, the confirmation, the file written only on accept, not offered without elicitation;
+  - `add_site` and `remove_site`: checks, the confirmation, `user-sites.json` written only on accept and with owner-only permissions, collisions with administrator sites, refusing to remove an administrator site, `userSites: false`, `tools/list_changed` sent, not offered without elicitation;
   - sequential sign-in during a fan-out, with sites skipped by the user;
   - `A2A_BRIDGE_ACTIVATE` parsing and matching: agent, `agent:site`, `tag:`, `!`, unknown selectors; an inactive default agent.
 - Integration test: three fixture MCP servers as stage, prod-us and prod-eu of one agent, through a real MCP client:
@@ -244,6 +255,17 @@ What needs a better flow is adding a site, which today means editing the profile
   - a fan-out with `tag:prod`;
   - one site failing during a fan-out;
   - activation that hides stage, so its tools and sign-in never load.
+
+## Later: forwarding more than text
+
+Plain mode forwards text only: other content is dropped with a note, and only tool calls are forwarded. That was right for an experimental bridge to Rovo agents. As a general router it means some connectors can't be fully used through the bridge; a monitoring server's panel images and rendered views, for example, are lost. The router doesn't depend on this, so it is a separate track, planned in its own design note. The outline:
+
+1. **All content types in tool results:** images, audio, embedded resources (text and binary) and resource links, plus `structuredContent`. Text stays inside the `<agent-answer>` delimiters; binary content passes through with a MIME allowlist and per-item and per-result size bounds; in a fan-out, each item is labelled with its site. `outputSchema` is not forwarded, because a fan-out result can't match it; `structuredContent` is, keyed by site in a fan-out.
+2. **Flows during a call:** progress notifications, cancellation (`notifications/cancelled` upstream, not only an aborted request), log messages, and `tools/list_changed` from a site.
+3. **Requests from a site to the client during a call:** elicitation (form and URL mode) and sampling, relayed only when the client supports them, labelled with the agent and site that asks, and opt-in per agent for sampling. Roots are not relayed: a remote server has no use for the user's local folders.
+4. **The other primitives:** resources (list, read, templates, subscriptions), prompts and completions, with names and URIs namespaced per agent and site, so that resource links in results keep working. This is also what interactive UI resources (MCP Apps) need.
+
+Steps 2 and 3 need the bridge's MCP client to read requests and notifications from a call's stream and answer them, and to declare matching capabilities to the server. The choice there is between extending today's small client and moving to the SDK's client with the bridge's own `fetch` (HTTPS checks, no redirects on POST, size bounds); the separate note decides.
 
 ## Alternatives considered
 
@@ -262,4 +284,6 @@ What needs a better flow is adding a site, which today means editing the profile
 - `defaultSite`: the site for calls that name none.
 - `instructions`: a short user-written note per agent, added to the bridge's server instructions.
 - `fanOut`: `false`, or `{ include? | exclude? }`: which tools fan out without asking, or never. Only with `"mcpMode": "plain"`.
+- `userSites`: `false` to refuse sites added from the chat or the CLI for this agent. Default `true`.
+- `<configDir>/user-sites.json`: sites the user added, merged into the profile.
 - `A2A_BRIDGE_ACTIVATE`: selectors for the agents and sites active in this environment.

@@ -246,7 +246,7 @@ Profiles live in `~/.config/a2a-bridge-for-mcp-clients/agents.json`. Use `A2A_BR
 | `mcpTools` | Instead of `cardUrl` and `endpoint`: reach the agent through a remote MCP server whose tools implement the A2A methods (or, in plain mode, its own tools). `{ url, toolPrefix?, toolSuffix?, tools?, version? }`; the URL may contain `{site}`, filled per site, and with `siteIdentity` `{cloudId}`. See [Agents reachable as MCP tools](#agents-reachable-as-mcp-tools). |
 | `mcpMode` | For agents behind an MCP server: `"a2a"` (the default) runs A2A over its tools; `"plain"` forwards its own tools instead. See [Plain MCP mode](#plain-mcp-mode). |
 | `forwardedTools` | With `"mcpMode": "plain"`: `{ include?, exclude?, prefix? }`, which tools are forwarded and under what prefix. |
-| `relay` | With `"mcpMode": "plain"`: `{ sampling }`, `true` to pass the sites' sampling requests on to the client. Off by default. |
+| `relay` | With `"mcpMode": "plain"`: `{ sampling, resources, prompts }`. `sampling` passes the sites' sampling requests on to the client; `resources` forwards the sites' resources and resource templates; `prompts` forwards their prompts. Each is off by default. |
 | `forwardedContent` | With `"mcpMode": "plain"`: `{ mimeTypes }`, image, audio and file types forwarded in results besides the built-in list. Never `text/html` or `image/svg+xml`. |
 | `streaming` | Overrides the card's streaming capability. |
 | `auth` | Defaults to `{ "type": "oauth" }` (discovery + dynamic client registration). Options: `oauth` with optional `clientId`/`clientSecretEnv` (pre-registered client), `authorizationEndpoint` + `tokenEndpoint` (skips discovery), `scopes`, `issuer`, `resource`, `authorizeParams`, `redirectUri` (see [Callback URLs](#callback-urls)); `header` (`name` + `valueEnv`); `none`. |
@@ -423,7 +423,7 @@ With `"mcpMode": "plain"`, the bridge forwards an MCP server's own tools to the 
   - images and audio of the types `image/png`, `image/jpeg`, `image/gif`, `image/webp`, `audio/wav`, `audio/mpeg`, `audio/ogg` and `audio/webm`, and embedded files of those types or `application/pdf`; `forwardedContent.mimeTypes` adds types, never `text/html` or `image/svg+xml`, which can carry script;
   - embedded text, cleaned like answer text;
   - at most 4 MiB per item and 8 MiB per result (decoded);
-  - resource links, as a line of text (resources aren't forwarded yet).
+  - resource links, as a line of text, or as links the client can read when the agent forwards resources.
 
   Structured content is forwarded as it is, up to 1 MiB, and also shown as JSON text when there is no text. A tool's output schema is forwarded only when the tool can't [fan out](#calling-several-sites-at-once). Whatever is left out is named, with the reason, in a separate block. A tool error stays an error.
 - **During a call.** These pass through as they would with a direct connection:
@@ -437,6 +437,11 @@ With `"mcpMode": "plain"`, the bridge forwards an MCP server's own tools to the 
   Sites are told the bridge supports only what the client supports, and never roots. A site's question outside a call is refused. In a fan-out, the sites' questions are asked one at a time.
 
   A fan-out reports its own progress: how many sites have finished, plus each running site's share where it reports one, out of the number of sites.
+- **Resources and prompts.** Only for agents that opt in with `"relay": { "resources": true, "prompts": true }`; otherwise the client sees neither.
+  - **Resources** and resource templates are listed under `a2a-bridge://<agent>/<site>/<site URI>` (`_` for an agent without sites), with each description prefixed with its site. Reading one goes to that site only. Text is cleaned and bounded like answer text, binary contents follow the same types and sizes as tool results, and `text/html` and `image/svg+xml` are never forwarded. Subscriptions go to the site, and its updates come back under the bridge's URI. Resource links and embedded resources in tool results use the same URIs. Listing never opens a browser: a site that isn't signed in is left out until its tools are connected.
+  - **Prompts** are named `<prefix>__<name>`. For an agent with several sites, each prompt takes a `bridge_site` argument; when it is left out, the default site is used, or the only site that offers the prompt, or the user is asked. The prompt's messages are passed on as they are: the user chose the prompt.
+  - **Completions** of prompt arguments and template variables go to the site the prompt or URI names. `bridge_site` itself completes to the sites that offer the prompt. When the site isn't known yet, nothing is completed.
+  - Interactive views (MCP Apps, `ui://` resources) aren't forwarded yet.
 - **Sign-in and startup.** At startup the bridge shows the last tool list it saw (cached under `<credentials dir>/plain-tools/`, names and schemas only) and refreshes it in the background with saved or refreshable credentials only. Until an agent's tools are listed, a `<prefix>__connect` tool signs in (which may open a browser) and lists them. The client is told when the list changes.
 - **Sites.** With several `sites`, each site's tools are listed separately (from its own server when the MCP URL contains `{site}`, else from the same server under that site's sign-in), and each tool takes a `bridge_site` argument whose values are the sites that offer it; when it is left out and several sites offer the tool, the user is asked. When sites define a tool differently, the first site's definition (in profile order) is used, and the others are left out of that tool's sites and logged. A server tool with its own `bridge_site` argument is not forwarded.
 - **A2A-only settings** (`streaming`, `targets`, `defaultTarget`, `metadata`, `siteMetadata`) are rejected in plain mode, a target cannot route to a plain agent, and the default agent must be an A2A agent.

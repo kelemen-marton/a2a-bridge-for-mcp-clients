@@ -22,7 +22,11 @@ import {
   ErrorCode,
   LoggingMessageNotificationSchema,
   McpError,
+  PromptListChangedNotificationSchema,
+  ResourceListChangedNotificationSchema,
+  ResourceUpdatedNotificationSchema,
   ToolListChangedNotificationSchema,
+  type ServerCapabilities,
   type CallToolResult,
   type ClientCapabilities,
   type CreateMessageRequest,
@@ -50,12 +54,27 @@ import { currentTrace, traceparent } from './trace.ts';
  * content and the text. Other responses are read up to MAX_RESPONSE_BYTES.
  */
 export const MAX_TOOL_RESULT_BYTES = 16 * 1024 * 1024;
+/** Requests whose results may carry images and files, read up to MAX_TOOL_RESULT_BYTES. */
+const LARGE_RESULTS = new Set(['tools/call', 'resources/read', 'prompts/get']);
 /** Pages of tools/list read at most. */
 const MAX_TOOL_PAGES = 20;
 /** Tools read at most. */
 const MAX_TOOLS = 2_000;
 /** JSON-RPC methods that are safe to send again after a network error or 502-504. */
-const SAFE_METHODS = new Set(['initialize', 'ping', 'tools/list', 'logging/setLevel']);
+const SAFE_METHODS = new Set([
+  'initialize',
+  'ping',
+  'tools/list',
+  'logging/setLevel',
+  'resources/list',
+  'resources/templates/list',
+  'resources/read',
+  'resources/subscribe',
+  'resources/unsubscribe',
+  'prompts/list',
+  'prompts/get',
+  'completion/complete',
+]);
 
 export interface PlainClientOptions {
   fetchFn?: FetchFn;
@@ -73,6 +92,12 @@ export interface PlainClientOptions {
 export interface PlainClientEvents {
   /** The site's tool list changed. */
   toolsChanged?: () => void;
+  /** The site's resource or resource template list changed. */
+  resourcesChanged?: () => void;
+  /** A resource the bridge subscribed to changed (its URI as the site names it). */
+  resourceUpdated?: (uri: string) => void;
+  /** The site's prompt list changed. */
+  promptsChanged?: () => void;
   /** A log message from the site. */
   log?: (params: LoggingMessageNotification['params']) => void;
   /**
@@ -184,7 +209,7 @@ export function siteFetch(
     }
     if (!res.body) return res;
     // A tool call's result may carry images and files; everything else is held to the usual bound.
-    const max = rpc === 'tools/call' ? MAX_TOOL_RESULT_BYTES : MAX_RESPONSE_BYTES;
+    const max = rpc && LARGE_RESULTS.has(rpc) ? MAX_TOOL_RESULT_BYTES : MAX_RESPONSE_BYTES;
     const stream = res.headers.get('content-type')?.includes('text/event-stream');
     const declared = Number(res.headers.get('content-length'));
     if (!stream && Number.isFinite(declared) && declared > max) {
@@ -341,6 +366,19 @@ export class PlainMcpClient {
     }
   }
 
+  /** What the site's server supports (starts a session if there is none). */
+  async serverCapabilities(): Promise<ServerCapabilities> {
+    return this.#inSession(async (client) => client.getServerCapabilities() ?? {});
+  }
+
+  /**
+   * Runs one request that is safe to repeat (lists, reads, prompts, completions, subscriptions) in the
+   * current session, starting a new one once if the site dropped ours.
+   */
+  async use<T>(fn: (client: Client, timeout: { timeout: number }) => Promise<T>): Promise<T> {
+    return this.#inSession((client) => fn(client, { timeout: this.#timeoutMs }));
+  }
+
   /** Ends the session and the standing stream. */
   async close(): Promise<void> {
     this.#closed = true;
@@ -362,6 +400,9 @@ export class PlainMcpClient {
     // The SDK reports a failed standing stream here; the next call starts again if needed.
     client.onerror = (err) => log(`${this.#label}: ${oneLine(err.message, 300)}`);
     client.setNotificationHandler(ToolListChangedNotificationSchema, () => this.#events.toolsChanged?.());
+    client.setNotificationHandler(ResourceListChangedNotificationSchema, () => this.#events.resourcesChanged?.());
+    client.setNotificationHandler(ResourceUpdatedNotificationSchema, (n) => this.#events.resourceUpdated?.(n.params.uri));
+    client.setNotificationHandler(PromptListChangedNotificationSchema, () => this.#events.promptsChanged?.());
     client.setNotificationHandler(LoggingMessageNotificationSchema, (n) => this.#events.log?.(n.params));
     const transport = new StreamableHTTPClientTransport(new URL(this.endpoint.url), {
       fetch: this.#fetch,

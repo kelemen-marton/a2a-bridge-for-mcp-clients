@@ -30,6 +30,7 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import type { Bridge } from './bridge.ts';
+import { bridgedUri } from './bridged-uri.ts';
 import type { Config } from './config.ts';
 import { cleanUntrusted, MAX_ANSWER_CHARS, untrustedText, wrapUntrustedParts } from './format.ts';
 import { errorMessage } from './http.ts';
@@ -341,7 +342,22 @@ export type SiteOutcome = { site: string; result: CallToolResult } | { site: str
  */
 export function combineResults(
   outcomes: SiteOutcome[],
-  { agent, tool, selection, siteName, mimeTypes = [] }: { agent: string; tool: string; selection: string; siteName: (site: string) => string; mimeTypes?: readonly string[] },
+  {
+    agent,
+    tool,
+    selection,
+    siteName,
+    mimeTypes = [],
+    bridgeUri,
+  }: {
+    agent: string;
+    tool: string;
+    selection: string;
+    siteName: (site: string) => string;
+    mimeTypes?: readonly string[];
+    /** Rewrites a site's resource URIs to the bridge's (when the agent forwards resources). */
+    bridgeUri?: (site: string, uri: string) => string;
+  },
 ): CallToolResult {
   const n = Math.max(1, outcomes.length);
   const bodies: Part[][] = [];
@@ -351,7 +367,12 @@ export function combineResults(
   for (const outcome of outcomes) {
     let body: Part[];
     if ('result' in outcome) {
-      const { parts, leftOut } = forwardedParts(outcome.result, { mimeTypes, maxBytes: MAX_RESULT_BYTES / n, maxChars: MAX_ANSWER_CHARS / n });
+      const { parts, leftOut } = forwardedParts(outcome.result, {
+        mimeTypes,
+        maxBytes: MAX_RESULT_BYTES / n,
+        maxChars: MAX_ANSWER_CHARS / n,
+        bridgeUri: bridgeUri ? (uri) => bridgeUri(outcome.site, uri) : undefined,
+      });
       const kept = keptStructured(outcome.result, MAX_STRUCTURED_BYTES / n);
       if (kept.value !== undefined) structured[outcome.site] = kept.value;
       if (kept.leftOut) leftOut.push(kept.leftOut);
@@ -512,7 +533,7 @@ export function forwardsType(mime: string, allowlist: readonly string[], added: 
  */
 function forwardedParts(
   result: CallToolResult,
-  { mimeTypes, maxBytes, maxChars }: { mimeTypes: readonly string[]; maxBytes: number; maxChars: number },
+  { mimeTypes, maxBytes, maxChars, bridgeUri }: { mimeTypes: readonly string[]; maxBytes: number; maxChars: number; bridgeUri?: ((uri: string) => string) | undefined },
 ): { parts: Part[]; leftOut: string[] } {
   const parts: Part[] = [];
   const dropped = new Map<string, { word: string; reason: string; count: number }>();
@@ -555,17 +576,29 @@ function forwardedParts(
           else {
             const text = untrustedText(resource.text, Math.max(0, textChars));
             textChars -= text.length;
-            if (fits(Buffer.byteLength(text), word)) parts.push({ ...item, resource: { ...resource, text } });
+            if (fits(Buffer.byteLength(text), word)) parts.push({ ...item, resource: { ...resource, text, ...(bridgeUri ? { uri: bridgeUri(resource.uri) } : {}) } });
           }
         } else if ('blob' in resource && typeof resource.blob === 'string') {
           if (!forwardsType(mime, FORWARDED_FILE_TYPES, mimeTypes)) leave(word, `type ${oneLine(mime || 'not given', 60)}`);
-          else if (fits(decodedBytes(resource.blob), word)) parts.push(item);
+          else if (fits(decodedBytes(resource.blob), word)) parts.push(bridgeUri ? { ...item, resource: { ...resource, uri: bridgeUri(resource.uri) } } : item);
         } else leave(word, 'neither text nor data');
         break;
       }
       case 'resource_link':
-        // Not readable through the bridge yet (resources are not forwarded), so shown as a line of text.
-        parts.push(`[resource link] ${oneLine(item.name, 200)}: ${oneLine(item.uri, 1000)}${item.mimeType ? ` (${oneLine(item.mimeType, 100)})` : ''}`);
+        if (bridgeUri) {
+          // Readable through the bridge: a link the client can follow, with the bridge's URI.
+          parts.push({
+            type: 'resource_link',
+            uri: bridgeUri(item.uri),
+            name: oneLine(cleanUntrusted(item.name), 200),
+            ...(item.title ? { title: oneLine(cleanUntrusted(item.title), 200) } : {}),
+            ...(item.description ? { description: oneLine(cleanUntrusted(item.description), 1000) } : {}),
+            ...(item.mimeType ? { mimeType: oneLine(item.mimeType, 100) } : {}),
+          });
+        } else {
+          // Not readable through the bridge (the agent doesn't forward resources), so shown as a line of text.
+          parts.push(`[resource link] ${oneLine(item.name, 200)}: ${oneLine(item.uri, 1000)}${item.mimeType ? ` (${oneLine(item.mimeType, 100)})` : ''}`);
+        }
         break;
       default:
         leave(word, 'not a content type the bridge forwards');
@@ -609,9 +642,20 @@ export function forwardResult(
     siteNote,
     mimeTypes = [],
     outputSchema = false,
-  }: { agent: string; tool: string; site?: string; siteNote?: string; mimeTypes?: readonly string[]; /** The client was given the tool's output schema. */ outputSchema?: boolean },
+    bridgeUri,
+  }: {
+    agent: string;
+    tool: string;
+    site?: string;
+    siteNote?: string;
+    mimeTypes?: readonly string[];
+    /** The client was given the tool's output schema. */
+    outputSchema?: boolean;
+    /** Rewrites the site's resource URIs to the bridge's (when the agent forwards resources). */
+    bridgeUri?: ((uri: string) => string) | undefined;
+  },
 ): CallToolResult {
-  const { parts, leftOut } = forwardedParts(result, { mimeTypes, maxBytes: MAX_RESULT_BYTES, maxChars: MAX_ANSWER_CHARS });
+  const { parts, leftOut } = forwardedParts(result, { mimeTypes, maxBytes: MAX_RESULT_BYTES, maxChars: MAX_ANSWER_CHARS, bridgeUri });
   const kept = keptStructured(result, MAX_STRUCTURED_BYTES);
   if (kept.leftOut) leftOut.push(kept.leftOut);
   // The client relies on structured content for a tool with an output schema; without it, the result is an error.
@@ -658,6 +702,11 @@ export interface PlainDeps {
   logLevel?(): LoggingLevel | undefined;
   /** What the MCP client supports (known once it has connected). */
   clientCapabilities?(): ClientCapabilities | undefined;
+  /** A site's resources or prompts changed (forwarded with `relay`). */
+  resourcesChanged?(): void;
+  promptsChanged?(): void;
+  /** A subscribed resource changed: its URI as the client knows it. */
+  resourceUpdated?(uri: string): void;
 }
 
 /** A tool call's context from the MCP client: its signal, progress token and notification channel. */
@@ -900,11 +949,32 @@ export class PlainAgent {
         toolsChanged: () => this.#toolsChanged(site),
         log: (params) => this.#log(site, params),
         capabilities: () => siteCapabilities(this.#deps.clientCapabilities?.(), this.profile),
+        ...(this.profile.relay?.resources
+          ? { resourcesChanged: () => this.#deps.resourcesChanged?.(), resourceUpdated: (uri: string) => this.#deps.resourceUpdated?.(bridgedUri(this.profile.name, site, uri)) }
+          : {}),
+        ...(this.profile.relay?.prompts ? { promptsChanged: () => this.#deps.promptsChanged?.() } : {}),
       });
       const level = this.#deps.logLevel?.();
       if (level) void client.setLoggingLevel(level).catch(() => undefined);
     }
     return bridge;
+  }
+
+  /** The sites, in profile order (undefined for an agent without sites). */
+  get sites(): (string | undefined)[] {
+    return this.#sites;
+  }
+
+  /**
+   * A site's MCP client, checked to be signed in to that site. Without `signIn`, a site without a usable
+   * sign-in throws SignInRequiredError instead of opening a browser (for lists the client asks for itself).
+   */
+  async siteClient(site: string | undefined, { signIn }: { signIn: boolean }): Promise<PlainMcpClient> {
+    const bridge = await this.#bridge(site);
+    if (signIn) await bridge.identify();
+    else await withoutSignIn(() => bridge.identify());
+    if (!bridge.plain) throw new Error(`${this.profile.name}: not in plain MCP mode`);
+    return bridge.plain;
   }
 
   /** Where a site's requests during a call go: the MCP client, labelled with this agent and the site. */
@@ -981,10 +1051,12 @@ export class PlainAgent {
     this.#sync();
   }
 
-  /** The connect tool names the sites, so it is made again when they change. */
+  /** The connect tool names the sites, so it is made again when they change; forwarded resources and prompts change with them. */
   #resetConnect(): void {
     this.#connect?.remove();
     this.#connect = undefined;
+    if (this.profile.relay?.resources) this.#deps.resourcesChanged?.();
+    if (this.profile.relay?.prompts) this.#deps.promptsChanged?.();
   }
 
   #cache(site: string | undefined): PrivateJsonFile<CachedList> {
@@ -1133,6 +1205,7 @@ export class PlainAgent {
         ...(siteNote ? { siteNote } : {}),
         mimeTypes: this.profile.forwardedContent?.mimeTypes ?? [],
         outputSchema: forwardsOutputSchema(this.profile, exposed),
+        bridgeUri: this.profile.relay?.resources ? (uri: string) => bridgedUri(this.profile.name, site, uri) : undefined,
       });
     } catch (err) {
       return this.#deps.errorResult(err, this.profile, site);
@@ -1239,7 +1312,10 @@ export class PlainAgent {
     for (const outcome of results) outcomes.set(outcome.site, outcome);
     return combineResults(
       sites.map((s) => outcomes.get(s)!),
-      { agent: profile.name, tool: exposed.upstream, selection: label, siteName: (s) => siteText(profile, s), mimeTypes: profile.forwardedContent?.mimeTypes ?? [] },
+      { agent: profile.name, tool: exposed.upstream, selection: label, siteName: (s) => siteText(profile, s),
+        mimeTypes: profile.forwardedContent?.mimeTypes ?? [],
+        ...(profile.relay?.resources ? { bridgeUri: (s: string, uri: string) => bridgedUri(profile.name, s, uri) } : {}),
+      },
     );
   }
 }

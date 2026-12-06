@@ -277,6 +277,10 @@ const RelaySchema = z
   .object({
     /** Pass the sites' sampling requests (asking the client's model) on to the client. */
     sampling: z.boolean().optional(),
+    /** Forward the sites' resources and resource templates (with completions for templates). */
+    resources: z.boolean().optional(),
+    /** Forward the sites' prompts (with completions for their arguments). */
+    prompts: z.boolean().optional(),
   })
   .strict();
 
@@ -474,7 +478,7 @@ export interface AgentProfile {
   /** Plain MCP mode's additions to the forwarded content types. */
   forwardedContent?: { mimeTypes: string[] };
   /** Plain MCP mode's opt-in relays. */
-  relay?: { sampling?: boolean };
+  relay?: { sampling?: boolean; resources?: boolean; prompts?: boolean };
   streaming?: boolean;
   auth: AuthConfig;
   quirks: { streamDeltasWithoutAppend?: boolean };

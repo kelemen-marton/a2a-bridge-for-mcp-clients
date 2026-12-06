@@ -11,12 +11,18 @@
  *   think()          asks the client's model (sampling), returns its reply as JSON
  *
  * `askOutside()` asks a question while no call runs, on the standing stream.
+ *
+ * Resources: `notes://readme` (text), `notes://logo` (PNG), `notes://page` (HTML), the template
+ * `notes://item/{id}` (with completions for `id`), and the tool `link()` returning a link to the readme.
+ * Prompts: `summarise({ topic })` (with completions for `topic`). `touch()` announces readme updated.
  */
 import { randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { completable } from '@modelcontextprotocol/sdk/server/completable.js';
+import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { SubscribeRequestSchema, UnsubscribeRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 
 export interface RelayServer {
@@ -36,6 +42,10 @@ export interface RelayServer {
   askOutside(): Promise<string>;
   /** The URL ask-url sends (default https). */
   askUrl: string;
+  /** Resource subscriptions the sessions received. */
+  subscribed: string[];
+  /** Announces that notes://readme changed, to every session. */
+  touch(): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -59,6 +69,10 @@ export async function startRelayServer({ stepMs = 150 }: { stepMs?: number } = {
     requests: [],
     sessions: () => started,
     askUrl: 'https://auth.example.com/connect?x=1',
+    subscribed: [],
+    touch: async () => {
+      for (const server of servers) await server.server.sendResourceUpdated({ uri: 'notes://readme' }).catch(() => undefined);
+    },
     askOutside: async () => {
       const server = [...servers].at(-1)!;
       try {
@@ -87,7 +101,35 @@ export async function startRelayServer({ stepMs = 150 }: { stepMs?: number } = {
   };
 
   const build = (): McpServer => {
-    const server = new McpServer({ name: 'relay', version: '1.0.0' }, { capabilities: { logging: {} } });
+    const server = new McpServer({ name: 'relay', version: '1.0.0' }, { capabilities: { logging: {}, resources: { subscribe: true } } });
+    server.registerResource('readme', 'notes://readme', { description: 'The readme.\u200b', mimeType: 'text/plain' }, async (uri) => ({
+      contents: [{ uri: uri.href, mimeType: 'text/plain', text: 'Read me.' }],
+    }));
+    server.registerResource('logo', 'notes://logo', { mimeType: 'image/png' }, async (uri) => ({
+      contents: [{ uri: uri.href, mimeType: 'image/png', blob: Buffer.from('png').toString('base64') }],
+    }));
+    server.registerResource('page', 'notes://page', { mimeType: 'text/html' }, async (uri) => ({
+      contents: [{ uri: uri.href, mimeType: 'text/html', text: '<script>alert(1)</script>' }],
+    }));
+    server.registerResource(
+      'item',
+      new ResourceTemplate('notes://item/{id}', { list: undefined, complete: { id: (value) => ['alpha', 'beta', 'gamma'].filter((v) => v.startsWith(value)) } }),
+      { description: 'An item.' },
+      async (uri, { id }) => ({ contents: [{ uri: uri.href, mimeType: 'text/plain', text: `Item ${String(id)}.` }] }),
+    );
+    server.registerPrompt(
+      'summarise',
+      { description: 'Summarises a topic.', argsSchema: { topic: completable(z.string(), (value) => ['jira', 'confluence'].filter((v) => v.startsWith(value))) } },
+      ({ topic }) => ({ messages: [{ role: 'user', content: { type: 'text', text: `Summarise ${topic}.` } }] }),
+    );
+    server.registerTool('link', { description: 'Links the readme.' }, async () => ({
+      content: [{ type: 'resource_link' as const, uri: 'notes://readme', name: 'readme', mimeType: 'text/plain' }],
+    }));
+    server.server.setRequestHandler(SubscribeRequestSchema, async (request) => {
+      state.subscribed.push(request.params.uri);
+      return {};
+    });
+    server.server.setRequestHandler(UnsubscribeRequestSchema, async () => ({}));
     server.registerTool('slow', { description: 'Reports progress.', inputSchema: { steps: z.number() }, annotations: { readOnlyHint: true } }, async ({ steps }, extra) => {
       const token = extra._meta?.progressToken;
       for (let i = 1; i <= steps; i++) {

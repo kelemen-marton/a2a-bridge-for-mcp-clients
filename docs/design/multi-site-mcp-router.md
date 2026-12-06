@@ -164,6 +164,40 @@ The environment variable `A2A_BRIDGE_ACTIVATE`, set where the client registers t
 - `tag:prod, !mon:stage` and `mon:prod-us, mon:prod-eu` both activate only the production sites of `mon`.
 - Selectors that match nothing are logged at startup, so a typo is visible.
 - An agent with no active site is inactive. If the default agent is inactive, the first active A2A agent becomes the default for that run.
+- `--activate "<selectors>"` on the command line does the same, for clients where arguments are easier to set than environment variables. If both are set, the argument wins and a note goes to stderr.
+
+### Named environments
+
+Selectors are easy to get wrong when every user writes them in every client. An administrator can name them once in the profile:
+
+```json
+{
+  "environments": {
+    "prod": "tag:prod, rovo",
+    "stage-debug": "mon:stage"
+  }
+}
+```
+
+and the client registration then needs one word: `"A2A_BRIDGE_ACTIVATE": "env:prod"`. `env:<name>` is a selector like the others, so `env:prod, !rovo` works too. An unknown name is logged at startup and activates nothing from it.
+
+### Across clients
+
+What an "environment" is differs per client: a project folder in Claude Code, Cursor or VS Code, a single global list in Claude Desktop or Windsurf, a global config file in Codex. The bridge doesn't try to know any of that. What every client that starts a local MCP server has in common is that each registration of a server has its own command, arguments and environment variables. So **an environment is a registration of the bridge**, and activation goes into it:
+
+| Client | Where a registration lives | One environment is |
+| --- | --- | --- |
+| Claude Code | a project's `.mcp.json`, or local or user scope (`claude mcp add -e …`) | a project, or the user's default |
+| Cursor | `.cursor/mcp.json` in a project, or `~/.cursor/mcp.json` | a project, or the user's default |
+| VS Code | `.vscode/mcp.json` in a workspace, or user settings | a workspace, or the user's default |
+| Codex | `[mcp_servers.<name>]` in its config file, with `env` | the config in use |
+| Claude Desktop, Windsurf and other single-list apps | one global config | the whole app |
+
+In single-list apps, a user who needs two environments side by side registers the bridge twice under two names with different `A2A_BRIDGE_ACTIVATE` values, for example `a2a-prod` and `a2a-stage`. The sets of active sites should not overlap, or the model sees the same tools twice.
+
+Clients that only connect to remote MCP servers over HTTP (most web apps) can't start the bridge at all; that is a limit of a local stdio server, not of activation.
+
+**Not used: MCP roots.** A client can tell a server its workspace folders (`roots/list`), which would let the bridge pick an environment by folder on its own. But clients support it unevenly, the roots arrive after the client has already asked for the tool list, and choosing by folder brings back the project-file question below.
 
 ### Why an environment variable, not a project file
 
@@ -249,7 +283,7 @@ What needs a better flow is adding a site, which today means editing the profile
   - combined results: sections, errors per site, `isError` only when all fail, the size share, a site without a sign-in;
   - `add_site` and `remove_site`: checks, the confirmation, `user-sites.json` written only on accept and with owner-only permissions, collisions with administrator sites, refusing to remove an administrator site, `userSites: false`, `tools/list_changed` sent, not offered without elicitation;
   - sequential sign-in during a fan-out, with sites skipped by the user;
-  - `A2A_BRIDGE_ACTIVATE` parsing and matching: agent, `agent:site`, `tag:`, `!`, unknown selectors; an inactive default agent.
+  - `A2A_BRIDGE_ACTIVATE` and `--activate` parsing and matching: agent, `agent:site`, `tag:`, `env:`, `!`, unknown selectors and environment names, the argument winning over the variable; an inactive default agent.
 - Integration test: three fixture MCP servers as stage, prod-us and prod-eu of one agent, through a real MCP client:
   - a single-site call by label and by alias;
   - a fan-out with `tag:prod`;
@@ -265,7 +299,16 @@ Plain mode forwards text only: other content is dropped with a note, and only to
 3. **Requests from a site to the client during a call:** elicitation (form and URL mode) and sampling, relayed only when the client supports them, labelled with the agent and site that asks, and opt-in per agent for sampling. Roots are not relayed: a remote server has no use for the user's local folders.
 4. **The other primitives:** resources (list, read, templates, subscriptions), prompts and completions, with names and URIs namespaced per agent and site, so that resource links in results keep working. This is also what interactive UI resources (MCP Apps) need.
 
-Steps 2 and 3 need the bridge's MCP client to read requests and notifications from a call's stream and answer them, and to declare matching capabilities to the server. The choice there is between extending today's small client and moving to the SDK's client with the bridge's own `fetch` (HTTPS checks, no redirects on POST, size bounds); the separate note decides.
+**A relay, not a re-implementation.** Payloads (content, schemas, elicitation forms, sampling messages, progress values) pass through as they are; the bridge doesn't interpret them. Messages can't be passed through entirely unchanged, though, because the bridge sits between two separate sessions: one with the client over stdio, and one per site over HTTP with the bridge's own sign-in. What the bridge has to do is small and the same for every message type:
+
+- **map identifiers** between the two sides: request IDs, progress tokens, and the ID named in a cancellation;
+- **route by name:** strip `<prefix>__` from tool and prompt names and the agent and site from resource URIs to find the site, and add them back on the way out, so that names from different sites don't collide;
+- **mirror capabilities:** tell each site that the bridge supports elicitation or sampling only if the client does;
+- **fan out:** send one request to several sites, label what comes back with the site, and combine the final results.
+
+A message the bridge has no routing rule for can't be forwarded: it would not know which site it is for. So new MCP methods are added as they appear, each as a routing rule rather than an implementation. Single-site calls are close to transparent; only fan-out needs more than routing, as above.
+
+This needs the bridge's MCP client to read requests and notifications from a call's stream and answer them. The choice is between extending today's small client and moving to the SDK's client and server plumbing with the bridge's own `fetch` (HTTPS checks, no redirects on POST, size bounds); the separate note decides.
 
 ## Alternatives considered
 
@@ -286,4 +329,5 @@ Steps 2 and 3 need the bridge's MCP client to read requests and notifications fr
 - `fanOut`: `false`, or `{ include? | exclude? }`: which tools fan out without asking, or never. Only with `"mcpMode": "plain"`.
 - `userSites`: `false` to refuse sites added from the chat or the CLI for this agent. Default `true`.
 - `<configDir>/user-sites.json`: sites the user added, merged into the profile.
-- `A2A_BRIDGE_ACTIVATE`: selectors for the agents and sites active in this environment.
+- `A2A_BRIDGE_ACTIVATE` or `--activate`: selectors for the agents and sites active in this environment, including `env:<name>`.
+- `environments`: named selector lists, set by the administrator in the profile.

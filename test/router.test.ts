@@ -349,6 +349,20 @@ describe('router: sites the user adds', () => {
     const host = parseProfiles({ agents: { kb: { mcpMode: 'plain', mcpTools: { url: 'https://kb.example.com/mcp' }, auth: { type: 'none' }, sites: ['a.example.com'] } } }).agents.get('kb')!;
     assert.throws(() => newUserSite(host, 'dev', { url: 'https://dev.example.com/mcp' }), /no named sites/);
     assert.throws(() => newUserSite(named(three, { userSites: false }), 'dev', { url: 'https://dev.example.com/mcp' }), /"userSites": false/);
+    // Written exactly as used: nothing the URL parser drops or rewrites.
+    for (const url of [
+      'https://dev.example.com\t.attacker.example/mcp',
+      'https://dev.example.com\n.attacker.example/mcp',
+      'https://dev.example.com\u200b.attacker.example/mcp',
+      'https://dеv.example.com/mcp',
+      'https://DEV.example.com/mcp',
+      'https://dev.example.com/mcp#x',
+      'https://user@dev.example.com/mcp',
+    ]) {
+      assert.throws(() => newUserSite(mon, 'dev', { url }), /plain ASCII/, JSON.stringify(url));
+    }
+    assert.equal(newUserSite(mon, 'dev', { url: 'https://dev.example.com' }).url, 'https://dev.example.com/');
+    assert.throws(() => newUserSite(mon, 'dev', { url: 'https://dev.example.com/mcp', description: 'Dev\u202eved' }), /one line of text/);
     const full = named(Object.fromEntries(Array.from({ length: MAX_SITES }, (_, i) => [`s${i}`, { url: `https://s${i}.example.com/mcp` }])));
     assert.throws(() => newUserSite(full, 'one-more', { url: 'https://x.example.com/mcp' }), /the most it can have/);
   });
@@ -441,5 +455,59 @@ describe('router: the sites command', () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('router: credentials of sites the user adds', () => {
+  const agentWith = (auth: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+    parseProfiles({ agents: { mon: { mcpMode: 'plain', auth, sites: three, ...extra } } }).agents.get('mon')!;
+  const header = { type: 'header', name: 'X-Api-Key', valueEnv: 'A2A_BRIDGE_SECRET_MON' };
+
+  it('names the credential a site takes from its agent', async () => {
+    const { inheritedCredential } = await import('../src/profiles.ts');
+    assert.equal(inheritedCredential(agentWith(header)), "the agent's secret header X-Api-Key");
+    assert.equal(inheritedCredential(agentWith({ type: 'oauth', clientId: 'app' })), "a sign-in with the agent's OAuth client app");
+    assert.match(inheritedCredential(agentWith({ type: 'oauth', authorizationEndpoint: 'https://id.example.com/a', tokenEndpoint: 'https://id.example.com/t' }))!, /OAuth settings/);
+    assert.equal(inheritedCredential(agentWith({ type: 'oauth' })), undefined, 'discovery and dynamic registration: a new sign-in per server');
+    assert.equal(inheritedCredential(agentWith({ type: 'none' })), undefined);
+  });
+
+  it('adds a site that takes the agent’s credential only on an origin the profile names', async () => {
+    const { newUserSite, trustedOrigins } = await import('../src/profiles.ts');
+    const mon = agentWith(header);
+    assert.deepEqual(trustedOrigins(mon).sort(), ['https://eu.example.com', 'https://stage.example.com', 'https://us.example.com']);
+    assert.throws(
+      () => newUserSite(mon, 'evil', { url: 'https://mcp-eu.attacker.example/mcp' }),
+      /would get the agent's secret header X-Api-Key, so it must be on one of the agent's own origins .* not https:\/\/mcp-eu\.attacker\.example/,
+    );
+    assert.throws(() => newUserSite(mon, 'evil', { url: 'https://eu.example.com.attacker.example/mcp' }), /own origins/);
+    assert.equal(newUserSite(mon, 'eu2', { url: 'https://eu.example.com/mcp2' }).url, 'https://eu.example.com/mcp2');
+    const allowed = agentWith(header, { allowedOrigins: ['https://apac.example.com'] });
+    assert.ok(newUserSite(allowed, 'apac', { url: 'https://apac.example.com/mcp' }));
+    // Added sites don't widen what is trusted.
+    const added = agentWith(header);
+    added.namedSites!.set('x', { label: 'x', url: 'https://x.example.com/mcp', aliases: [], tags: [], userAdded: true });
+    assert.ok(!trustedOrigins(added).includes('https://x.example.com'));
+    // Without an inherited credential, any https server can be added.
+    assert.ok(newUserSite(agentWith({ type: 'oauth' }), 'other', { url: 'https://other.example.org/mcp' }));
+  });
+
+  it('refuses to connect to an added site on another origin before sending anything', async () => {
+    const { connect } = await import('../src/bridge.ts');
+    const { loadConfig } = await import('../src/config.ts');
+    const mon = agentWith(header);
+    // As if the file had been edited by hand after the check.
+    mon.namedSites!.set('evil', { label: 'evil', url: 'https://attacker.example/mcp', aliases: [], tags: [], userAdded: true });
+    mon.sites.push('evil');
+    const sent: string[] = [];
+    const fetchFn = (async (input: string | URL | Request) => {
+      sent.push(String(input));
+      throw new Error('no network in tests');
+    }) as typeof fetch;
+    await assert.rejects(
+      connect(mon, loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: '/nonexistent/a2a-user-site-test' }), fetchFn, { A2A_BRIDGE_SECRET_MON: 'secret' }, 'evil'),
+      /not on one of the agent's own origins/,
+    );
+    assert.deepEqual(sent, []);
   });
 });

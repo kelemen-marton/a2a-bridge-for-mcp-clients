@@ -15,7 +15,7 @@ import { AuthStore } from './store.ts';
 import { errorMessage, sameOrigin } from './http.ts';
 import { log } from './log.ts';
 import { APP_NAME, CLI_NAME, DESCRIPTION, DISPLAY_NAME, ICONS, REPOSITORY_URL, VERSION } from './meta.ts';
-import { describeSiteFacets, findSite, newUserSite, userSitesRefused, type AgentProfile, type NamedSite, type Profiles } from './profiles.ts';
+import { describeSiteFacets, findSite, inheritedCredential, newUserSite, userSitesRefused, type AgentProfile, type NamedSite, type Profiles } from './profiles.ts';
 import { describeAccount, matchSite, normaliseSite, siteIdentityHook, sitesMentioned, type SiteIdentity } from './sites.ts';
 import { cleanText, oneLine } from './text.ts';
 import { currentTrace, inTrace } from './trace.ts';
@@ -999,13 +999,20 @@ export function createServer(
         } catch (err) {
           return errorResult(errorMessage(err));
         }
+        const credential = inheritedCredential(profile);
         const details = [
           `Add site ${site.label} to agent ${agent}?`,
+          `Server: ${new URL(site.url!).host}`,
           `URL: ${site.url}`,
           ...(site.description ? [`Description: ${site.description}`] : []),
           ...(site.aliases.length ? [`Aliases: ${site.aliases.join(', ')}`] : []),
           ...(site.tags.length ? [`Tags: ${site.tags.join(', ')}`] : []),
-          `It is saved in ${config.userSitesFile}, and signing in to it may open a browser window.`,
+          credential
+            ? `This server gets ${credential}${profile.auth.type === 'oauth' ? '; signing in may open a browser window' : ''}.`
+            : profile.auth.type === 'oauth'
+              ? 'Signing in to it may open a browser window.'
+              : 'The bridge sends it no credential.',
+          `It is saved in ${config.userSitesFile}.`,
         ].join('\n');
         const ok = await confirm(details);
         if (ok === undefined) return errorResult('The user could not be asked to confirm, so the site was not added.');
@@ -1051,7 +1058,7 @@ export function createServer(
           );
         }
         if (profile.sites.length === 1) return errorResult(`Site ${label} is the only site of agent ${agent}, so it can't be removed.`);
-        const ok = await confirm(`Remove site ${label} (${site.url}) from agent ${agent}, and its saved sign-in?`);
+        const ok = await confirm(`Remove site ${label} (server ${new URL(site.url!).host}) from agent ${agent}, and its saved sign-in?`);
         if (ok === undefined) return errorResult('The user could not be asked to confirm, so the site was not removed.');
         if (!ok) return text(`The user declined: site ${label} was not removed.`);
         try {

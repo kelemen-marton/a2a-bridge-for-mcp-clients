@@ -463,6 +463,15 @@ With several sites, each tool also takes `bridge_sites`: a list of site labels o
 - The result has one `<agent-answer site="...">` section per site, in profile order, sharing the usual size limit equally. A site that fails gets a section with its error; the result is an error only if no site answered.
 - `bridge_site` and `bridge_sites` can't be combined, and a selector that matches none of the sites offering the tool is refused before anything is sent. A failed call is never retried on another site.
 
+##### Adding sites from the chat or the command line
+
+Besides the sites in the profile file, the user can add named sites of their own to a plain-mode agent, for example another region of the same server:
+
+- **From the chat:** `add_site` (agent, label, url, and optionally description, aliases and tags) and `remove_site` (agent, site label or alias). They are offered only to clients that support MCP elicitation, because the user must confirm each change: the confirmation shows the URL and everything that will be saved. After adding, the bridge signs in to the site (this may open a browser window) and lists its tools; the site can then be passed in `bridge_site` or chosen in `bridge_sites` by its tags.
+- **From the command line:** `a2a-bridge-for-mcp-clients sites add <agent> <label> --url <url> [--description <text>] [--alias <a>]... [--tag <t>]...` and `sites remove <agent> <label>`. Sign in afterwards with `login <agent> --site <label>`.
+
+Added sites are saved in their own file (`A2A_BRIDGE_USER_SITES`, by default `user-sites.json` in the bridge's config folder, mode 0600), never in the profile file, and merged into the profiles at startup. They are checked like the profile's sites (https URL, label and aliases free among all sites, at most 20 sites) and can't replace or shadow one; a saved site that no longer fits is skipped with a note in the log. Only added sites can be removed, together with their saved sign-in; a profile's site is left out of an environment instead (`"!mon:stage"`). `"userSites": false` in an agent's profile refuses added sites, for an administrator who ships a fixed list. Environments select added sites by label or tag like any other.
+
 ##### Environments: which agents load where
 
 A project or client environment should load only the agents and sites it uses: the rest then cost no context at all. Name environments in the profile:
@@ -624,6 +633,7 @@ Agents may create, edit and delete content with your permissions, and their answ
 | --- | --- |
 | `A2A_BRIDGE_PROFILES` | `$XDG_CONFIG_HOME/a2a-bridge-for-mcp-clients/agents.json` (missing file = Rovo only) |
 | `A2A_BRIDGE_CREDENTIALS_DIR` | `$XDG_CONFIG_HOME/a2a-bridge-for-mcp-clients/credentials` |
+| `A2A_BRIDGE_USER_SITES` | `$XDG_CONFIG_HOME/a2a-bridge-for-mcp-clients/user-sites.json` (sites added with `add_site` or `sites add`) |
 | `A2A_BRIDGE_CALLBACK_PORT` | `33418` (changing it re-registers dynamically registered clients) |
 | `A2A_BRIDGE_ASK_TIMEOUT_MS` | `180000` |
 | `A2A_BRIDGE_REQUEST_TIMEOUT_MS` | `120000` |

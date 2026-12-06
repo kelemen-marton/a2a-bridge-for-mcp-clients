@@ -12,6 +12,7 @@ All notable changes to this project are documented here. The format follows
 - Environments: the profile's `environments` name lists of agents and sites (`<agent>`, `<agent>:<site>`, `tag:<tag>`, `!<selector>`); `A2A_BRIDGE_ENV` chooses one and `A2A_BRIDGE_ENABLED=false` loads nothing. Inactive agents and sites register no tools. The server instructions name the active environment.
 - Fan-out: in plain MCP mode with several sites, `bridge_sites` runs a tool on several sites at once (labels, aliases, `tag:<tag>`, `all`), in parallel, with one delimited section per site. Tools not marked read-only run only after the user confirms; `fanOut` lists tools that run without asking or never, or turns it off. Sites without a sign-in are signed in one at a time.
 - `instructions`: a short note per agent from the user, added to the server instructions. Agent-level `tags`.
+- Adding sites: `add_site` and `remove_site` let the user add and remove named sites of a plain-mode agent from the chat, after confirming (offered only to clients with elicitation), and the `sites add` / `sites remove` commands do the same from the command line. Added sites are kept in their own file (`A2A_BRIDGE_USER_SITES`), never in the profile file, are checked like the profile's sites, and can't shadow them. `"userSites": false` refuses them.
 
 ## [0.4.0] - 2026-12-04
 

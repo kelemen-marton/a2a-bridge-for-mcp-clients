@@ -53,9 +53,10 @@ describe('release metadata', () => {
 
   it('documents only environment variables the bridge reads', async () => {
     const server = await readJson('server.json');
-    const config = await readFile(new URL('../src/config.ts', import.meta.url), 'utf8');
+    // config.ts reads the settings; activation.ts reads A2A_BRIDGE_ENABLED and A2A_BRIDGE_ENV.
+    const sources = await Promise.all(['config', 'activation'].map((f) => readFile(new URL(`../src/${f}.ts`, import.meta.url), 'utf8')));
     for (const { name } of server.packages[0].environmentVariables) {
-      assert.ok(config.includes(`'${name}'`), `${name} is not read by src/config.ts`);
+      assert.ok(sources.some((s) => s.includes(`'${name}'`)), `${name} is not read by src/config.ts or src/activation.ts`);
     }
   });
 });

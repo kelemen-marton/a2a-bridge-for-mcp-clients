@@ -404,6 +404,7 @@ describe('router: the sites command', () => {
     const { tmpdir } = await import('node:os');
     const { join } = await import('node:path');
     const { execFile } = await import('node:child_process');
+    const { fileURLToPath } = await import('node:url');
     const dir = await mkdtemp(join(tmpdir(), 'a2a-sites-cli-'));
     const env = {
       PATH: process.env['PATH'],
@@ -414,7 +415,7 @@ describe('router: the sites command', () => {
     };
     const run = (...args: string[]) =>
       new Promise<{ code: number; stderr: string }>((resolve) => {
-        execFile(process.execPath, [new URL('../src/index.ts', import.meta.url).pathname, 'sites', ...args], { env }, (err, _stdout, stderr) =>
+        execFile(process.execPath, [fileURLToPath(new URL('../src/index.ts', import.meta.url)), 'sites', ...args], { env }, (err, _stdout, stderr) =>
           resolve({ code: err ? ((err as { code?: number }).code ?? 1) : 0, stderr }),
         );
       });

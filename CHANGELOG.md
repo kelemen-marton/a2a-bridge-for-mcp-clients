@@ -16,6 +16,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Tool descriptions say when to use each tool and which tool to use instead, what each parameter is for, what the tool changes (and may sign in), and what it returns. Scored with TDQS (spec 1.3, hosted): overall A (4.7), every tool A, no dimension below 4.
 - Performance (from a review of the unreleased changes and the rest of the code):
   - Tool list changes are announced once per burst (one `tools/list_changed`, not one per tool), so clients list the tools once when a site's tools arrive.
   - With more than 3 sites, `bridge_site` no longer repeats every site's description in every tool: the server instructions describe the sites, and each tool lists their labels.

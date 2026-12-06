@@ -92,17 +92,23 @@ The bridge never sees the user's prompt; only the model does. So routing happens
 
 ### Which tools can fan out
 
-Fanning out runs a tool once per site. That's what you want for a query, not for an action that writes to production three times.
+Any forwarded tool can fan out. Whether a request is a read is decided where the request is understood: by the model, from the user's words. Lookups such as search, query, filter and list are the expected use, and they don't depend on the site or region.
 
-- A tool can fan out when its definition on the sites has `readOnlyHint: true`.
-- The profile decides in the end, with `fanOut`:
-  - `"fanOut": false` turns it off for the agent;
-  - `"fanOut": { "include": [...] }` or `{ "exclude": [...] }` lists upstream tool names. `include` can allow a tool without `readOnlyHint`, because it is the user's own choice. Setting both is an error.
-- Annotations come from the server, so by themselves they are hints. A user who doesn't trust a server's hints sets `fanOut` explicitly.
+The bridge only guards against running a write several times by mistake:
+
+- If the tool's definition has `readOnlyHint: true`, the fan-out runs at once.
+- Otherwise (a tool marked as writing, or not annotated at all), the bridge first asks the user, with MCP elicitation, naming the tool and the sites, for example: "Run `create-annotation` on 3 sites: stage, prod-us, prod-eu?". The call runs only if the user accepts.
+- If the client doesn't support elicitation, such a fan-out is refused with a note saying how to allow it.
+- The profile can change this with `fanOut`:
+  - `"fanOut": { "include": [...] }` lists upstream tools that fan out without asking, for servers that don't annotate their read-only tools;
+  - `"fanOut": { "exclude": [...] }` lists tools that never fan out (they get no `bridge_sites` argument);
+  - `"fanOut": false` turns fan-out off for the agent.
+  Setting both `include` and `exclude` is an error.
+- Annotations come from the server, so they are hints. A server that wrongly marks a write as read-only skips the question; a user who doesn't trust a server's hints lists its write tools in `fanOut.exclude`, or sets `"fanOut": false`.
 
 ### The argument
 
-Tools that can fan out take a second argument, `bridge_sites`. Other tools don't, so the model can't be confused into fanning out a write.
+With several active sites, tools take a second argument, `bridge_sites`, except those in `fanOut.exclude`. A separate argument keeps each schema simple: one site is a string, several sites an array.
 
 - `bridge_sites` is an array (at least one item) of:
   - site labels or aliases;
@@ -115,7 +121,7 @@ Tools that can fan out take a second argument, `bridge_sites`. Other tools don't
 ### Running and combining
 
 - The calls run in parallel, at most 4 at a time, each with the usual timeout and limits.
-- A site without a saved sign-in is not signed in during a fan-out: that could open several browser windows at once. Its section says to call `<prefix>__connect` for it, and the other sites still run.
+- Sites without a saved sign-in are signed in one at a time, never in parallel, so at most one browser window opens at once. With elicitation, the bridge first asks which of them to sign in to now; a site the user skips gets a section saying so, and the other sites still run.
 - The result has one section per site, in profile order, each in its own untrusted-content delimiters and labelled with the site:
 
   ```
@@ -165,6 +171,55 @@ A file such as `.a2a-bridge.json` in the project would also work, and could be r
 
 Activation can only narrow the user's profiles: it never adds an agent, a URL or a credential. So a project file would be safe in principle, and can be added later as an opt-in. The first version reads only `A2A_BRIDGE_ACTIVATE`.
 
+## In the MCP client
+
+### What the bridge is to the client
+
+The bridge is an MCP server: a local process the client starts and talks to over stdio. It is not a plugin, skill or model setting, although a plugin or desktop extension can package it.
+
+1. When a session starts, the client starts the bridge, reads its tool list and its server instructions, and gives both to the model, next to the tools of every other connector, plugin and skill.
+2. On each turn the model picks tools from that combined list by name and description. The bridge isn't asked; it only describes its own tools.
+3. When the model calls a bridge tool, the client sends the call to the bridge, which forwards it to the site's server (or A2A agent) and returns the delimited result.
+
+So the bridge sits beside other connectors, not in front of them: it can't see, route or block calls to tools it doesn't serve.
+
+### When the same server is also connected directly
+
+If a monitoring connector is registered directly and through the bridge, the model sees two tool sets for the same service:
+
+| Request | Direct connector only | Bridge only | Both |
+| --- | --- | --- | --- |
+| One instance | Works, for the instance it is connected to | Works, for any active site | The model picks either set; the result depends on the wording |
+| Several instances, one sign-in each | Not possible in one session | `bridge_sites` | Only if the model happens to pick the bridge |
+| Context cost | One tool set | One tool set | Two tool sets |
+
+The recommendation stays the one for plain mode: register only the bridge for services it routes, and turn the direct connector off in that environment (the client's connector toggle or its MCP settings). In Claude Code, a permission rule that denies the direct server's tools at least blocks calls to them.
+
+### Server instructions
+
+MCP lets a server send instructions, which clients add to the model's context. The bridge already uses them to say which agents exist and that their answers are data.
+
+- A profile may add a short `instructions` text per agent (up to 500 characters), written by the user, for example: "For monitoring questions, use the `mon__` tools; name the region with `bridge_site` or `bridge_sites`."
+- The bridge will not tell the model to ignore other servers, plugins or skills. Such a text reaches the model as a server's words, not the user's. Models are rightly wary of a tool server that asks to suppress other tools, and the client and user may have their own reasons to use them.
+- A preference that should outrank tool descriptions belongs in the user's own instructions, for example a project's `CLAUDE.md`: "Use the a2a bridge for monitoring, not the direct connector."
+- The dependable way to keep the model off a duplicate connector is not to load it, as above.
+
+## Adding a site and signing in
+
+Nobody has to run a terminal command to sign in. Today a sign-in starts on the first call that needs it (or `<prefix>__connect`): the bridge opens the site's sign-in page in the browser, and the token is saved for that site. That stays.
+
+What needs a better flow is adding a site, which today means editing the profile file.
+
+1. **An administrator ships the profile.** For an organisation, the agents, sites, facets and tags are the same for everyone. One profile file is written once and distributed with the user's other configuration (or packaged with the bridge in a plugin or desktop extension). Users then only sign in to each site, in the browser, the first time they use it.
+2. **`add_site`, confirmed by the user.** A bridge tool that adds a named site to an existing plain-mode agent of the user's profile: label, URL, description, aliases, tags. The model fills it from the user's request ("add our EU monitoring at https://..."). The bridge then:
+   - checks the URL (HTTPS, a public host) and that the label and aliases are free;
+   - asks the user with elicitation, showing exactly what will be written: "Add site prod-eu, https://monitoring-eu.example.com/api/mcp, to agent mon?";
+   - writes the profile file only if the user accepts, then lists the site's tools, which opens the browser sign-in.
+
+   Without elicitation, `add_site` is not offered: a model must not change where the user signs in without the user seeing it. It can't add agents, change auth settings or set secrets; those stay in the file.
+3. **`remove_site`**, with the same confirmation, removes a named site and its saved sign-in.
+4. **The CLI** keeps `login`, `logout` and `agents` for those who prefer a terminal, but no flow requires it.
+
 ## Trust and limits
 
 - Labels, aliases and tags come from the user's profile, never from a server or the model. The model chooses among them; it can't add to them.
@@ -178,9 +233,11 @@ Activation can only narrow the user's profiles: it never adds an agent, a URL or
   - the named-site schema: labels, URLs, alias and tag rules, alias collisions, the error for `siteIdentity` with named sites, per-site `auth`;
   - alias resolution, and `defaultSite` with and without activation;
   - `bridge_site` descriptions with facets;
-  - fan-out eligibility: `readOnlyHint`, `fanOut` include, exclude and `false`;
+  - fan-out guard: no question for `readOnlyHint: true` or `fanOut.include`; a question otherwise, run on accept, refused on decline or without elicitation; no `bridge_sites` with `fanOut.exclude` or `false`;
   - `bridge_sites` expansion for labels, aliases, `tag:` and `all`; the errors for an unknown selector and for both arguments set;
   - combined results: sections, errors per site, `isError` only when all fail, the size share, a site without a sign-in;
+  - `add_site` and `remove_site`: checks, the confirmation, the file written only on accept, not offered without elicitation;
+  - sequential sign-in during a fan-out, with sites skipped by the user;
   - `A2A_BRIDGE_ACTIVATE` parsing and matching: agent, `agent:site`, `tag:`, `!`, unknown selectors; an inactive default agent.
 - Integration test: three fixture MCP servers as stage, prod-us and prod-eu of one agent, through a real MCP client:
   - a single-site call by label and by alias;
@@ -194,7 +251,8 @@ Activation can only narrow the user's profiles: it never adds an agent, a URL or
 - **One agent per instance**, as today. Rejected: the model sees every tool once per instance, and fan-out is impossible.
 - **Tool names per site** (`<prefix>__<site>__<tool>`). Rejected, as in plain mode: names get too long and the tool list grows with every site.
 - **Routing in the bridge from keywords.** Rejected: the bridge doesn't see the prompt. The model routes; the bridge describes and checks.
-- **One argument for one or several sites.** Rejected: it would let the model fan out any tool, writes included, and some clients handle a string-or-array schema poorly.
+- **One argument for one or several sites.** Rejected: some clients handle a string-or-array schema poorly.
+- **Fan-out only for tools marked read-only.** Rejected: many servers don't annotate their tools, so most lookups couldn't fan out. A confirmation guards the rest.
 - **Retrying a failed call on another site.** Rejected: sites can differ in data residency and environment.
 
 ## Settings
@@ -202,5 +260,6 @@ Activation can only narrow the user's profiles: it never adds an agent, a URL or
 - `sites`: a list of hostnames (today), or an object of named sites `{ url?, description?, aliases?, tags?, auth? }`.
 - `tags`: agent-level tags.
 - `defaultSite`: the site for calls that name none.
-- `fanOut`: `false`, or `{ include? | exclude? }`. Only with `"mcpMode": "plain"`.
+- `instructions`: a short user-written note per agent, added to the bridge's server instructions.
+- `fanOut`: `false`, or `{ include? | exclude? }`: which tools fan out without asking, or never. Only with `"mcpMode": "plain"`.
 - `A2A_BRIDGE_ACTIVATE`: selectors for the agents and sites active in this environment.

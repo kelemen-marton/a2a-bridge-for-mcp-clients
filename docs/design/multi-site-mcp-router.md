@@ -137,73 +137,106 @@ With several active sites, tools take a second argument, `bridge_sites`, except 
 
 ## Activation per environment
 
-A client environment (a Claude Code project, a desktop profile) should load only the agents and sites it needs. Inactive ones register no tools, list nothing at startup and are left out of `list_agents`, so they take no context at all.
+A client environment (a Claude Code project, a desktop app, an IDE workspace) should load only the agents and sites it needs. Inactive ones register no tools, list nothing at startup and are left out of `list_agents`, so they take no context at all.
 
-### How it is set
+### Two environment variables
 
-The environment variable `A2A_BRIDGE_ACTIVATE`, set where the client registers the bridge, for example in a project's `.mcp.json`:
+The bridge decides what to load from two environment variables only. It doesn't try to detect folders, projects or client environments on its own: clients expose those differently or not at all, while every client can give a server environment variables. Setting them, and setting them right, is up to the user or administrator.
 
-```json
-{
-  "mcpServers": {
-    "a2a": {
-      "command": "npx",
-      "args": ["-y", "a2a-bridge-for-mcp-clients"],
-      "env": { "A2A_BRIDGE_ACTIVATE": "tag:observability, rovo" }
-    }
-  }
-}
-```
+- **`A2A_BRIDGE_ENABLED`**: `true` or `false`. With `false`, the bridge loads no agents and registers no tools; the process still runs, at almost no context cost.
+- **`A2A_BRIDGE_ENV`**: the name of an environment in the profile.
 
-- The value is a comma-separated list of selectors:
-  - `<agent>`: the agent with all its sites;
-  - `<agent>:<site>`: one site of an agent;
-  - `tag:<tag>`: every agent or site with that tag;
-  - `!<selector>`: excludes what the selector matches, after the inclusions.
-- Unset or empty means everything is active, as today.
-- `tag:prod, !mon:stage` and `mon:prod-us, mon:prod-eu` both activate only the production sites of `mon`.
-- Selectors that match nothing are logged at startup, so a typo is visible.
-- An agent with no active site is inactive. If the default agent is inactive, the first active A2A agent becomes the default for that run.
-- `--activate "<selectors>"` on the command line does the same, for clients where arguments are easier to set than environment variables. If both are set, the argument wins and a note goes to stderr.
-
-### Named environments
-
-Selectors are easy to get wrong when every user writes them in every client. An administrator can name them once in the profile:
+What to load for each environment is defined in the profile, by the administrator, never in the variables:
 
 ```json
 {
   "environments": {
-    "prod": "tag:prod, rovo",
-    "stage-debug": "mon:stage"
+    "default": "rovo",
+    "payments": "tag:prod, rovo",
+    "observability": "mon, !mon:stage"
   }
 }
 ```
 
-and the client registration then needs one word: `"A2A_BRIDGE_ACTIVATE": "env:prod"`. `env:<name>` is a selector like the others, so `env:prod, !rovo` works too. An unknown name is logged at startup and activates nothing from it.
+An environment is a comma-separated list of selectors:
 
-### Across clients
+- `<agent>`: the agent with all its sites;
+- `<agent>:<site>`: one site of an agent;
+- `tag:<tag>`: every agent or site with that tag;
+- `!<selector>`: excludes what the selector matches, after the inclusions.
 
-What an "environment" is differs per client: a project folder in Claude Code, Cursor or VS Code, a single global list in Claude Desktop or Windsurf, a global config file in Codex. The bridge doesn't try to know any of that. What every client that starts a local MCP server has in common is that each registration of a server has its own command, arguments and environment variables. So **an environment is a registration of the bridge**, and activation goes into it:
-
-| Client | Where a registration lives | One environment is |
+| `A2A_BRIDGE_ENABLED` | `A2A_BRIDGE_ENV` | What loads |
 | --- | --- | --- |
-| Claude Code | a project's `.mcp.json`, or local or user scope (`claude mcp add -e …`) | a project, or the user's default |
-| Cursor | `.cursor/mcp.json` in a project, or `~/.cursor/mcp.json` | a project, or the user's default |
-| VS Code | `.vscode/mcp.json` in a workspace, or user settings | a workspace, or the user's default |
-| Codex | `[mcp_servers.<name>]` in its config file, with `env` | the config in use |
-| Claude Desktop, Windsurf and other single-list apps | one global config | the whole app |
+| unset or `true` | unset or empty | The `default` environment. Without one, every agent and site, as today, so existing setups don't change. |
+| unset or `true` | a name in `environments` | That environment |
+| unset or `true` | an unknown name | Nothing. The bridge says so on stderr and in its server instructions, so the model can tell the user. Falling back to the default would hide a typo and load the wrong tools. |
+| `false` | ignored | Nothing |
+| any other value | ignored | Nothing, with the same notes as an unknown name |
 
-In single-list apps, a user who needs two environments side by side registers the bridge twice under two names with different `A2A_BRIDGE_ACTIVATE` values, for example `a2a-prod` and `a2a-stage`. The sets of active sites should not overlap, or the model sees the same tools twice.
+Values are compared case-insensitively. Selectors that match nothing are logged at startup. An agent with no active site is inactive. If the default agent is inactive, the first active A2A agent becomes the default for that run.
 
-Clients that only connect to remote MCP servers over HTTP (most web apps) can't start the bridge at all; that is a limit of a local stdio server, not of activation.
+### Where the variables are set
 
-**Not used: MCP roots.** A client can tell a server its workspace folders (`roots/list`), which would let the bridge pick an environment by folder on its own. But clients support it unevenly, the roots arrive after the client has already asked for the tool list, and choosing by folder brings back the project-file question below.
+The recommended setup: **register the bridge once, at user level, and set the variables per project or environment** without touching that registration.
 
-### Why an environment variable, not a project file
+- In the registration itself, `A2A_BRIDGE_ENABLED=true` (or nothing) makes the bridge active everywhere by default.
+- A project or environment overrides it with its client's own settings, when the client passes its environment on to the MCP servers it starts.
 
-A file such as `.a2a-bridge.json` in the project would also work, and could be read from the client's working folder. But anyone who can commit to a repository could write it. An environment variable sits in the client's own registration of the bridge, next to the command it runs.
+Measured with a probe server registered at user level in Claude Code 2.1.332 (CLI):
 
-Activation can only narrow the user's profiles: it never adds an agent, a URL or a credential. So a project file would be safe in principle, and can be added later as an opt-in. The first version reads only `A2A_BRIDGE_ACTIVATE`.
+| Where the variable is set | Reaches the bridge? |
+| --- | --- |
+| The registration's `env` | Yes |
+| The shell that started Claude Code | Yes: servers inherit Claude Code's whole environment |
+| A project's `.claude/settings.json` `env`, or `.claude/settings.local.json` | Yes, inherited, and it overrides the shell's value |
+| `${VAR:-default}` in the user-level registration | Expanded from the shell only. Values from project settings are applied later and are not seen by the expansion, so don't forward variables this way. |
+
+So in Claude Code, a project turns the bridge off or picks its environment with `.claude/settings.json`:
+
+```json
+{ "env": { "A2A_BRIDGE_ENV": "payments" } }
+```
+
+The probe also saw, for reference: the server's working folder is the project folder, `CLAUDE_PROJECT_DIR` is set, and Claude Code answers `roots/list` with the project folder. The bridge doesn't use them (above).
+
+Other clients are not measured yet. Where a client doesn't pass its environment on, the variables go into the bridge's registration in that client's per-project config instead (`.cursor/mcp.json`, `.vscode/mcp.json`, and so on), and in single-list apps (Claude Desktop, Windsurf) the environment is the whole app. Clients that only connect to remote MCP servers can't start the bridge at all.
+
+### Claude Desktop's chat (the Claude tab)
+
+The conversation runs in the cloud, but local MCP servers from `claude_desktop_config.json` run on the user's machine, started by the app. So the bridge has environment variables there too: those in its registration's `env` block. Variables from a shell profile don't reach it, because apps started from the Dock or Finder don't read one.
+
+Measured with the probe in `claude_desktop_config.json`, on macOS:
+
+- The server gets only its registration's `env` and a minimal set: `HOME`, `LOGNAME`, `PATH`, `SHELL`, `USER` and `__CF_USER_TEXT_ENCODING`. Nothing from the shell or the app's own environment.
+- Its working folder is `/`, and it is offered no roots (an empty `roots/list`), so there is no folder to go by either.
+- The app starts the server **twice**, as two processes with the same `env`: one for chat (client `claude-ai`) and one for its local agent mode (client `local-agent-mode-<server name>`, which also declares roots). Both bridges load the same environment and share the credential and tool cache files, which already use atomic writes and a cross-process lock.
+- Both declare the MCP Apps UI extension (`text/html;profile=mcp-app`), which matters for [forwarding views](full-mcp-forwarding.md).
+
+- With nothing set, the profile's `default` environment loads, or every agent if there is none.
+- `"A2A_BRIDGE_ENV": "<name>"` in the registration chooses another. Put the name of an environment there, not a list of selectors: what it contains stays in the profile.
+- The app starts one bridge for all chats, until it restarts. Chats and Claude projects can't choose differently.
+- For a choice per chat, register the bridge more than once under different names with different `A2A_BRIDGE_ENV` values (`a2a-work`, `a2a-observability`), and turn on the one a chat needs in its connector menu. Their environments should not overlap.
+- Later, as a desktop extension (`.mcpb`), the environment can be a setting in the app's extension settings instead of JSON.
+
+Claude in a browser or on mobile can't start local servers, so the bridge isn't available there.
+
+### Using the bridge or other connectors, not both
+
+The bridge sits beside other MCP servers and can't see them (see below), so this is a recommendation, not something it enforces:
+
+- Register only the bridge at user level.
+- A project may add other servers for services the bridge doesn't route, with the bridge still enabled.
+- A project that wants a service's direct connector instead of the bridge's route sets `A2A_BRIDGE_ENABLED=false`, or uses an environment that leaves that agent out. Never load the same service both ways: the model would see two tool sets for it.
+
+### Telling the model which environment is active
+
+The bridge's server instructions name the active environment and, by name only, the others in the profile: "Environment: payments (A2A_BRIDGE_ENV). Other environments in the profile: default, observability." That costs a few dozen tokens. When the user asks for something the active tools don't cover, the model can then ask whether the session runs in the expected environment. The bridge can't notice this itself: it never sees prompts that don't reach its tools.
+
+### Why environment variables only
+
+- **Every client has them.** Project folders, workspace roots and named environments exist in some clients and not in others, or can't be read by a server.
+- **A project file** (`.a2a-bridge.json`) could be written by anyone who can commit to a repository. Variables sit in the user's own client settings.
+- **Detecting the folder** (working folder or MCP roots) works in Claude Code, as measured, but not everywhere, and it would make the same profile behave differently per client. It can be added later as an opt-in if needed.
 
 ## In the MCP client
 
@@ -255,7 +288,7 @@ What needs a better flow is adding a site, which today means editing the profile
 **Where chat-added sites live.** Not in the administrator's profile file, which may be shared, read-only or replaced by the next update. The bridge keeps them in its own file, `<configDir>/user-sites.json` (owner-only permissions, like the credentials), keyed by agent, and merges them into the profile at startup:
 
 - a user site can't replace or shadow an administrator's site: same label or alias is refused;
-- an administrator's site can't be removed from the chat. `remove_site` on one says so and offers what the user can do: sign out of it (its saved sign-in is deleted), or hide it in this environment with `A2A_BRIDGE_ACTIVATE` (`!mon:stage`);
+- an administrator's site can't be removed from the chat. `remove_site` on one says so and offers what the user can do: sign out of it (its saved sign-in is deleted), or use an environment that leaves it out (`!mon:stage`);
 - an agent the administrator removes takes its user sites with it: they stay in the file but are ignored, with a note on stderr;
 - an administrator can turn chat-added sites off for an agent with `"userSites": false`, for example where every instance must be approved centrally.
 
@@ -283,7 +316,7 @@ What needs a better flow is adding a site, which today means editing the profile
   - combined results: sections, errors per site, `isError` only when all fail, the size share, a site without a sign-in;
   - `add_site` and `remove_site`: checks, the confirmation, `user-sites.json` written only on accept and with owner-only permissions, collisions with administrator sites, refusing to remove an administrator site, `userSites: false`, `tools/list_changed` sent, not offered without elicitation;
   - sequential sign-in during a fan-out, with sites skipped by the user;
-  - `A2A_BRIDGE_ACTIVATE` and `--activate` parsing and matching: agent, `agent:site`, `tag:`, `env:`, `!`, unknown selectors and environment names, the argument winning over the variable; an inactive default agent.
+  - `A2A_BRIDGE_ENABLED` and `A2A_BRIDGE_ENV`: every row of the table, case-insensitivity, the `default` environment and its absence, selector matching (agent, `agent:site`, `tag:`, `!`), unknown selectors, an inactive default agent, the environment named in the server instructions.
 - Integration test: three fixture MCP servers as stage, prod-us and prod-eu of one agent, through a real MCP client:
   - a single-site call by label and by alias;
   - a fan-out with `tag:prod`;
@@ -329,5 +362,6 @@ This needs the bridge's MCP client to read requests and notifications from a cal
 - `fanOut`: `false`, or `{ include? | exclude? }`: which tools fan out without asking, or never. Only with `"mcpMode": "plain"`.
 - `userSites`: `false` to refuse sites added from the chat or the CLI for this agent. Default `true`.
 - `<configDir>/user-sites.json`: sites the user added, merged into the profile.
-- `A2A_BRIDGE_ACTIVATE` or `--activate`: selectors for the agents and sites active in this environment, including `env:<name>`.
-- `environments`: named selector lists, set by the administrator in the profile.
+- `environments`: named selector lists in the profile, including `default`.
+- `A2A_BRIDGE_ENABLED`: `false` loads nothing. Default `true`.
+- `A2A_BRIDGE_ENV`: the environment to load. Default `default`.

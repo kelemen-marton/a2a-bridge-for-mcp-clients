@@ -9,7 +9,7 @@ import { assertNoDowngrade, assertSecureUrl, errorMessage, HttpError, type Fetch
 import { log } from './log.ts';
 import { DiscoveryError, McpProtocolError, McpToolError, McpToolsClient } from './mcp-tools.ts';
 import { configuredAuthServer, discoverAuthServer, OAuthSession } from './oauth.ts';
-import { authFor, readSecret, type AgentProfile, type Profiles } from './profiles.ts';
+import { authFor, inheritedCredential, readSecret, trustedOrigins, type AgentProfile, type Profiles } from './profiles.ts';
 import { fillEndpoint, isAtlassianIssuer, normaliseSite, siteIdentityHook, SiteMismatchError, type SiteIdentity, type SiteIdentityHook } from './sites.ts';
 import { AuthStore, withLocks, type StoredAuth } from './store.ts';
 
@@ -283,6 +283,12 @@ export async function connect(
   assertSecureUrl(endpoint.url, `${overMcp ? 'MCP server' : 'A2A endpoint'} of "${profile.name}"`);
   // An endpoint from an HTTPS card must be HTTPS too (no cleartext loopback).
   if (!profile.endpoint && publicCardUrl) assertNoDowngrade(endpoint.url, publicCardUrl, `A2A endpoint of "${profile.name}"`);
+  // A site the user added takes the agent's credential only on an origin the profile names (checked when it
+  // was added; again here, before anything is sent).
+  const named = site ? profile.namedSites?.get(site) : undefined;
+  if (named?.userAdded && !named.auth && inheritedCredential(profile) && !trustedOrigins(profile).includes(new URL(endpoint.url).origin)) {
+    throw new Error(`${profile.name}: site ${site} is not on one of the agent's own origins, so it gets no credential of the agent; refusing it`);
+  }
   // A url profile's card may name an endpoint or MCP server on another origin than the url only if the profile
   // lists that origin. Refused here, before any credential is attached to a request.
   if (profile.url && !profile.endpoint && !siteUrl) {

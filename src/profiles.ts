@@ -235,12 +235,19 @@ const FACET = /^[a-z0-9][a-z0-9 -]{0,31}$/i;
 const facet = z.string().regex(FACET, 'must be 1-32 letters, digits, spaces and -, starting with a letter or digit');
 export const MAX_SITES = 20;
 
+/** Text shown to the model and the user on one line: no line breaks, control or invisible format characters. */
+const oneLineText = (max: number) =>
+  z
+    .string()
+    .max(max)
+    .refine((s) => !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(s), 'must be one line of text, without control or invisible characters');
+
 /** A named site (see docs/design/multi-site-mcp-router.md): its own MCP server and facets for routing. */
 const NamedSiteSchema = z
   .object({
     /** The site's MCP server; replaces the agent's for this site. */
     url: secureUrl.optional(),
-    description: z.string().max(200).optional(),
+    description: oneLineText(200).optional(),
     aliases: z.array(facet).max(10).optional(),
     tags: z.array(facet).max(20).optional(),
     /** Overrides the agent's auth for this site. */
@@ -262,8 +269,28 @@ const FanOutSchema = z.union([
 ]);
 export type FanOut = z.infer<typeof FanOutSchema>;
 
+/**
+ * A user site's URL: https (http only for loopback hosts), written exactly as it is used. The URL parser drops tabs and line
+ * breaks and rewrites international hostnames, so a URL that changes when parsed could show the user one
+ * host and connect to another. Only a missing `/` path is added.
+ */
+const userSiteUrl = z
+  .string()
+  .max(500)
+  .refine((u) => {
+    if (!/^[\x21-\x7e]+$/.test(u)) return false;
+    try {
+      const url = new URL(u);
+      assertSecureUrl(u, 'URL');
+      return !url.hash && (url.href === u || url.href === `${u}/`);
+    } catch {
+      return false;
+    }
+  }, 'must be an https URL (http only for loopback hosts) in plain ASCII, without spaces, a #fragment or anything the URL parser rewrites (such as upper-case or international hostnames)')
+  .transform((u) => new URL(u).href);
+
 /** A site the user adds from the chat or the CLI: like a named site, with its own URL and no auth of its own. */
-export const UserSiteSchema = NamedSiteSchema.omit({ auth: true }).extend({ url: secureUrl }).strict();
+export const UserSiteSchema = NamedSiteSchema.omit({ auth: true }).extend({ url: userSiteUrl }).strict();
 export type UserSiteInput = z.infer<typeof UserSiteSchema>;
 
 /** An origin only: scheme, host and optional port. Loopback http is allowed for local testing. */
@@ -640,6 +667,17 @@ export function newUserSite(profile: AgentProfile, label: string, input: unknown
     taken.set(site.label, `site ${site.label}`);
     for (const alias of site.aliases) taken.set(alias, `an alias of site ${site.label}`);
   }
+  const credential = inheritedCredential(profile);
+  if (credential) {
+    const origin = new URL(parsed.data.url).origin;
+    const trusted = trustedOrigins(profile);
+    if (!trusted.includes(origin)) {
+      throw new Error(
+        `A site of agent ${profile.name} would get ${credential}, so it must be on one of the agent's own origins ` +
+          `(${trusted.join(', ') || 'none'}), not ${origin}. Whoever manages the profile can add the site there, or its origin to "allowedOrigins".`,
+      );
+    }
+  }
   const aliases = [...new Set((parsed.data.aliases ?? []).map((a) => a.toLowerCase()))];
   for (const name of [label, ...aliases]) {
     const owner = taken.get(name);
@@ -654,6 +692,38 @@ export function newUserSite(profile: AgentProfile, label: string, input: unknown
     tags: [...new Set((parsed.data.tags ?? []).map((t) => t.toLowerCase()))],
     userAdded: true,
   };
+}
+
+/**
+ * The credential a site without auth of its own takes from its agent, described for the user; undefined
+ * when it takes none. Header secrets and OAuth set up in the profile (a client, endpoints or a resource)
+ * are the agent's; OAuth by discovery and dynamic registration is a new sign-in for each server.
+ */
+export function inheritedCredential(profile: Pick<AgentProfile, 'auth'>): string | undefined {
+  const { auth } = profile;
+  if (auth.type === 'header') return `the agent's secret header ${auth.name}`;
+  if (auth.type === 'oauth' && (auth.clientId || auth.authorizationEndpoint || auth.tokenEndpoint || auth.issuer || auth.resource)) {
+    return `a sign-in with the agent's OAuth ${auth.clientId ? `client ${auth.clientId}` : 'settings'}`;
+  }
+  return undefined;
+}
+
+/** Origins the profile itself names for the agent: its URLs, its own named sites (not added ones) and allowedOrigins. */
+export function trustedOrigins(profile: AgentProfile): string[] {
+  const urls = [profile.url, profile.cardUrl, profile.endpoint?.url, profile.mcpTools?.url];
+  for (const site of profile.namedSites?.values() ?? []) if (!site.userAdded) urls.push(site.url);
+  const origins = new Set<string>(profile.allowedOrigins ?? []);
+  for (const u of urls) {
+    // A {site} template in the host names no fixed origin; one in the path leaves it as it is.
+    const head = u?.match(/^[a-z]+:\/\/[^/?#]+/i)?.[0];
+    if (!head || isEndpointTemplate(head)) continue;
+    try {
+      origins.add(new URL(head).origin);
+    } catch {
+      // Checked when the profile was parsed.
+    }
+  }
+  return [...origins];
 }
 
 /**

@@ -259,7 +259,7 @@ What needs a better flow is adding a site, which today means editing the profile
 - an agent the administrator removes takes its user sites with it: they stay in the file but are ignored, with a note on stderr;
 - an administrator can turn chat-added sites off for an agent with `"userSites": false`, for example where every instance must be approved centrally.
 
-**What the chat can't change.** `add_site` and `remove_site` can't add or remove agents, change auth settings (client IDs, scopes, API keys) or set secrets; those stay in the profile file and `A2A_BRIDGE_SECRET_*` variables. A user site uses its agent's auth settings.
+**What the chat can't change.** `add_site` and `remove_site` can't add or remove agents, change auth settings (client IDs, scopes, API keys) or set secrets; those stay in the profile file and `A2A_BRIDGE_SECRET_*` variables. A user site uses its agent's auth settings, but a credential the profile sets up (a header secret, or OAuth with a client, endpoints or a resource) goes only to an origin the profile names: its URLs, its own sites or `allowedOrigins`. Elsewhere such a site is refused, so a tool argument can't send the agent's credentials to a new server. With OAuth by discovery and dynamic registration, any https server can be added: signing in to it is a new sign-in. The URL must be written exactly as it is used, and the confirmation names the host and the credential.
 
 **Without elicitation**, neither tool is offered: a model must not change where the user signs in without the user seeing it. In such clients the user edits `user-sites.json` or the profile file.
 

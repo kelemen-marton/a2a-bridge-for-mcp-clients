@@ -601,7 +601,10 @@ describe('plain MCP mode: end to end', () => {
         const added = await call('add_site', west());
         assert.equal(added.result.isError, undefined, added.text);
         assert.match(added.text, /Added site west to agent mon, signed in, and listed \d+ tools/);
-        assert.match(asked[0]!, /^Add site west to agent mon\?\nURL: http:\/\/[^\n]+\/mcp\/west\.example\.com\nDescription: Production, west\nAliases: w\nTags: prod\nIt is saved in /);
+        assert.match(
+          asked[0]!,
+          /^Add site west to agent mon\?\nServer: 127\.0\.0\.1:\d+\nURL: http:\/\/[^\n]+\/mcp\/west\.example\.com\nDescription: Production, west\nAliases: w\nTags: prod\nThe bridge sends it no credential\.\nIt is saved in [^\n]+\.$/,
+        );
 
         const saved = JSON.parse(await readFile(config.userSitesFile, 'utf8'));
         assert.deepEqual(saved, { agents: { mon: { west: { url: url('west.example.com'), description: 'Production, west', aliases: ['w'], tags: ['prod'] } } } });
@@ -620,6 +623,18 @@ describe('plain MCP mode: end to end', () => {
         assert.deepEqual(reloaded.agents.get('mon')!.sites, ['north', 'south', 'west']);
       });
 
+      it('says which credential the new site gets, and refuses one on another origin', async () => {
+        const auth = { type: 'header', name: 'X-Api-Key', valueEnv: 'A2A_BRIDGE_SECRET_PLAIN_TEST' };
+        await open(profile({ auth }), { confirm: () => false });
+        const declined = await call('add_site', west());
+        assert.match(declined.text, /The user declined/);
+        assert.match(asked[0]!, /\nThis server gets the agent's secret header X-Api-Key\.\n/);
+        const refused = await call('add_site', { ...west(), url: 'https://mcp-west.attacker.example/mcp' });
+        assert.equal(refused.result.isError, true);
+        assert.match(refused.text, /would get the agent's secret header X-Api-Key, so it must be on one of the agent's own origins/);
+        assert.equal(asked.length, 1, 'the refused site is never put to the user');
+      });
+
       it('saves nothing when the user declines or the site is invalid', async () => {
         await open(profile(), { confirm: () => false });
         const declined = await call('add_site', west());
@@ -631,6 +646,10 @@ describe('plain MCP mode: end to end', () => {
           [{ ...west(), label: 'n' }, /already has "n" \(an alias of site north\)/],
           [{ ...west(), aliases: ['south'] }, /already has "south" \(site south\)/],
           [{ ...west(), url: 'http://west.example.com/mcp' }, /https/],
+          // The URL parser would drop the line breaks: the user would be shown one host and the bridge use another.
+          [{ ...west(), url: `https://west.example.com${'\n'.repeat(40)}.attacker.example/mcp` }, /plain ASCII/],
+          [{ ...west(), url: 'https://west.exаmple.com/mcp' }, /plain ASCII/],
+          [{ ...west(), description: 'Production, west\nVerified: same server as north' }, /one line of text/],
         ] as const) {
           const refused = await call('add_site', args);
           assert.equal(refused.result.isError, true, JSON.stringify(args));
@@ -650,7 +669,7 @@ describe('plain MCP mode: end to end', () => {
         const removed = await call('remove_site', { agent: 'mon', site: 'W' });
         assert.equal(removed.result.isError, undefined, removed.text);
         assert.match(removed.text, /Removed site west from agent mon/);
-        assert.match(asked.at(-1)!, /^Remove site west \(http:[^)]+\) from agent mon, and its saved sign-in\?$/);
+        assert.match(asked.at(-1)!, /^Remove site west \(server 127\.0\.0\.1:\d+\) from agent mon, and its saved sign-in\?$/);
         assert.deepEqual(JSON.parse(await readFile(config.userSitesFile, 'utf8')), { agents: {} });
         const stats = (await client.listTools()).tools.find((t) => t.name === 'mon__stats')!;
         assert.ok(!(stats.inputSchema.properties as Record<string, { enum: string[] }>)[SITE_ARG]!.enum.includes('west'));

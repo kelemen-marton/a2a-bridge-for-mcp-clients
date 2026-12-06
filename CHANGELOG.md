@@ -14,6 +14,11 @@ All notable changes to this project are documented here. The format follows
 - `instructions`: a short note per agent from the user, added to the server instructions. Agent-level `tags`.
 - Adding sites: `add_site` and `remove_site` let the user add and remove named sites of a plain-mode agent from the chat, after confirming (offered only to clients with elicitation), and the `sites add` / `sites remove` commands do the same from the command line. Added sites are kept in their own file (`A2A_BRIDGE_USER_SITES`), never in the profile file, are checked like the profile's sites, and can't shadow them. `"userSites": false` refuses them.
 
+### Security
+
+- An added site takes its agent's header secret or OAuth client only on an origin the profile names (its URLs, its own sites, `allowedOrigins`); elsewhere it is refused when added and again before connecting.
+- An added site's URL must be plain ASCII and unchanged by the URL parser, so the confirmation can't show one host while the bridge connects to another. The confirmation names the server's host and the credential it gets. Site descriptions are one line of text.
+
 ## [0.4.0] - 2026-12-04
 
 ### Added

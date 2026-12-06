@@ -1,0 +1,318 @@
+/**
+ * Plain MCP mode's client to one site: the SDK's `Client` over Streamable HTTP,
+ * with the bridge's own `fetch` (see docs/design/full-mcp-forwarding.md, "The MCP
+ * client to each site"). The SDK does the protocol: request ids, progress,
+ * cancellation, the standing stream for notifications between calls. The fetch
+ * keeps the bridge's guarantees:
+ *
+ * - requests go only to the site's URL, checked with `assertSecureUrl`;
+ * - the bridge's sign-in adds the credentials, and on 401 renews the token and
+ *   retries once (the SDK's OAuth provider is not used);
+ * - redirects are never followed;
+ * - only requests that are safe to repeat are retried (a tool call only on 429);
+ * - response bodies and stream events are bounded;
+ * - the trace context is sent as `traceparent`.
+ */
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport, StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import {
+  CallToolResultSchema,
+  LoggingMessageNotificationSchema,
+  ToolListChangedNotificationSchema,
+  type CallToolResult,
+  type LoggingLevel,
+  type LoggingMessageNotification,
+  type Progress,
+  type Tool,
+} from '@modelcontextprotocol/sdk/types.js';
+import { payloadLine, type TokenProvider } from './a2a.ts';
+import type { Endpoint } from './card.ts';
+import { assertSecureUrl, HttpError, MAX_RESPONSE_BYTES, type FetchFn } from './http.ts';
+import { log } from './log.ts';
+import { APP_NAME, VERSION } from './meta.ts';
+import type { ToolMap } from './mcp-tools.ts';
+import { DEFAULT_RETRY, withRetries, type RetryPolicy } from './retry.ts';
+import { oneLine } from './text.ts';
+import { currentTrace, traceparent } from './trace.ts';
+
+/**
+ * A tool result read at most: up to 8 MiB of images, audio and files (base64), 1 MiB of structured
+ * content and the text. Other responses are read up to MAX_RESPONSE_BYTES.
+ */
+export const MAX_TOOL_RESULT_BYTES = 16 * 1024 * 1024;
+/** Pages of tools/list read at most. */
+const MAX_TOOL_PAGES = 20;
+/** Tools read at most. */
+const MAX_TOOLS = 2_000;
+/** JSON-RPC methods that are safe to send again after a network error or 502-504. */
+const SAFE_METHODS = new Set(['initialize', 'ping', 'tools/list', 'logging/setLevel']);
+
+export interface PlainClientOptions {
+  fetchFn?: FetchFn;
+  requestTimeoutMs?: number;
+  /** Static headers for agents authenticated by API key (only used without a TokenProvider). */
+  headers?: Record<string, string>;
+  /** Name used in log messages. */
+  label?: string;
+  retry?: Partial<RetryPolicy>;
+  /** Log each tool call (tool, endpoint, arguments), never credentials. */
+  logPayloads?: boolean;
+}
+
+/** What a site sends between and during calls, for the agent that uses the client. */
+export interface PlainClientEvents {
+  /** The site's tool list changed. */
+  toolsChanged?: () => void;
+  /** A log message from the site. */
+  log?: (params: LoggingMessageNotification['params']) => void;
+}
+
+/**
+ * A stream that fails once more than `maxBytes` pass through it, or (for event streams)
+ * once one event is over `maxEventBytes`. Events end at a blank line.
+ */
+function bounded(body: ReadableStream<Uint8Array>, { maxBytes, maxEventBytes }: { maxBytes: number; maxEventBytes?: number }, what: string): ReadableStream<Uint8Array> {
+  let total = 0;
+  let event = 0;
+  // Whether the last byte seen ended a line (a following line end makes a blank line); \r is skipped.
+  let lineEnded = false;
+  return body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        total += chunk.byteLength;
+        if (total > maxBytes) return controller.error(new Error(`${what} exceeded ${maxBytes} bytes`));
+        if (maxEventBytes !== undefined) {
+          for (const byte of chunk) {
+            if (byte === 0x0d) continue;
+            if (byte === 0x0a) {
+              if (lineEnded) event = 0;
+              lineEnded = true;
+            } else {
+              lineEnded = false;
+              if (++event > maxEventBytes) return controller.error(new Error(`An event from ${what} exceeded ${maxEventBytes} bytes`));
+            }
+          }
+        }
+        controller.enqueue(chunk);
+      },
+    }),
+  );
+}
+
+/** The JSON-RPC method of a request body, if it is one message. */
+function methodOf(body: unknown): string | undefined {
+  if (typeof body !== 'string') return undefined;
+  try {
+    const parsed = JSON.parse(body) as { method?: unknown };
+    return typeof parsed.method === 'string' ? parsed.method : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The bridge's fetch for one site's transport: see the module comment. `url` must be the site's URL:
+ * the transport sends nothing anywhere else, and a request elsewhere is refused before credentials are added.
+ */
+export function siteFetch(
+  url: string,
+  auth: TokenProvider | undefined,
+  { fetchFn = fetch, headers = {}, label = url, retry = DEFAULT_RETRY, timeoutMs = 120_000 }: { fetchFn?: FetchFn; headers?: Record<string, string>; label?: string; retry?: RetryPolicy; timeoutMs?: number } = {},
+): FetchFn {
+  assertSecureUrl(url, 'MCP server');
+  const target = new URL(url).href;
+  return (async (input: string | URL | Request, init: RequestInit = {}) => {
+    const href = input instanceof Request ? input.url : new URL(input).href;
+    if (href !== target) throw new Error(`${label}: refused a request to ${oneLine(href, 200)}, which is not the MCP server's URL`);
+    const method = init.method ?? 'GET';
+    const rpc = method === 'POST' ? methodOf(init.body) : undefined;
+    const idempotent = method !== 'POST' || (rpc !== undefined && (SAFE_METHODS.has(rpc) || rpc.startsWith('notifications/')));
+    const signal = init.signal ?? AbortSignal.timeout(timeoutMs);
+    const send = (credentials: Record<string, string>): Promise<Response> =>
+      withRetries(
+        () => {
+          const trace = currentTrace();
+          const merged = new Headers(init.headers);
+          for (const [key, value] of Object.entries(credentials)) merged.set(key, value);
+          if (trace) merged.set('traceparent', traceparent(trace));
+          // A redirect must never carry the credentials or replay the request elsewhere.
+          return fetchFn(target, { ...init, headers: merged, signal, redirect: 'error' });
+        },
+        { idempotent, signal, label: `${label} ${rpc ?? method}`, policy: retry },
+      );
+    let res: Response;
+    if (!auth) res = await send(headers);
+    else {
+      const token = await auth.accessToken();
+      res = await send({ authorization: `Bearer ${token}` });
+      if (res.status === 401) {
+        await res.body?.cancel();
+        const renewed = (await auth.renew(token)).accessToken;
+        res = await send({ authorization: `Bearer ${renewed}` });
+      }
+    }
+    if (!res.body) return res;
+    // A tool call's result may carry images and files; everything else is held to the usual bound.
+    const max = rpc === 'tools/call' ? MAX_TOOL_RESULT_BYTES : MAX_RESPONSE_BYTES;
+    const stream = res.headers.get('content-type')?.includes('text/event-stream');
+    const declared = Number(res.headers.get('content-length'));
+    if (!stream && Number.isFinite(declared) && declared > max) {
+      await res.body.cancel();
+      throw new Error(`Response from ${label} is too large (${declared} bytes)`);
+    }
+    // The standing stream (GET) lasts for the session, so it has no total; each event is still bounded.
+    const limits = stream
+      ? { maxBytes: method === 'GET' ? Number.POSITIVE_INFINITY : 2 * max, maxEventBytes: method === 'GET' ? MAX_TOOL_RESULT_BYTES : max }
+      : { maxBytes: max };
+    return new Response(bounded(res.body, limits, label), { status: res.status, statusText: res.statusText, headers: res.headers });
+  }) as FetchFn;
+}
+
+/** An HTTP failure the transport reports, as the bridge's HttpError (which the error advice understands). */
+function asHttpError(err: unknown, url: string): unknown {
+  if (err instanceof StreamableHTTPError && typeof err.code === 'number' && err.code >= 400) {
+    return new HttpError(url, err.code, err.message.replace(/^Streamable HTTP error: (Error POSTing to endpoint: )?/, ''));
+  }
+  return err;
+}
+
+/** The server dropped our session (HTTP 404 to a request carrying it): the request was not processed. */
+const sessionExpired = (err: unknown, hadSession: boolean): boolean => hadSession && err instanceof StreamableHTTPError && err.code === 404;
+
+/** Plain MCP mode's client to one MCP server (one site). */
+export class PlainMcpClient {
+  readonly endpoint: Endpoint;
+  /** The A2A tools the profile names (hidden from the forwarded tools), if any. */
+  readonly tools: ToolMap | undefined;
+  readonly #fetch: FetchFn;
+  readonly #timeoutMs: number;
+  readonly #label: string;
+  readonly #logPayloads: boolean;
+  #client: Promise<{ client: Client; transport: StreamableHTTPClientTransport }> | undefined;
+  #events: PlainClientEvents = {};
+  #level: LoggingLevel | undefined;
+  #closed = false;
+
+  constructor(endpoint: Endpoint, tools: ToolMap | undefined, auth: TokenProvider | undefined, opts: PlainClientOptions = {}) {
+    this.endpoint = endpoint;
+    this.tools = tools;
+    this.#timeoutMs = opts.requestTimeoutMs ?? 120_000;
+    this.#label = opts.label ?? endpoint.url;
+    this.#logPayloads = opts.logPayloads ?? false;
+    // Credentials are only ever sent to this URL (checked here, before anything is sent).
+    this.#fetch = siteFetch(endpoint.url, auth, {
+      ...(opts.fetchFn ? { fetchFn: opts.fetchFn } : {}),
+      headers: auth ? {} : { ...opts.headers },
+      label: this.#label,
+      retry: { ...DEFAULT_RETRY, ...opts.retry },
+      timeoutMs: this.#timeoutMs,
+    });
+  }
+
+  /** Where the site's notifications go. Set again by each user of the client; the latest wins. */
+  watch(events: PlainClientEvents): void {
+    this.#events = events;
+  }
+
+  /** The log level to ask the site for (passed on now if connected, else when connecting). */
+  async setLoggingLevel(level: LoggingLevel): Promise<void> {
+    this.#level = level;
+    if (!this.#client) return;
+    const { client } = await this.#client;
+    await this.#applyLevel(client);
+  }
+
+  /** The server's tools, read page by page within the bounds. */
+  async listTools(): Promise<Tool[]> {
+    return this.#inSession(async (client) => {
+      const tools: Tool[] = [];
+      let cursor: string | undefined;
+      for (let page = 0; page < MAX_TOOL_PAGES; page++) {
+        const list = await client.listTools(cursor ? { cursor } : {}, { timeout: this.#timeoutMs });
+        for (const tool of list.tools) if (tools.length < MAX_TOOLS) tools.push(tool);
+        cursor = list.nextCursor;
+        if (!cursor) break;
+      }
+      return tools;
+    });
+  }
+
+  /**
+   * Calls one tool and returns its result as the server sent it. Aborting `signal` cancels the call on
+   * the server too (`notifications/cancelled`). With `onprogress`, the server is asked for progress.
+   */
+  async callTool(name: string, args: Record<string, unknown>, { signal, onprogress }: { signal?: AbortSignal; onprogress?: (progress: Progress) => void } = {}): Promise<CallToolResult> {
+    return this.#inSession(async (client) => {
+      if (this.#logPayloads) log(payloadLine(this.#label, `tools/call ${name}`, { url: this.endpoint.url, params: args, headers: {} }));
+      const result = await client.callTool({ name, arguments: args }, CallToolResultSchema, {
+        timeout: this.#timeoutMs,
+        ...(signal ? { signal } : {}),
+        ...(onprogress ? { onprogress, resetTimeoutOnProgress: true, maxTotalTimeout: this.#timeoutMs * 5 } : {}),
+      });
+      return result as CallToolResult;
+    });
+  }
+
+  /** Ends the session and the standing stream. */
+  async close(): Promise<void> {
+    this.#closed = true;
+    const current = this.#client;
+    this.#client = undefined;
+    if (current) await current.then(({ client }) => client.close()).catch(() => undefined);
+  }
+
+  async #connect(): Promise<{ client: Client; transport: StreamableHTTPClientTransport }> {
+    if (this.#closed) throw new Error(`${this.#label}: the connection was closed`);
+    const client = new Client({ name: APP_NAME, version: VERSION }, { capabilities: {} });
+    // The SDK reports a failed standing stream here; the next call starts again if needed.
+    client.onerror = (err) => log(`${this.#label}: ${oneLine(err.message, 300)}`);
+    client.setNotificationHandler(ToolListChangedNotificationSchema, () => this.#events.toolsChanged?.());
+    client.setNotificationHandler(LoggingMessageNotificationSchema, (n) => this.#events.log?.(n.params));
+    const transport = new StreamableHTTPClientTransport(new URL(this.endpoint.url), {
+      fetch: this.#fetch,
+      // A dropped standing stream is opened again a few times; calls don't depend on it.
+      reconnectionOptions: { initialReconnectionDelay: 1_000, maxReconnectionDelay: 30_000, reconnectionDelayGrowFactor: 2, maxRetries: 3 },
+    });
+    try {
+      await client.connect(transport, { timeout: this.#timeoutMs });
+    } catch (err) {
+      await client.close().catch(() => undefined);
+      throw asHttpError(err, this.endpoint.url);
+    }
+    if (!client.getServerCapabilities()?.tools) {
+      await client.close().catch(() => undefined);
+      throw new Error(`The MCP server at ${this.endpoint.url} offers no tools`);
+    }
+    await this.#applyLevel(client);
+    return { client, transport };
+  }
+
+  async #applyLevel(client: Client): Promise<void> {
+    if (!this.#level || !client.getServerCapabilities()?.logging) return;
+    await client.setLoggingLevel(this.#level).catch((err: unknown) => log(`${this.#label}: could not set the log level: ${oneLine(String(err), 200)}`));
+  }
+
+  /** Runs `fn` with the current session, starting a new one once if the server dropped ours. */
+  async #inSession<T>(fn: (client: Client) => Promise<T>): Promise<T> {
+    for (let attempt = 0; ; attempt++) {
+      if (!this.#client) {
+        const starting = this.#connect();
+        this.#client = starting;
+        starting.catch(() => {
+          if (this.#client === starting) this.#client = undefined;
+        });
+      }
+      const current = this.#client;
+      const { client, transport } = await current;
+      const hadSession = transport.sessionId !== undefined;
+      try {
+        return await fn(client);
+      } catch (err) {
+        if (!sessionExpired(err, hadSession) || attempt > 0) throw asHttpError(err, this.endpoint.url);
+        if (this.#client === current) this.#client = undefined;
+        await client.close().catch(() => undefined);
+        log(`${this.#label}: the MCP server ended the session; starting a new one`);
+      }
+    }
+  }
+}

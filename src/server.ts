@@ -1,7 +1,7 @@
 /** The MCP server: one ask_agent tool (plus skills, get and cancel) over the configured A2A agents. */
 import { dirname } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import { SetLevelRequestSchema, type CallToolResult, type LoggingLevel } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { ask, followTask, isSettled, isTaskNotFound, type NormalisedTask, type Routing } from './a2a.ts';
 import { planRoute, resolveAddressing, targetFor, type Addressed, type RouteKind } from './addressing.ts';
@@ -204,8 +204,12 @@ export function createServer(
         );
       } else if (bridges.get(id) === cached) {
         bridges.set(id, { bridge: Promise.resolve(fresh), ready: fresh, at: now() });
+        // Calls still running on the old connection may finish first.
+        setTimeout(() => void current.close(), config.requestTimeoutMs).unref();
         return;
       }
+      // The fresh connection is not used (plain mode opens nothing until it is).
+      void fresh.close();
     } catch (err) {
       log(`${id}: could not refresh the agent card, keeping the previous one: ${oneLine(errorMessage(err), 300)}`);
     } finally {
@@ -511,8 +515,16 @@ export function createServer(
       // Tools are added and replaced in bursts (a site's list arriving re-registers every tool):
       // one tools/list_changed per burst, not one per tool, so the client lists the tools once.
       debouncedNotificationMethods: ['notifications/tools/list_changed'],
+      // Plain-mode sites' log messages are passed on (see PlainAgent).
+      ...(plainProfiles.length ? { capabilities: { logging: {} } } : {}),
     },
   );
+
+  // When the client goes, so do the sites' MCP sessions and standing streams.
+  server.server.onclose = () => {
+    for (const entry of bridges.values()) void entry.bridge.then((b) => b.close()).catch(() => undefined);
+    bridges.clear();
+  };
 
   // The A2A tools exist only when some agent takes A2A messages.
   const a2aTool: typeof server.registerTool = hasA2A ? server.registerTool.bind(server) : ((() => undefined) as unknown as typeof server.registerTool);
@@ -981,11 +993,21 @@ export function createServer(
 
   // Plain MCP agents: their own tools, kept in step with their servers in the background.
   const plainAgents = new Map<string, PlainAgent>();
+  // The level the client set: passed on to every site that supports logging. Until it is set, nothing is.
+  let logLevel: LoggingLevel | undefined;
+  if (plainProfiles.length) {
+    server.server.setRequestHandler(SetLevelRequestSchema, async (request) => {
+      logLevel = request.params.level;
+      for (const agent of plainAgents.values()) agent.setLogLevel(request.params.level);
+      return {};
+    });
+  }
   for (const profile of plainProfiles) {
     const agent = new PlainAgent(profile, {
       server,
       config,
       getBridge,
+      logLevel: () => logLevel,
       askForSite: (p, sites) => askForSite(p, sites, SITE_ARG),
       confirm,
       errorResult: (err, p, site) => {
@@ -1115,7 +1137,9 @@ export function createServer(
           return errorResult('Could not remove the site; the bridge log has the details.');
         }
         removeFromProfile(profile, label);
+        const removed = bridges.get(`${agent}@${label}`);
         bridges.delete(`${agent}@${label}`);
+        void removed?.bridge.then((b) => b.close()).catch(() => undefined);
         await plainAgents.get(agent)!.removeSite(label);
         log(`${agent}: removed site ${label}`);
         return text(`Removed site ${label} from agent ${agent}, with its saved sign-in.`);

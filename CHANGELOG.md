@@ -25,6 +25,11 @@ All notable changes to this project are documented here. The format follows
   - **Cancellation**, which reaches every site of a call.
   - **Log messages**, once the client sets a level: labelled `<agent>/<site>`, bounded and rate-limited. The bridge now declares `logging`.
   - **Tool list changes**: the site's tools are listed again and the client is told.
+- Plain MCP mode passes a site's requests to the client during a call (step 3 of `docs/design/full-mcp-forwarding.md`):
+  - **Questions to the user** (elicitation, form and URL mode), labelled with the agent and site and asked one at a time. URLs must be https. A call waiting for the user doesn't time out.
+  - **Requests for the client's model** (sampling), only for agents with `"relay": { "sampling": true }`. They ask for no context, and the system prompt names the source.
+
+  Sites are told only what the client supports, and requests outside a call are refused. Tool lists at startup now wait until the client has connected, so sites learn what it supports.
 - `instructions`: a short note per agent from the user, added to the server instructions. Agent-level `tags`.
 - Adding sites: `add_site` and `remove_site` let the user add and remove named sites of a plain-mode agent from the chat, after confirming (offered only to clients with elicitation), and the `sites add` / `sites remove` commands do the same from the command line. Added sites are kept in their own file (`A2A_BRIDGE_USER_SITES`), never in the profile file, are checked like the profile's sites, and can't shadow them. `"userSites": false` refuses them.
 

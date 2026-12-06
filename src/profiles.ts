@@ -273,6 +273,13 @@ const ForwardedContentSchema = z
   })
   .strict();
 
+const RelaySchema = z
+  .object({
+    /** Pass the sites' sampling requests (asking the client's model) on to the client. */
+    sampling: z.boolean().optional(),
+  })
+  .strict();
+
 const FanOutSchema = z.union([
   z.literal(false),
   z
@@ -357,6 +364,8 @@ const ProfileSchema = z
     forwardedTools: ForwardedToolsSchema.optional(),
     /** Which content types plain MCP mode forwards in results, besides the built-in allowlist. Only with `"mcpMode": "plain"`. */
     forwardedContent: ForwardedContentSchema.optional(),
+    /** What plain MCP mode passes on from the sites besides tool calls (opt-in). Only with `"mcpMode": "plain"`. */
+    relay: RelaySchema.optional(),
     /** Overrides the card's `capabilities.streaming`. */
     streaming: z.boolean().optional(),
     /**
@@ -464,6 +473,8 @@ export interface AgentProfile {
   forwardedTools?: ForwardedTools;
   /** Plain MCP mode's additions to the forwarded content types. */
   forwardedContent?: { mimeTypes: string[] };
+  /** Plain MCP mode's opt-in relays. */
+  relay?: { sampling?: boolean };
   streaming?: boolean;
   auth: AuthConfig;
   quirks: { streamDeltasWithoutAppend?: boolean };
@@ -543,6 +554,7 @@ export function resolveProfile(name: string, input: ProfileInput): AgentProfile 
   }
   const plain = merged.mcpMode === 'plain';
   if (merged.forwardedTools && !plain) throw new Error(`Agent "${name}": forwardedTools is used only with "mcpMode": "plain"`);
+  if (merged.relay && !plain) throw new Error(`Agent "${name}": relay is used only with "mcpMode": "plain"`);
   if (merged.forwardedContent && !plain) throw new Error(`Agent "${name}": forwardedContent is used only with "mcpMode": "plain"`);
   if (merged.fanOut !== undefined && !plain) throw new Error(`Agent "${name}": fanOut is used only with "mcpMode": "plain"`);
   if (merged.fanOut && merged.fanOut.include && merged.fanOut.exclude) throw new Error(`Agent "${name}": set fanOut.include or fanOut.exclude, not both`);
@@ -599,6 +611,7 @@ export function resolveProfile(name: string, input: ProfileInput): AgentProfile 
     ...(merged.instructions ? { instructions: merged.instructions } : {}),
     ...(merged.fanOut !== undefined ? { fanOut: merged.fanOut } : {}),
     ...(merged.forwardedContent ? { forwardedContent: merged.forwardedContent } : {}),
+    ...(merged.relay ? { relay: merged.relay } : {}),
     ...(merged.userSites !== undefined ? { userSites: merged.userSites } : {}),
     ...(merged.siteIdentity ? { siteIdentity: merged.siteIdentity } : {}),
     targets: Object.entries(merged.targets ?? {}).map(([targetName, t]) => {

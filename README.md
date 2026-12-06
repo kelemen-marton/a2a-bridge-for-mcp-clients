@@ -246,6 +246,7 @@ Profiles live in `~/.config/a2a-bridge-for-mcp-clients/agents.json`. Use `A2A_BR
 | `mcpTools` | Instead of `cardUrl` and `endpoint`: reach the agent through a remote MCP server whose tools implement the A2A methods (or, in plain mode, its own tools). `{ url, toolPrefix?, toolSuffix?, tools?, version? }`; the URL may contain `{site}`, filled per site, and with `siteIdentity` `{cloudId}`. See [Agents reachable as MCP tools](#agents-reachable-as-mcp-tools). |
 | `mcpMode` | For agents behind an MCP server: `"a2a"` (the default) runs A2A over its tools; `"plain"` forwards its own tools instead. See [Plain MCP mode](#plain-mcp-mode). |
 | `forwardedTools` | With `"mcpMode": "plain"`: `{ include?, exclude?, prefix? }`, which tools are forwarded and under what prefix. |
+| `relay` | With `"mcpMode": "plain"`: `{ sampling }`, `true` to pass the sites' sampling requests on to the client. Off by default. |
 | `forwardedContent` | With `"mcpMode": "plain"`: `{ mimeTypes }`, image, audio and file types forwarded in results besides the built-in list. Never `text/html` or `image/svg+xml`. |
 | `streaming` | Overrides the card's streaming capability. |
 | `auth` | Defaults to `{ "type": "oauth" }` (discovery + dynamic client registration). Options: `oauth` with optional `clientId`/`clientSecretEnv` (pre-registered client), `authorizationEndpoint` + `tokenEndpoint` (skips discovery), `scopes`, `issuer`, `resource`, `authorizeParams`, `redirectUri` (see [Callback URLs](#callback-urls)); `header` (`name` + `valueEnv`); `none`. |
@@ -430,6 +431,10 @@ With `"mcpMode": "plain"`, the bridge forwards an MCP server's own tools to the 
   - **Cancellation.** Cancelling a call cancels it on the site, and on every site of a fan-out.
   - **Log messages.** Once the client sets a log level (`logging/setLevel`), sites that support logging get the same level, and their messages are passed on with `logger` set to `<agent>/<site>`: at most 20 a second per site, `data` up to 16 KiB.
   - **Tool list changes.** When a site announces that its tools changed, the bridge lists them again (once per 2 seconds) and tells the client.
+  - **Questions to the user (elicitation).** A site's question during a call is passed to the client, prefixed with who asks ("Agent mon, site prod-eu asks: …"); the answer goes back to that site only. Both form and URL mode work, as far as the client supports them, and URLs must be https. While the user answers, the call doesn't time out.
+  - **Requests for the client's model (sampling).** Passed on only when the client supports sampling and the agent opts in with `"relay": { "sampling": true }`, since it lets a remote server put text in front of the user's model. The request asks for no context, and its system prompt says which agent and site it comes from.
+
+  Sites are told the bridge supports only what the client supports, and never roots. A site's question outside a call is refused. In a fan-out, the sites' questions are asked one at a time.
 
   A fan-out reports its own progress: how many sites have finished, plus each running site's share where it reports one, out of the number of sites.
 - **Sign-in and startup.** At startup the bridge shows the last tool list it saw (cached under `<credentials dir>/plain-tools/`, names and schemas only) and refreshes it in the background with saved or refreshable credentials only. Until an agent's tools are listed, a `<prefix>__connect` tool signs in (which may open a browser) and lists them. The client is told when the list changes.

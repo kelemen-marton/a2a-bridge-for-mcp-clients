@@ -1008,6 +1008,7 @@ export function createServer(
       config,
       getBridge,
       logLevel: () => logLevel,
+      clientCapabilities: () => server.server.getClientCapabilities(),
       askForSite: (p, sites) => askForSite(p, sites, SITE_ARG),
       confirm,
       errorResult: (err, p, site) => {
@@ -1017,7 +1018,16 @@ export function createServer(
       },
     });
     plainAgents.set(profile.name, agent);
-    void agent.start({ listInBackground: plainStartup }).catch((err: unknown) => log(`${profile.name}: ${oneLine(errorMessage(err), 300)}`));
+    void agent.start({ listInBackground: false }).catch((err: unknown) => log(`${profile.name}: ${oneLine(errorMessage(err), 300)}`));
+  }
+  // The sites are listed once the client has said what it supports: a site's session tells the site
+  // which of the client's capabilities (elicitation, sampling) the bridge can pass on.
+  if (plainStartup && plainAgents.size) {
+    const previous = server.server.oninitialized;
+    server.server.oninitialized = () => {
+      previous?.();
+      for (const agent of plainAgents.values()) void agent.listAll().catch((err: unknown) => log(`${agent.profile.name}: ${oneLine(errorMessage(err), 300)}`));
+    };
   }
 
   // Adding and removing sites from the chat: only where the user can be asked to confirm, since a

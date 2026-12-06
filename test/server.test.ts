@@ -71,7 +71,8 @@ describe('MCP server', () => {
 
   it('lists every configuration variable in server.json for the MCP Registry', async () => {
     const { readFile } = await import('node:fs/promises');
-    const config = await readFile(new URL('../src/config.ts', import.meta.url), 'utf8');
+    // Variables are read in config.ts, and in activation.ts for the environment.
+    const config = (await Promise.all(['config', 'activation'].map((f) => readFile(new URL(`../src/${f}.ts`, import.meta.url), 'utf8')))).join('\n');
     const fromCode = [...new Set(config.match(/A2A_BRIDGE_[A-Z_]+[A-Z]/g))].sort();
     const server = JSON.parse(await readFile(new URL('../server.json', import.meta.url), 'utf8')) as {
       packages: Array<{ environmentVariables: Array<{ name: string }> }>;

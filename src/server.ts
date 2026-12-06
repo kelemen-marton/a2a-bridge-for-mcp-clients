@@ -7,20 +7,22 @@ import { ask, followTask, isSettled, isTaskNotFound, type NormalisedTask, type R
 import { planRoute, resolveAddressing, targetFor, type Addressed, type RouteKind } from './addressing.ts';
 import { addSavedSites, connect, signIns, type Bridge, type SignIn } from './bridge.ts';
 import { fetchAgentCard, tenantEndpoint, type AgentCard } from './card.ts';
-import type { Config } from './config.ts';
+import { credentialsFile, type Config } from './config.ts';
 import { formatAskResult, formatError, formatTask, MAX_HISTORY_MESSAGES, wrapUntrusted, type MetaFields, type ToolOutput } from './format.ts';
 import { DiscoveryError } from './mcp-tools.ts';
 import { SignInRequiredError, withoutSignIn } from './oauth.ts';
+import { AuthStore } from './store.ts';
 import { errorMessage, sameOrigin } from './http.ts';
 import { log } from './log.ts';
 import { APP_NAME, CLI_NAME, DESCRIPTION, DISPLAY_NAME, ICONS, REPOSITORY_URL, VERSION } from './meta.ts';
-import { describeSiteFacets, type AgentProfile, type Profiles } from './profiles.ts';
+import { describeSiteFacets, findSite, newUserSite, userSitesRefused, type AgentProfile, type NamedSite, type Profiles } from './profiles.ts';
 import { describeAccount, matchSite, normaliseSite, siteIdentityHook, sitesMentioned, type SiteIdentity } from './sites.ts';
 import { cleanText, oneLine } from './text.ts';
 import { currentTrace, inTrace } from './trace.ts';
 import { currentTask, isInterruptedState, isTerminalState, SessionStore, type SessionRecord } from './sessions.ts';
 import { describeSkills, MEDIA_TYPE_SCHEMAS, planSkill, skillCatalog, type SkillPlan } from './skills.ts';
-import { PlainAgent, prefixOf, SITE_ARG } from './plain.ts';
+import { connectToolName, PlainAgent, prefixOf, SITE_ARG } from './plain.ts';
+import { addToProfile, deleteUserSite, removeFromProfile, saveUserSite } from './user-sites.ts';
 
 const MAX_MESSAGE_CHARS = 20_000;
 /** A2A ids are UUID-like; anything else is a mistake or an injection attempt. */
@@ -926,31 +928,147 @@ export function createServer(
     }),
   );
 
+  /** A yes/no question to the user: undefined when the client can't ask. */
+  const confirm = async (message: string): Promise<boolean | undefined> => {
+    if (!server.server.getClientCapabilities()?.elicitation) return undefined;
+    try {
+      const result = await server.server.elicitInput({ mode: 'form', message, requestedSchema: { type: 'object', properties: {} } });
+      return result.action === 'accept';
+    } catch (err) {
+      log(`Could not ask the user: ${errorMessage(err)}`);
+      return undefined;
+    }
+  };
+
   // Plain MCP agents: their own tools, kept in step with their servers in the background.
+  const plainAgents = new Map<string, PlainAgent>();
   for (const profile of plainProfiles) {
     const agent = new PlainAgent(profile, {
       server,
       config,
       getBridge,
       askForSite: (p, sites) => askForSite(p, sites, SITE_ARG),
-      confirm: async (message) => {
-        if (!server.server.getClientCapabilities()?.elicitation) return undefined;
-        try {
-          const result = await server.server.elicitInput({ mode: 'form', message, requestedSchema: { type: 'object', properties: {} } });
-          return result.action === 'accept';
-        } catch (err) {
-          log(`Could not ask the user: ${errorMessage(err)}`);
-          return undefined;
-        }
-      },
+      confirm,
       errorResult: (err, p, site) => {
         log(`${p.name}${site ? `@${site}` : ''}: ${oneLine(errorMessage(err), 1_000)}`);
         const text = formatError(err, { agent: p.name, ...(site ? { site } : {}), forbiddenHint: p.forbiddenHint, command: CLI_NAME, authType: p.auth.type });
         return errorResult(text);
       },
     });
+    plainAgents.set(profile.name, agent);
     void agent.start({ listInBackground: plainStartup }).catch((err: unknown) => log(`${profile.name}: ${oneLine(errorMessage(err), 300)}`));
   }
+
+  // Adding and removing sites from the chat: only where the user can be asked to confirm, since a
+  // site is where the bridge sends sign-ins. Registered once the client says what it supports.
+  const siteOwners = plainProfiles.filter((p) => !userSitesRefused(p)).map((p) => p.name);
+  if (siteOwners.length) {
+    const previous = server.server.oninitialized;
+    server.server.oninitialized = () => {
+      previous?.();
+      if (server.server.getClientCapabilities()?.elicitation) registerSiteTools(siteOwners as [string, ...string[]]);
+    };
+  }
+  const text = (t: string): CallToolResult => ({ content: [{ type: 'text', text: t }] });
+  const registerSiteTools = (owners: [string, ...string[]]): void => {
+    const agentArg = z.enum(owners).describe('The agent (in plain MCP mode) to change');
+    server.registerTool(
+      'add_site',
+      {
+        title: 'Add a site to an agent',
+        description:
+          `Add a named site (another instance of the same MCP server, e.g. another region or environment) to agent ${owners.join(', ')}, when the user asks to. ` +
+          'The user is shown exactly what will be saved and must confirm; then the site is signed in to (this may open a browser window) and its tools are listed. ' +
+          "Sites are saved in the user's own file, not in the profile file. Only the URL the user gave may be used.",
+        inputSchema: {
+          agent: agentArg,
+          label: z.string().max(32).describe('Short name, 1-32 lowercase letters, digits and -, e.g. prod-eu'),
+          url: z.string().max(500).describe("The site's MCP server, an https URL the user gave"),
+          description: z.string().max(200).optional().describe('What the site is, e.g. "Production, EU data residency"'),
+          aliases: z.array(z.string().max(32)).max(10).optional().describe('Other names the user may use for it, e.g. eu'),
+          tags: z.array(z.string().max(32)).max(20).optional().describe('Tags for choosing several sites, e.g. prod'),
+        },
+        annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+      },
+      async ({ agent, label, url, description, aliases, tags }) => {
+        const profile = profiles.agents.get(agent)!;
+        const plain = plainAgents.get(agent)!;
+        let site: NamedSite;
+        try {
+          site = newUserSite(profile, label, { url, ...(description ? { description } : {}), ...(aliases ? { aliases } : {}), ...(tags ? { tags } : {}) });
+        } catch (err) {
+          return errorResult(errorMessage(err));
+        }
+        const details = [
+          `Add site ${site.label} to agent ${agent}?`,
+          `URL: ${site.url}`,
+          ...(site.description ? [`Description: ${site.description}`] : []),
+          ...(site.aliases.length ? [`Aliases: ${site.aliases.join(', ')}`] : []),
+          ...(site.tags.length ? [`Tags: ${site.tags.join(', ')}`] : []),
+          `It is saved in ${config.userSitesFile}, and signing in to it may open a browser window.`,
+        ].join('\n');
+        const ok = await confirm(details);
+        if (ok === undefined) return errorResult('The user could not be asked to confirm, so the site was not added.');
+        if (!ok) return text(`The user declined: site ${site.label} was not added.`);
+        try {
+          await saveUserSite(config, agent, site);
+        } catch (err) {
+          log(`Could not save ${config.userSitesFile}: ${errorMessage(err)}`);
+          return errorResult('Could not save the site; the bridge log has the details.');
+        }
+        addToProfile(profile, site);
+        log(`${agent}: added site ${site.label} (${site.url})`);
+        try {
+          const count = await plain.addSite(site.label);
+          return text(`Added site ${site.label} to agent ${agent}, signed in, and listed ${count} tools. Pass ${SITE_ARG}: "${site.label}" to use it.`);
+        } catch (err) {
+          return text(
+            `Added site ${site.label} to agent ${agent}, but could not list its tools yet: ${oneLine(cleanText(errorMessage(err)), 500)}. ` +
+              `${connectToolName(profile)} with ${SITE_ARG}: "${site.label}" tries again.`,
+          );
+        }
+      },
+    );
+    server.registerTool(
+      'remove_site',
+      {
+        title: 'Remove a site from an agent',
+        description:
+          'Remove a site the user added (with add_site) from an agent, with its saved sign-in, when the user asks to. The user must confirm. ' +
+          "Sites from the profile file can't be removed here.",
+        inputSchema: { agent: agentArg, site: z.string().max(253).describe('The site label or alias') },
+        annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+      },
+      async ({ agent, site: input }) => {
+        const profile = profiles.agents.get(agent)!;
+        const label = findSite(profile, input);
+        const site = label ? profile.namedSites?.get(label) : undefined;
+        if (!label || !site) return errorResult(`Agent ${agent} has no site ${oneLine(input, 100)}. Its sites: ${profile.sites.join(', ')}.`);
+        if (!site.userAdded) {
+          return errorResult(
+            `Site ${label} comes from the profile file, so it can't be removed here. To stop using it in this environment, leave it out of the environment ` +
+              `(for example "!${agent}:${label}" in the profile's environments); to forget its sign-in, run \`${CLI_NAME} logout ${agent} --site ${label}\`.`,
+          );
+        }
+        if (profile.sites.length === 1) return errorResult(`Site ${label} is the only site of agent ${agent}, so it can't be removed.`);
+        const ok = await confirm(`Remove site ${label} (${site.url}) from agent ${agent}, and its saved sign-in?`);
+        if (ok === undefined) return errorResult('The user could not be asked to confirm, so the site was not removed.');
+        if (!ok) return text(`The user declined: site ${label} was not removed.`);
+        try {
+          await deleteUserSite(config, agent, label);
+          await new AuthStore(credentialsFile(config, agent, label)).clear();
+        } catch (err) {
+          log(`Could not remove site ${label} of ${agent}: ${errorMessage(err)}`);
+          return errorResult('Could not remove the site; the bridge log has the details.');
+        }
+        removeFromProfile(profile, label);
+        bridges.delete(`${agent}@${label}`);
+        await plainAgents.get(agent)!.removeSite(label);
+        log(`${agent}: removed site ${label}`);
+        return text(`Removed site ${label} from agent ${agent}, with its saved sign-in.`);
+      },
+    );
+  };
 
   return server;
 }

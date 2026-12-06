@@ -7,23 +7,64 @@
  *   <command> agents                         list the configured agents
  *   <command> login [agent] [--site <host>]  sign in to an OAuth agent ahead of time
  *   <command> logout [agent] [--site <host>] forget an agent's stored credentials (all its sites without --site)
+ *   <command> sites add|remove <agent> <label> ...  add or remove a named site of a plain MCP agent
  *   <command> help | --help | -h             show the help page
  *   <command> --version | -v                 print the version
  */
 import { createInterface } from 'node:readline/promises';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { addSavedSites, connect, type Bridge } from './bridge.ts';
-import { credentialsFile, loadConfig } from './config.ts';
+import { credentialsFile, loadConfig, type Config } from './config.ts';
 import { formatError } from './format.ts';
 import { signInPrompt } from './oauth.ts';
 import { helpText } from './help.ts';
 import { log } from './log.ts';
 import { APP_NAME, CLI_NAME, VERSION } from './meta.ts';
 import { activate, describeActivation } from './activation.ts';
-import { AGENT_NAME, findSite, loadProfiles, type AgentProfile, type Profiles } from './profiles.ts';
+import { AGENT_NAME, findSite, loadProfiles, newUserSite, type AgentProfile, type Profiles } from './profiles.ts';
+import { deleteUserSite, mergeUserSites, saveUserSite } from './user-sites.ts';
 import { createServer, describeAgents } from './server.ts';
 import { describeSite, matchSite, missingSiteIdentity, normaliseSite, siteIdentityHook, type SiteIdentity } from './sites.ts';
 import { AuthStore } from './store.ts';
+
+/** `sites add <agent> <label> --url <url> [--description d] [--alias a]... [--tag t]...` and `sites remove <agent> <label>`. */
+async function sitesCommand(config: Config, profiles: Profiles, args: string[]): Promise<void> {
+  const [action, agent, label, ...options] = args;
+  if ((action !== 'add' && action !== 'remove') || !agent || !label) {
+    throw new Error('Usage: sites add <agent> <label> --url <url> [--description <text>] [--alias <a>]... [--tag <t>]...  |  sites remove <agent> <label>');
+  }
+  const profile = pickProfile(profiles, agent);
+  if (action === 'remove') {
+    if (options.length) throw new Error(`Unexpected argument "${options[0]}"`);
+    const site = findSite(profile, label);
+    const named = site ? profile.namedSites?.get(site) : undefined;
+    if (!site || !named) throw new Error(`Agent "${profile.name}" has no site "${label}"`);
+    if (!named.userAdded) throw new Error(`Site ${site} comes from the profile file (${config.profilesFile}); remove it there`);
+    await deleteUserSite(config, profile.name, site);
+    await new AuthStore(credentialsFile(config, profile.name, site)).clear();
+    log(`Removed site ${site} of ${profile.name} and its saved sign-in`);
+    return;
+  }
+  const input: { url?: string; description?: string; aliases: string[]; tags: string[] } = { aliases: [], tags: [] };
+  for (let i = 0; i < options.length; i++) {
+    const option = options[i]!;
+    const value = options[++i];
+    if (value === undefined) throw new Error(`${option} needs a value`);
+    if (option === '--url') input.url = value;
+    else if (option === '--description') input.description = value;
+    else if (option === '--alias') input.aliases.push(value);
+    else if (option === '--tag') input.tags.push(value);
+    else throw new Error(`Unknown option ${option}`);
+  }
+  const site = newUserSite(profile, label, {
+    ...(input.url ? { url: input.url } : {}),
+    ...(input.description ? { description: input.description } : {}),
+    ...(input.aliases.length ? { aliases: input.aliases } : {}),
+    ...(input.tags.length ? { tags: input.tags } : {}),
+  });
+  await saveUserSite(config, profile.name, site);
+  log(`Added site ${site.label} (${site.url}) to ${profile.name}, saved in ${config.userSitesFile}. Sign in with: ${CLI_NAME} login ${profile.name} --site ${site.label}`);
+}
 
 function pickProfile(profiles: Profiles, name: string | undefined): AgentProfile {
   const agent = name ?? profiles.defaultAgent;
@@ -109,10 +150,11 @@ async function main(argv: string[]): Promise<void> {
   }
   const config = loadConfig();
   const profiles = await loadProfiles(config.profilesFile);
+  for (const note of await mergeUserSites(config, profiles)) log(note);
   await addSavedSites(config, profiles);
   for (const message of missingSiteIdentity(profiles.agents.values())) log(message);
   const [command = 'serve', ...rest] = argv;
-  const { agent: agentArg, site: siteArg } = command === 'serve' || command === 'agents' ? {} : parseArgs(rest);
+  const { agent: agentArg, site: siteArg } = command === 'serve' || command === 'agents' || command === 'sites' ? {} : parseArgs(rest);
 
   switch (command) {
     case 'serve': {
@@ -190,6 +232,10 @@ async function main(argv: string[]): Promise<void> {
         await new AuthStore(file).clear();
         log(`Removed ${file}`);
       }
+      return;
+    }
+    case 'sites': {
+      await sitesCommand(config, profiles, rest);
       return;
     }
     default:

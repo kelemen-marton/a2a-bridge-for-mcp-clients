@@ -336,3 +336,110 @@ describe('router: fan-out', () => {
     await rm(dir, { recursive: true, force: true });
   });
 });
+
+describe('router: sites the user adds', () => {
+  it('checks a new site like the profile’s own', async () => {
+    const { newUserSite, MAX_SITES } = await import('../src/profiles.ts');
+    const mon = named(three);
+    const site = newUserSite(mon, 'dev', { url: 'https://dev.example.com/mcp', aliases: ['Local', 'local'], tags: ['DEV'] });
+    assert.deepEqual(site, { label: 'dev', url: 'https://dev.example.com/mcp', aliases: ['local'], tags: ['dev'], userAdded: true });
+    assert.throws(() => newUserSite(mon, 'dev', { url: 'https://dev.example.com/mcp', auth: { type: 'none' } }), /Invalid site dev/);
+    assert.throws(() => newUserSite(mon, 'dev', { url: 'https://dev.example.com/mcp', aliases: ['dev'] }), /own label as an alias/);
+    assert.throws(() => newUserSite(mon, 'staging', { url: 'https://x.example.com/mcp' }), /already has "staging"/);
+    const host = parseProfiles({ agents: { kb: { mcpMode: 'plain', mcpTools: { url: 'https://kb.example.com/mcp' }, auth: { type: 'none' }, sites: ['a.example.com'] } } }).agents.get('kb')!;
+    assert.throws(() => newUserSite(host, 'dev', { url: 'https://dev.example.com/mcp' }), /no named sites/);
+    assert.throws(() => newUserSite(named(three, { userSites: false }), 'dev', { url: 'https://dev.example.com/mcp' }), /"userSites": false/);
+    const full = named(Object.fromEntries(Array.from({ length: MAX_SITES }, (_, i) => [`s${i}`, { url: `https://s${i}.example.com/mcp` }])));
+    assert.throws(() => newUserSite(full, 'one-more', { url: 'https://x.example.com/mcp' }), /the most it can have/);
+  });
+
+  it('merges saved sites at startup, skipping those that no longer fit', async () => {
+    const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { loadConfig } = await import('../src/config.ts');
+    const { mergeUserSites, deleteUserSite } = await import('../src/user-sites.ts');
+    const dir = await mkdtemp(join(tmpdir(), 'a2a-user-sites-'));
+    try {
+      const config = loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: dir, A2A_BRIDGE_USER_SITES: join(dir, 'user-sites.json') });
+      await writeFile(
+        config.userSitesFile,
+        JSON.stringify({
+          agents: {
+            mon: { dev: { url: 'https://dev.example.com/mcp', tags: ['dev'] }, us: { url: 'https://other.example.com/mcp' } },
+            gone: { x: { url: 'https://x.example.com/mcp' } },
+          },
+        }),
+        { mode: 0o600 },
+      );
+      const profiles = parseProfiles({ agents: { mon: { mcpMode: 'plain', auth: { type: 'none' }, sites: three } } });
+      const notes = await mergeUserSites(config, profiles);
+      assert.equal(notes.length, 2, notes.join('\n'));
+      assert.match(notes[0]!, /site us of agent mon is ignored: .*already has "us"/);
+      assert.match(notes[1]!, /agent gone is not in the profiles/);
+      const mon = profiles.agents.get('mon')!;
+      assert.deepEqual(mon.sites, ['stage', 'prod-us', 'prod-eu', 'dev']);
+      assert.equal(mon.namedSites!.get('dev')!.userAdded, true);
+      assert.equal(mon.namedSites!.get('stage')!.userAdded, undefined);
+
+      // A profile that refuses user sites keeps its own.
+      const refusing = parseProfiles({ agents: { mon: { mcpMode: 'plain', auth: { type: 'none' }, sites: three, userSites: false } } });
+      assert.match((await mergeUserSites(config, refusing)).join('\n'), /site dev of agent mon is ignored: .*"userSites": false/);
+      assert.deepEqual(refusing.agents.get('mon')!.sites, ['stage', 'prod-us', 'prod-eu']);
+
+      assert.equal(await deleteUserSite(config, 'mon', 'dev'), true);
+      assert.equal(await deleteUserSite(config, 'mon', 'dev'), false);
+
+      await writeFile(config.userSitesFile, '{"sites": []}', { mode: 0o600 });
+      assert.match((await mergeUserSites(config, profiles)).join('\n'), /is not a valid user sites file/);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('router: the sites command', () => {
+  it('adds a site to the user’s file and removes only sites the user added', async () => {
+    const { mkdtemp, readFile, rm, writeFile } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { execFile } = await import('node:child_process');
+    const { fileURLToPath } = await import('node:url');
+    const dir = await mkdtemp(join(tmpdir(), 'a2a-sites-cli-'));
+    const env = {
+      PATH: process.env['PATH'],
+      HOME: dir,
+      A2A_BRIDGE_PROFILES: join(dir, 'agents.json'),
+      A2A_BRIDGE_CREDENTIALS_DIR: join(dir, 'credentials'),
+      A2A_BRIDGE_USER_SITES: join(dir, 'user-sites.json'),
+    };
+    const run = (...args: string[]) =>
+      new Promise<{ code: number; stderr: string }>((resolve) => {
+        execFile(process.execPath, [fileURLToPath(new URL('../src/index.ts', import.meta.url)), 'sites', ...args], { env }, (err, _stdout, stderr) =>
+          resolve({ code: err ? ((err as { code?: number }).code ?? 1) : 0, stderr }),
+        );
+      });
+    try {
+      await writeFile(env.A2A_BRIDGE_PROFILES, JSON.stringify({ agents: { mon: { mcpMode: 'plain', auth: { type: 'none' }, sites: three } } }));
+      const added = await run('add', 'mon', 'dev', '--url', 'https://dev.example.com/mcp', '--alias', 'Local', '--tag', 'dev', '--description', 'Development');
+      assert.equal(added.code, 0, added.stderr);
+      assert.match(added.stderr, /Added site dev \(https:\/\/dev\.example\.com\/mcp\) to mon/);
+      assert.deepEqual(JSON.parse(await readFile(env.A2A_BRIDGE_USER_SITES, 'utf8')), {
+        agents: { mon: { dev: { url: 'https://dev.example.com/mcp', description: 'Development', aliases: ['local'], tags: ['dev'] } } },
+      });
+
+      const taken = await run('add', 'mon', 'other', '--url', 'https://other.example.com/mcp', '--alias', 'local');
+      assert.notEqual(taken.code, 0);
+      assert.match(taken.stderr, /already has "local"/);
+      const fromProfile = await run('remove', 'mon', 'stage');
+      assert.notEqual(fromProfile.code, 0);
+      assert.match(fromProfile.stderr, /comes from the profile file/);
+
+      const removed = await run('remove', 'mon', 'local');
+      assert.equal(removed.code, 0, removed.stderr);
+      assert.deepEqual(JSON.parse(await readFile(env.A2A_BRIDGE_USER_SITES, 'utf8')), { agents: {} });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});

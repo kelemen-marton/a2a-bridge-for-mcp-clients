@@ -23,6 +23,8 @@ export interface Config {
   logPayloads: boolean;
   /** Save the start of each conversation's first message as its title. On by default. */
   sessionTitles: boolean;
+  /** Sites the user added from the chat or the CLI, merged into the profiles. */
+  userSitesFile: string;
 }
 
 function positiveInt(env: NodeJS.ProcessEnv, name: string, fallback: number, max = Number.MAX_SAFE_INTEGER): number {
@@ -62,6 +64,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     sessionsFile: env['A2A_BRIDGE_SESSIONS_FILE'] || join(credentialsDir, '_sessions.json'),
     logPayloads: flag(env, 'A2A_BRIDGE_LOG_PAYLOADS'),
     sessionTitles: flag(env, 'A2A_BRIDGE_SESSION_TITLES', true),
+    // Next to the default profile, never next to a profile file an administrator may share.
+    userSitesFile: env['A2A_BRIDGE_USER_SITES'] || join(dir, 'user-sites.json'),
   };
 }
 

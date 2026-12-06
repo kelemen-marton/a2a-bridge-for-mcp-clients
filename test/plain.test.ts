@@ -4,7 +4,7 @@
  * client against a local MCP server that offers its own tools.
  */
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, beforeEach, describe, it, mock } from 'node:test';
@@ -28,7 +28,7 @@ import {
   SITES_ARG,
   toolCacheFile,
 } from '../src/plain.ts';
-import { parseProfiles, type AgentProfile } from '../src/profiles.ts';
+import { parseProfiles, type AgentProfile, type Profiles } from '../src/profiles.ts';
 import { createServer } from '../src/server.ts';
 import { startMcpToolsAgent, TOOL_PREFIX, TOOL_SUFFIX, type McpToolsAgent } from './fixtures/mcp-tools-agent.ts';
 import { startStaticCardServer, type StaticCardServer } from './fixtures/static-card-server.ts';
@@ -285,10 +285,16 @@ describe('plain MCP mode: end to end', () => {
   const asked: string[] = [];
   async function open(
     agents: Record<string, unknown>,
-    options: { plainStartup?: boolean; elicit?: (sites: string[]) => string; confirm?: (message: string) => boolean } = {},
+    options: {
+      plainStartup?: boolean;
+      elicit?: (sites: string[]) => string;
+      confirm?: (message: string) => boolean;
+      prepare?: (profiles: Profiles) => Promise<Profiles>;
+    } = {},
   ): Promise<void> {
     await client?.close();
-    const profiles = parseProfiles({ agents });
+    const parsed = parseProfiles({ agents });
+    const profiles = options.prepare ? await options.prepare(parsed) : parsed;
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     const asking = options.elicit || options.confirm;
     client = new Client({ name: 'plain', version: '0' }, asking ? { capabilities: { elicitation: {} } } : {});
@@ -315,10 +321,11 @@ describe('plain MCP mode: end to end', () => {
       capabilities: { extensions: [{ uri: MCP_TOOLS_EXTENSION, required: false, params: { mcpUrl: agent.url.replace('/mcp/app', '/mcp/{site}') } }] },
     });
     credentialsDir = await mkdtemp(join(tmpdir(), 'a2a-plain-'));
-    config = loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: credentialsDir });
+    config = loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: credentialsDir, A2A_BRIDGE_USER_SITES: join(credentialsDir, 'user-sites.json') });
   });
   beforeEach(async () => {
     await rm(join(credentialsDir, 'plain-tools'), { recursive: true, force: true });
+    await rm(config.userSitesFile, { force: true });
     agent.calls.length = 0;
     asked.length = 0;
   });
@@ -574,6 +581,101 @@ describe('plain MCP mode: end to end', () => {
       // One site is a plain call.
       const one = await call('mon__stats', { [SITES_ARG]: ['s'] });
       assert.match(one.text, /^site: south$/m);
+    });
+
+    describe('adding and removing sites from the chat', () => {
+      const west = () => ({ agent: 'mon', label: 'west', url: url('west.example.com'), description: 'Production, west', aliases: ['W'], tags: ['Prod'] });
+
+      it('offers add_site and remove_site only to clients that can confirm, and not when the profile refuses', async () => {
+        await open(profile());
+        assert.ok(!(await names()).includes('add_site'), 'no elicitation, no add_site');
+        await open(profile(), { confirm: () => true });
+        assert.ok((await names()).includes('add_site'));
+        assert.ok((await names()).includes('remove_site'));
+        await open(profile({ userSites: false }), { confirm: () => true });
+        assert.ok(!(await names()).includes('add_site'), 'userSites: false');
+      });
+
+      it('adds a site after the user confirms: saved owner-only, signed in, listed and usable', async () => {
+        await open(profile(), { confirm: () => true });
+        const added = await call('add_site', west());
+        assert.equal(added.result.isError, undefined, added.text);
+        assert.match(added.text, /Added site west to agent mon, signed in, and listed \d+ tools/);
+        assert.match(asked[0]!, /^Add site west to agent mon\?\nURL: http:\/\/[^\n]+\/mcp\/west\.example\.com\nDescription: Production, west\nAliases: w\nTags: prod\nIt is saved in /);
+
+        const saved = JSON.parse(await readFile(config.userSitesFile, 'utf8'));
+        assert.deepEqual(saved, { agents: { mon: { west: { url: url('west.example.com'), description: 'Production, west', aliases: ['w'], tags: ['prod'] } } } });
+        if (process.platform !== 'win32') assert.equal((await stat(config.userSitesFile)).mode & 0o777, 0o600);
+
+        const stats = (await client.listTools()).tools.find((t) => t.name === 'mon__stats')!;
+        assert.ok((stats.inputSchema.properties as Record<string, { enum: string[] }>)[SITE_ARG]!.enum.includes('west'));
+        const viaAlias = await call('mon__stats', { [SITE_ARG]: 'w' });
+        assert.equal(viaAlias.result.isError, undefined, viaAlias.text);
+        assert.deepEqual(agent.calls.at(-1), { tool: 'stats', args: { path: '/mcp/west.example.com' } });
+
+        // A restart merges the saved site back in.
+        const { mergeUserSites } = await import('../src/user-sites.ts');
+        const reloaded = parseProfiles({ agents: profile() });
+        assert.deepEqual(await mergeUserSites(config, reloaded), []);
+        assert.deepEqual(reloaded.agents.get('mon')!.sites, ['north', 'south', 'west']);
+      });
+
+      it('saves nothing when the user declines or the site is invalid', async () => {
+        await open(profile(), { confirm: () => false });
+        const declined = await call('add_site', west());
+        assert.match(declined.text, /The user declined: site west was not added/);
+        await assert.rejects(readFile(config.userSitesFile), { code: 'ENOENT' });
+
+        for (const [args, message] of [
+          [{ ...west(), label: 'North' }, /must be 1-32 lowercase/],
+          [{ ...west(), label: 'n' }, /already has "n" \(an alias of site north\)/],
+          [{ ...west(), aliases: ['south'] }, /already has "south" \(site south\)/],
+          [{ ...west(), url: 'http://west.example.com/mcp' }, /https/],
+        ] as const) {
+          const refused = await call('add_site', args);
+          assert.equal(refused.result.isError, true, JSON.stringify(args));
+          assert.match(refused.text, message);
+        }
+        assert.equal(asked.length, 1, 'only the valid site was put to the user');
+      });
+
+      it('removes only sites the user added, after confirming, with the saved sign-in', async () => {
+        await open(profile(), { confirm: () => true });
+        await call('mon__connect', { [SITE_ARG]: 'north' });
+        await call('add_site', west());
+        const fromProfile = await call('remove_site', { agent: 'mon', site: 'north' });
+        assert.equal(fromProfile.result.isError, true);
+        assert.match(fromProfile.text, /comes from the profile file.*!mon:north/s);
+
+        const removed = await call('remove_site', { agent: 'mon', site: 'W' });
+        assert.equal(removed.result.isError, undefined, removed.text);
+        assert.match(removed.text, /Removed site west from agent mon/);
+        assert.match(asked.at(-1)!, /^Remove site west \(http:[^)]+\) from agent mon, and its saved sign-in\?$/);
+        assert.deepEqual(JSON.parse(await readFile(config.userSitesFile, 'utf8')), { agents: {} });
+        const stats = (await client.listTools()).tools.find((t) => t.name === 'mon__stats')!;
+        assert.ok(!(stats.inputSchema.properties as Record<string, { enum: string[] }>)[SITE_ARG]!.enum.includes('west'));
+        const gone = await call('remove_site', { agent: 'mon', site: 'west' });
+        assert.match(gone.text, /has no site west/);
+      });
+
+      it('keeps the only active site of an agent', async () => {
+        const { mergeUserSites, saveUserSite } = await import('../src/user-sites.ts');
+        const { newUserSite } = await import('../src/profiles.ts');
+        const { activate } = await import('../src/activation.ts');
+        await saveUserSite(config, 'mon', newUserSite(parseProfiles({ agents: profile() }).agents.get('mon')!, 'west', { url: url('west.example.com') }));
+        // An environment where the user's site is the agent's only one.
+        await open(profile(), {
+          confirm: () => true,
+          prepare: async (all) => {
+            await mergeUserSites(config, all);
+            return activate({ ...all, environments: { solo: 'mon:west' } }, { A2A_BRIDGE_ENV: 'solo' }).profiles;
+          },
+        });
+        const refused = await call('remove_site', { agent: 'mon', site: 'west' });
+        assert.equal(refused.result.isError, true);
+        assert.match(refused.text, /only site of agent mon/);
+        assert.equal(asked.length, 0);
+      });
     });
   });
 });

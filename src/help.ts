@@ -24,6 +24,9 @@ export const TOOLS: ReadonlyArray<{ name: string; params: string; summary: strin
 const ENV: ReadonlyArray<[string, string]> = [
   ['A2A_BRIDGE_PROFILES', 'profile file (default: <config dir>/agents.json; missing = Rovo only)'],
   ['A2A_BRIDGE_CREDENTIALS_DIR', 'saved sign-ins (default: <config dir>/credentials)'],
+  ['A2A_BRIDGE_USER_SITES', 'sites added by the user (default: <config dir>/user-sites.json)'],
+  ['A2A_BRIDGE_ENABLED', 'false loads no agents (default: true)'],
+  ['A2A_BRIDGE_ENV', 'the profile environment to load (default: default, else every agent)'],
   ['A2A_BRIDGE_CALLBACK_PORT', 'OAuth loopback port (default: 33418)'],
   ['A2A_BRIDGE_ASK_TIMEOUT_MS', 'how long ask_agent waits (default: 180000)'],
   ['A2A_BRIDGE_REQUEST_TIMEOUT_MS', 'per HTTP request (default: 120000)'],
@@ -48,6 +51,8 @@ export function helpText(config?: Config): string {
     ['agents', 'list the configured agents and their sites'],
     ['login [agent] [--site <host>]', 'sign in ahead of time; --site adds or renews a site'],
     ['logout [agent] [--site <host>]', 'forget saved sign-ins (all of the agent\'s sites without --site)'],
+    ['sites add <agent> <label> --url <url> [--description <text>] [--alias <a>]... [--tag <t>]...', 'add a named site to a plain MCP agent (saved in the user sites file)'],
+    ['sites remove <agent> <label>', 'remove a site added with sites add or add_site, and its sign-in'],
     ['help, --help, -h', 'show this help'],
     ['--version, -v', 'print the version'],
   ];
@@ -55,6 +60,7 @@ export function helpText(config?: Config): string {
     ? [
         ['profiles', config.profilesFile],
         ['credentials', config.credentialsDir],
+        ['user sites', config.userSitesFile],
       ]
     : [];
   return [

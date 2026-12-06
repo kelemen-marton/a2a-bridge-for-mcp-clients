@@ -48,6 +48,22 @@
           "isRequired": false
         },
         {
+          "name": "A2A_BRIDGE_USER_SITES",
+          "description": "File for the named sites the user adds with add_site or the sites add command (mode 0600).",
+          "format": "filepath",
+          "isRequired": false
+        },
+        {
+          "name": "A2A_BRIDGE_ENABLED",
+          "description": "false loads no agents in this environment. Default true.",
+          "isRequired": false
+        },
+        {
+          "name": "A2A_BRIDGE_ENV",
+          "description": "The environment (a name in the profile's environments) whose agents and sites load. Default: default, or every agent.",
+          "isRequired": false
+        },
+        {
           "name": "A2A_BRIDGE_CALLBACK_PORT",
           "description": "Loopback port for the OAuth sign-in redirect.",
           "format": "number",

@@ -479,6 +479,29 @@ export class PlainAgent {
     return tools.length;
   }
 
+  /** A site was added to the profile: its connect option appears, then its tools are listed (which may sign in). */
+  async addSite(site: string): Promise<number> {
+    this.#resetConnect();
+    this.#sync();
+    return this.refresh(site);
+  }
+
+  /** A site was removed from the profile: its tools and cached list go. */
+  async removeSite(site: string): Promise<void> {
+    this.#lists.delete(site);
+    await this.#cache(site)
+      .clear()
+      .catch(() => undefined);
+    this.#resetConnect();
+    this.#sync();
+  }
+
+  /** The connect tool names the sites, so it is made again when they change. */
+  #resetConnect(): void {
+    this.#connect?.remove();
+    this.#connect = undefined;
+  }
+
   #cache(site: string | undefined): PrivateJsonFile<CachedList> {
     return new PrivateJsonFile<CachedList>(toolCacheFile(this.#deps.config, this.profile.name, site), { maxBytes: 8 * 1024 * 1024 });
   }

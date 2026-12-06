@@ -233,7 +233,7 @@ export const SITE_LABEL = /^[a-z0-9][a-z0-9-]{0,31}$/;
 /** Aliases and tags: compared case-insensitively. */
 const FACET = /^[a-z0-9][a-z0-9 -]{0,31}$/i;
 const facet = z.string().regex(FACET, 'must be 1-32 letters, digits, spaces and -, starting with a letter or digit');
-const MAX_SITES = 20;
+export const MAX_SITES = 20;
 
 /** A named site (see docs/design/multi-site-mcp-router.md): its own MCP server and facets for routing. */
 const NamedSiteSchema = z
@@ -261,6 +261,10 @@ const FanOutSchema = z.union([
     .strict(),
 ]);
 export type FanOut = z.infer<typeof FanOutSchema>;
+
+/** A site the user adds from the chat or the CLI: like a named site, with its own URL and no auth of its own. */
+export const UserSiteSchema = NamedSiteSchema.omit({ auth: true }).extend({ url: secureUrl }).strict();
+export type UserSiteInput = z.infer<typeof UserSiteSchema>;
 
 /** An origin only: scheme, host and optional port. Loopback http is allowed for local testing. */
 const AllowedOrigin = z
@@ -338,6 +342,8 @@ const ProfileSchema = z
     tags: z.array(facet).max(20).optional(),
     /** The site for calls that name none. */
     defaultSite: z.string().max(253).optional(),
+    /** `false` refuses sites added from the chat or the CLI (user-sites.json) for this agent. */
+    userSites: z.boolean().optional(),
     /** Plain MCP mode: which tools run on several sites at once (`bridge_sites`); `false` for none. */
     fanOut: FanOutSchema.optional(),
     /** A short note from the user, added to the bridge's server instructions. */
@@ -390,6 +396,8 @@ export interface NamedSite {
   /** Lowercase. */
   tags: string[];
   auth?: AuthConfig;
+  /** Added by the user (user-sites.json), not by the profile file. */
+  userAdded?: boolean;
 }
 export type OAuthConfig = z.infer<typeof OAuthAuth>;
 
@@ -433,6 +441,8 @@ export interface AgentProfile {
   instructions?: string;
   /** Which tools run on several sites at once (plain MCP mode). */
   fanOut?: FanOut;
+  /** False when the profile refuses sites added by the user. */
+  userSites?: boolean;
   /** Set when activation chose some of the agent's sites: saved sign-ins add no others. */
   sitesFixed?: boolean;
 }
@@ -539,6 +549,7 @@ export function resolveProfile(name: string, input: ProfileInput): AgentProfile 
     ...(defaultSite ? { defaultSite } : {}),
     ...(merged.instructions ? { instructions: merged.instructions } : {}),
     ...(merged.fanOut !== undefined ? { fanOut: merged.fanOut } : {}),
+    ...(merged.userSites !== undefined ? { userSites: merged.userSites } : {}),
     ...(merged.siteIdentity ? { siteIdentity: merged.siteIdentity } : {}),
     targets: Object.entries(merged.targets ?? {}).map(([targetName, t]) => {
       if (!AGENT_NAME.test(targetName)) {
@@ -603,6 +614,46 @@ function namedSites(name: string, merged: ProfileInput, plain: boolean): Map<str
     });
   }
   return sites;
+}
+
+/** Why an agent takes no sites from the user, or undefined when it does. */
+export function userSitesRefused(profile: AgentProfile): string | undefined {
+  if (profile.mcpMode !== 'plain') return `agent ${profile.name} is not in plain MCP mode`;
+  if (!profile.namedSites) return `agent ${profile.name} has no named sites (its sites, if any, are hostnames)`;
+  if (profile.userSites === false) return `the profile of agent ${profile.name} doesn't allow adding sites ("userSites": false)`;
+  return undefined;
+}
+
+/**
+ * A site the user adds to `profile`, checked like a profile's named sites: the label and
+ * aliases must be free among all its sites (the profile's included, active or not).
+ */
+export function newUserSite(profile: AgentProfile, label: string, input: unknown): NamedSite {
+  const refused = userSitesRefused(profile);
+  if (refused) throw new Error(`Can't add a site: ${refused}`);
+  if (!SITE_LABEL.test(label)) throw new Error(`Site label "${label.slice(0, 40)}" must be 1-32 lowercase letters, digits and -, starting with a letter or digit`);
+  const parsed = UserSiteSchema.safeParse(input);
+  if (!parsed.success) throw new Error(`Invalid site ${label}:\n${formatIssues(parsed.error)}`);
+  if (profile.namedSites!.size >= MAX_SITES) throw new Error(`Agent ${profile.name} already has ${MAX_SITES} sites, the most it can have`);
+  const taken = new Map<string, string>();
+  for (const site of profile.namedSites!.values()) {
+    taken.set(site.label, `site ${site.label}`);
+    for (const alias of site.aliases) taken.set(alias, `an alias of site ${site.label}`);
+  }
+  const aliases = [...new Set((parsed.data.aliases ?? []).map((a) => a.toLowerCase()))];
+  for (const name of [label, ...aliases]) {
+    const owner = taken.get(name);
+    if (owner) throw new Error(`Agent ${profile.name} already has "${name}" (${owner})`);
+  }
+  if (aliases.includes(label)) throw new Error(`Site ${label} has its own label as an alias`);
+  return {
+    label,
+    url: parsed.data.url,
+    ...(parsed.data.description ? { description: parsed.data.description } : {}),
+    aliases,
+    tags: [...new Set((parsed.data.tags ?? []).map((t) => t.toLowerCase()))],
+    userAdded: true,
+  };
 }
 
 /**

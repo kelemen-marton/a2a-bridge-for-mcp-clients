@@ -1,0 +1,133 @@
+/**
+ * A local MCP server on the official SDK, for plain mode's relay: it sends
+ * progress and log messages during a call, notices cancellation, changes its
+ * tool list on request (announced on the standing stream), and can drop its
+ * sessions. Tools:
+ *
+ *   slow({ steps })  progress and an info log message per step, then "done"
+ *   wait()           runs until cancelled, then records it
+ */
+import { randomUUID } from 'node:crypto';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { z } from 'zod';
+
+export interface RelayServer {
+  url: string;
+  /** Calls of `wait` that were cancelled. */
+  cancelled: number;
+  /** Calls of `wait` running now. */
+  waiting: number;
+  /** HTTP requests: method and JSON-RPC method (POST). */
+  requests: Array<{ method: string; rpc?: string }>;
+  /** Sessions started. */
+  sessions(): number;
+  /** Adds a tool to every session's server (each announces tools/list_changed). */
+  addTool(name: string): void;
+  dropSessions(): void;
+  close(): Promise<void>;
+}
+
+const readBody = async (req: IncomingMessage): Promise<unknown> => {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(chunk as Buffer);
+  const text = Buffer.concat(chunks).toString('utf8');
+  return text ? JSON.parse(text) : undefined;
+};
+
+export async function startRelayServer({ stepMs = 150 }: { stepMs?: number } = {}): Promise<RelayServer> {
+  const transports = new Map<string, StreamableHTTPServerTransport>();
+  const servers = new Set<McpServer>();
+  const extraTools: string[] = [];
+  let started = 0;
+
+  const state: RelayServer = {
+    url: '',
+    cancelled: 0,
+    waiting: 0,
+    requests: [],
+    sessions: () => started,
+    addTool: (name) => {
+      extraTools.push(name);
+      for (const server of servers) register(server, name);
+    },
+    dropSessions: () => {
+      for (const t of transports.values()) void t.close();
+      transports.clear();
+    },
+    close: async () => {
+      for (const t of transports.values()) await t.close();
+      http.closeAllConnections();
+      await new Promise<void>((resolve) => http.close(() => resolve()));
+    },
+  };
+
+  const register = (server: McpServer, name: string): void => {
+    server.registerTool(name, { description: `Added later: ${name}.` }, async () => ({ content: [{ type: 'text' as const, text: name }] }));
+  };
+
+  const build = (): McpServer => {
+    const server = new McpServer({ name: 'relay', version: '1.0.0' }, { capabilities: { logging: {} } });
+    server.registerTool('slow', { description: 'Reports progress.', inputSchema: { steps: z.number() }, annotations: { readOnlyHint: true } }, async ({ steps }, extra) => {
+      const token = extra._meta?.progressToken;
+      for (let i = 1; i <= steps; i++) {
+        if (token !== undefined) {
+          await extra.sendNotification({ method: 'notifications/progress', params: { progressToken: token, progress: i, total: steps, message: `step ${i}` } });
+        }
+        await server.server.sendLoggingMessage({ level: 'info', logger: 'slow', data: `step ${i}` }, extra.sessionId);
+        await server.server.sendLoggingMessage({ level: 'debug', logger: 'slow', data: `detail ${i}` }, extra.sessionId);
+        await new Promise((r) => setTimeout(r, stepMs));
+      }
+      return { content: [{ type: 'text' as const, text: 'done' }] };
+    });
+    server.registerTool('wait', { description: 'Runs until cancelled.' }, async (extra) => {
+      state.waiting++;
+      await new Promise<void>((resolve) => extra.signal.addEventListener('abort', () => resolve(), { once: true }));
+      state.waiting--;
+      state.cancelled++;
+      return { content: [{ type: 'text' as const, text: 'cancelled' }] };
+    });
+    for (const name of extraTools) register(server, name);
+    servers.add(server);
+    return server;
+  };
+
+  const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const body = req.method === 'POST' ? await readBody(req) : undefined;
+    const rpc = (body as { method?: string } | undefined)?.method;
+    state.requests.push({ method: req.method ?? '', ...(rpc ? { rpc } : {}) });
+    const session = req.headers['mcp-session-id'] as string | undefined;
+    let transport = session ? transports.get(session) : undefined;
+    if (session && !transport) {
+      res.writeHead(404, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32001, message: 'Session not found' }, id: null }));
+      return;
+    }
+    if (!transport) {
+      if (req.method !== 'POST') {
+        res.writeHead(400).end();
+        return;
+      }
+      const created = new StreamableHTTPServerTransport({
+        sessionIdGenerator: () => randomUUID(),
+        onsessioninitialized: (id) => {
+          started++;
+          transports.set(id, created);
+        },
+      });
+      transport = created;
+      await build().connect(created);
+    }
+    await transport.handleRequest(req, res, body);
+  };
+
+  const http: Server = createServer((req, res) => {
+    handle(req, res).catch((err: unknown) => {
+      if (!res.headersSent) res.writeHead(500).end(String(err));
+    });
+  });
+  await new Promise<void>((resolve) => http.listen(0, '127.0.0.1', resolve));
+  state.url = `http://127.0.0.1:${(http.address() as AddressInfo).port}/mcp`;
+  return state;
+}

@@ -425,6 +425,13 @@ With `"mcpMode": "plain"`, the bridge forwards an MCP server's own tools to the 
   - resource links, as a line of text (resources aren't forwarded yet).
 
   Structured content is forwarded as it is, up to 1 MiB, and also shown as JSON text when there is no text. A tool's output schema is forwarded only when the tool can't [fan out](#calling-several-sites-at-once). Whatever is left out is named, with the reason, in a separate block. A tool error stays an error.
+- **During a call.** These pass through as they would with a direct connection:
+  - **Progress.** If the client asks for progress, the site's progress is passed on, at most 10 updates a second. A call that keeps reporting progress may run up to five request timeouts.
+  - **Cancellation.** Cancelling a call cancels it on the site, and on every site of a fan-out.
+  - **Log messages.** Once the client sets a log level (`logging/setLevel`), sites that support logging get the same level, and their messages are passed on with `logger` set to `<agent>/<site>`: at most 20 a second per site, `data` up to 16 KiB.
+  - **Tool list changes.** When a site announces that its tools changed, the bridge lists them again (once per 2 seconds) and tells the client.
+
+  A fan-out reports its own progress: how many sites have finished, plus each running site's share where it reports one, out of the number of sites.
 - **Sign-in and startup.** At startup the bridge shows the last tool list it saw (cached under `<credentials dir>/plain-tools/`, names and schemas only) and refreshes it in the background with saved or refreshable credentials only. Until an agent's tools are listed, a `<prefix>__connect` tool signs in (which may open a browser) and lists them. The client is told when the list changes.
 - **Sites.** With several `sites`, each site's tools are listed separately (from its own server when the MCP URL contains `{site}`, else from the same server under that site's sign-in), and each tool takes a `bridge_site` argument whose values are the sites that offer it; when it is left out and several sites offer the tool, the user is asked. When sites define a tool differently, the first site's definition (in profile order) is used, and the others are left out of that tool's sites and logged. A server tool with its own `bridge_site` argument is not forwarded.
 - **A2A-only settings** (`streaming`, `targets`, `defaultTarget`, `metadata`, `siteMetadata`) are rejected in plain mode, a target cannot route to a plain agent, and the default agent must be an A2A agent.

@@ -9,7 +9,19 @@
  */
 import { join } from 'node:path';
 import type { McpServer, RegisteredTool } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { ToolSchema, type CallToolResult, type ContentBlock, type Tool } from '@modelcontextprotocol/sdk/types.js';
+import type { RequestHandlerExtra } from '@modelcontextprotocol/sdk/shared/protocol.js';
+import {
+  LoggingLevelSchema,
+  ToolSchema,
+  type CallToolResult,
+  type ContentBlock,
+  type LoggingLevel,
+  type LoggingMessageNotification,
+  type Progress,
+  type ServerNotification,
+  type ServerRequest,
+  type Tool,
+} from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import type { Bridge } from './bridge.ts';
 import type { Config } from './config.ts';
@@ -17,6 +29,7 @@ import { cleanUntrusted, MAX_ANSWER_CHARS, untrustedText, wrapUntrustedParts } f
 import { errorMessage } from './http.ts';
 import { log } from './log.ts';
 import { findToolBindings, type ToolMap } from './mcp-tools.ts';
+import type { PlainMcpClient } from './plain-client.ts';
 import { SignInRequiredError, withoutSignIn } from './oauth.ts';
 import { describeSiteFacets, findSite, type AgentProfile } from './profiles.ts';
 import { PrivateJsonFile } from './store.ts';
@@ -635,7 +648,102 @@ export interface PlainDeps {
   errorResult(err: unknown, profile: AgentProfile, site?: string): CallToolResult;
   /** Asks the user a yes/no question: true or false, or undefined when the client can't ask. */
   confirm(message: string): Promise<boolean | undefined>;
+  /** The log level the client set (`logging/setLevel`); undefined passes no site log messages on. */
+  logLevel?(): LoggingLevel | undefined;
 }
+
+/** A tool call's context from the MCP client: its signal, progress token and notification channel. */
+export type CallExtra = Pick<RequestHandlerExtra<ServerRequest, ServerNotification>, 'signal' | 'sendNotification' | '_meta'>;
+
+/** Progress notifications sent to the client at most this often. */
+export const PROGRESS_INTERVAL_MS = 100;
+/** Log messages passed on per site and second at most. */
+export const MAX_LOGS_PER_SECOND = 20;
+/** A site log message's `data` at most, as JSON. */
+export const MAX_LOG_DATA_BYTES = 16 * 1024;
+/** Tool list changes from a site within this time are listed once. */
+export const LIST_CHANGED_DELAY_MS = 2_000;
+
+/**
+ * Sends progress to the client with its token, at most once per PROGRESS_INTERVAL_MS: an update that comes
+ * sooner waits, replaced by any later one. `stop` drops a waiting update (the call has its result).
+ */
+export function progressRelay(extra: CallExtra | undefined): { push(p: Progress): void; stop(): void } | undefined {
+  const token = extra?._meta?.progressToken;
+  if (token === undefined || !extra) return undefined;
+  let last = 0;
+  let waiting: Progress | undefined;
+  let timer: NodeJS.Timeout | undefined;
+  const send = (p: Progress): void => {
+    last = Date.now();
+    waiting = undefined;
+    // A site's message is its own text: one bounded line.
+    const message = typeof p.message === 'string' ? oneLine(cleanUntrusted(p.message), 300) : undefined;
+    void extra
+      .sendNotification({
+        method: 'notifications/progress',
+        params: { progressToken: token, progress: p.progress, ...(typeof p.total === 'number' ? { total: p.total } : {}), ...(message ? { message } : {}) },
+      })
+      .catch(() => undefined);
+  };
+  return {
+    push(p) {
+      if (typeof p.progress !== 'number' || !Number.isFinite(p.progress)) return;
+      const wait = last + PROGRESS_INTERVAL_MS - Date.now();
+      if (wait <= 0 && !timer) return send(p);
+      waiting = p;
+      timer ??= setTimeout(() => {
+        timer = undefined;
+        if (waiting) send(waiting);
+      }, Math.max(0, wait));
+    },
+    stop() {
+      if (timer) clearTimeout(timer);
+      timer = undefined;
+      waiting = undefined;
+    },
+  };
+}
+
+/**
+ * A fan-out's progress, from its sites' own: `progress` is the number of finished sites plus the finished
+ * fraction of the others where they report one, `total` the number of sites, and the message the latest
+ * site message, prefixed with its site. Never goes back.
+ */
+export function fanOutProgress(sites: string[], relay: { push(p: Progress): void }): { site(site: string, p: Progress): void; done(site: string): void } {
+  const fractions = new Map<string, number>(sites.map((s) => [s, 0]));
+  let message: string | undefined;
+  let shown = 0;
+  const push = (): void => {
+    const progress = [...fractions.values()].reduce((sum, f) => sum + f, 0);
+    if (progress < shown) return;
+    shown = progress;
+    relay.push({ progress, total: sites.length, ...(message ? { message } : {}) });
+  };
+  return {
+    site(site, p) {
+      if (!fractions.has(site)) return;
+      if (typeof p.total === 'number' && p.total > 0 && typeof p.progress === 'number') {
+        fractions.set(site, Math.max(fractions.get(site)!, Math.min(0.99, Math.max(0, p.progress / p.total))));
+      }
+      if (typeof p.message === 'string' && p.message) message = `${site}: ${p.message}`;
+      push();
+    },
+    done(site) {
+      if (!fractions.has(site)) return;
+      fractions.set(site, 1);
+      push();
+    },
+  };
+}
+
+/** A site log message's data, bounded: as it is when small enough, else its JSON cut short. */
+export function boundedLogData(data: unknown): unknown {
+  const json = JSON.stringify(data) ?? 'null';
+  return Buffer.byteLength(json) <= MAX_LOG_DATA_BYTES ? data : `${json.slice(0, MAX_LOG_DATA_BYTES / 2)}… [cut: ${Buffer.byteLength(json)} bytes]`;
+}
+
+const severity = (level: LoggingLevel): number => LoggingLevelSchema.options.indexOf(level);
 
 /** Plain MCP mode for one agent: keeps the client's tool list in step with the agent's sites. */
 export class PlainAgent {
@@ -648,6 +756,12 @@ export class PlainAgent {
   #exposed = new Map<string, Exposed>();
   #connect: RegisteredTool | undefined;
   readonly #logged = new Set<string>();
+  /** The site clients this agent listens to (for log levels), by site. */
+  readonly #clients = new Map<string, PlainMcpClient>();
+  /** Pending re-listings after a site's tools/list_changed. */
+  readonly #relist = new Map<string, NodeJS.Timeout>();
+  /** Log messages passed on in the current second, per site. */
+  readonly #logCount = new Map<string, { second: number; count: number }>();
 
   constructor(profile: AgentProfile, deps: PlainDeps) {
     this.profile = profile;
@@ -692,9 +806,53 @@ export class PlainAgent {
     );
   }
 
+  /** The site's connection, with this agent listening to what its server sends. */
+  async #bridge(site: string | undefined): Promise<Bridge> {
+    const bridge = await this.#deps.getBridge(this.profile, site);
+    const client = bridge.plain;
+    if (client && this.#clients.get(site ?? '') !== client) {
+      this.#clients.set(site ?? '', client);
+      client.watch({ toolsChanged: () => this.#toolsChanged(site), log: (params) => this.#log(site, params) });
+      const level = this.#deps.logLevel?.();
+      if (level) void client.setLoggingLevel(level).catch(() => undefined);
+    }
+    return bridge;
+  }
+
+  /** The client set a log level: passed on to the sites this agent is connected to. */
+  setLogLevel(level: LoggingLevel): void {
+    for (const client of this.#clients.values()) void client.setLoggingLevel(level).catch(() => undefined);
+  }
+
+  /** A site's tools changed: listed again once the changes settle. */
+  #toolsChanged(site: string | undefined): void {
+    clearTimeout(this.#relist.get(site ?? ''));
+    const timer = setTimeout(() => {
+      this.#relist.delete(site ?? '');
+      // A site removed meanwhile is not listed again.
+      if (!this.#sites.includes(site)) return;
+      this.refresh(site).catch((err: unknown) => log(`${this.profile.name}${site ? `@${site}` : ''}: could not list its changed tools: ${oneLine(errorMessage(err), 300)}`));
+    }, LIST_CHANGED_DELAY_MS);
+    timer.unref();
+    this.#relist.set(site ?? '', timer);
+  }
+
+  /** A site's log message, passed on (labelled and bounded) when the client set a level that includes it. */
+  #log(site: string | undefined, params: LoggingMessageNotification['params']): void {
+    const level = this.#deps.logLevel?.();
+    if (!level || severity(params.level) < severity(level)) return;
+    const second = Math.floor(Date.now() / 1000);
+    const count = this.#logCount.get(site ?? '');
+    if (count?.second === second && count.count >= MAX_LOGS_PER_SECOND) return;
+    this.#logCount.set(site ?? '', count?.second === second ? { second, count: count.count + 1 } : { second, count: 1 });
+    void this.#deps.server.server
+      .sendLoggingMessage({ level: params.level, logger: site ? `${this.profile.name}/${site}` : this.profile.name, data: boundedLogData(params.data) })
+      .catch(() => undefined);
+  }
+
   /** Lists one site's tools (checking the sign-in is for that site), caches them and updates the client's list. */
   async refresh(site: string | undefined): Promise<number> {
-    const bridge = await this.#deps.getBridge(this.profile, site);
+    const bridge = await this.#bridge(site);
     await bridge.identify();
     if (!bridge.plain) throw new Error(`${this.profile.name}: not in plain MCP mode`);
     const tools = await bridge.plain.listTools();
@@ -775,7 +933,7 @@ export class PlainAgent {
           ...(outputSchema ? { outputSchema: z.looseObject({}).meta(outputSchema) } : {}),
           ...(exposed.tool.annotations ? { annotations: exposed.tool.annotations } : {}),
         },
-        (args, extra) => this.#call(exposed.name, args, extra.signal),
+        (args, extra) => this.#call(exposed.name, args, extra),
       );
       this.#registered.set(exposed.name, { tool, signature });
     }
@@ -834,11 +992,12 @@ export class PlainAgent {
     );
   }
 
-  async #call(name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<CallToolResult> {
+  async #call(name: string, args: Record<string, unknown>, extra: CallExtra): Promise<CallToolResult> {
+    const { signal } = extra;
     const exposed = this.#exposed.get(name);
     if (!exposed) return this.#deps.errorResult(new Error(`${name} is no longer offered by ${this.profile.name}`), this.profile);
     const { [SITE_ARG]: given, [SITES_ARG]: several, ...rest } = args;
-    if (several !== undefined) return this.#fanOut(exposed, several, given, rest, signal);
+    if (several !== undefined) return this.#fanOut(exposed, several, given, rest, extra);
     let site: string | undefined;
     try {
       let siteNote: string | undefined;
@@ -859,10 +1018,17 @@ export class PlainAgent {
       } else {
         site = this.profile.sites[0];
       }
-      const bridge = await this.#deps.getBridge(this.profile, site);
+      const bridge = await this.#bridge(site);
       // May sign in; refuses a sign-in that belongs to another site.
       await bridge.identify();
-      const result = await bridge.plain!.callTool(exposed.upstream, rest, { signal });
+      // The client's progress token is passed on as the client's own; the SDK maps it to the site's.
+      const progress = progressRelay(extra);
+      let result: CallToolResult;
+      try {
+        result = await bridge.plain!.callTool(exposed.upstream, rest, { signal, ...(progress ? { onprogress: (p: Progress) => progress.push(p) } : {}) });
+      } finally {
+        progress?.stop();
+      }
       return forwardResult(result, {
         agent: this.profile.name,
         tool: exposed.upstream,
@@ -877,7 +1043,8 @@ export class PlainAgent {
   }
 
   /** Runs one tool on several sites: checked, confirmed unless read-only, signed in one site at a time, run in parallel. */
-  async #fanOut(exposed: Exposed, selection: unknown, single: unknown, args: Record<string, unknown>, signal: AbortSignal): Promise<CallToolResult> {
+  async #fanOut(exposed: Exposed, selection: unknown, single: unknown, args: Record<string, unknown>, extra: CallExtra): Promise<CallToolResult> {
+    const { signal } = extra;
     const { profile } = this;
     const refuse = (text: string): CallToolResult => this.#deps.errorResult(new Error(text), profile);
     if (single !== undefined) return refuse(`Pass ${SITE_ARG} or ${SITES_ARG}, not both.`);
@@ -888,7 +1055,7 @@ export class PlainAgent {
     } catch (err) {
       return refuse(errorMessage(err));
     }
-    if (sites.length === 1) return this.#call(exposed.name, { ...args, [SITE_ARG]: sites[0] }, signal);
+    if (sites.length === 1) return this.#call(exposed.name, { ...args, [SITE_ARG]: sites[0] }, extra);
     const label = (selection as string[]).map((s) => oneLine(s, 40)).join(', ');
 
     if (!fansOutFreely(profile, exposed)) {
@@ -944,19 +1111,28 @@ export class PlainAgent {
     // timed out, so one slow site doesn't hold the others' answers (or the calls queued behind it) longer.
     const deadline = AbortSignal.timeout(this.#deps.config.requestTimeoutMs);
     const fanOutSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+    // Cancelling the call cancels it on every site (the SDK sends notifications/cancelled for each).
+    const relay = progressRelay(extra);
+    const progress = relay ? fanOutProgress(ready, relay) : undefined;
     const results = await poolByKey(ready, server, FAN_OUT_CONCURRENCY, async (site): Promise<SiteOutcome> => {
       try {
         if (deadline.aborted) throw new Error(`timed out: the fan-out reached its time limit (${Math.round(this.#deps.config.requestTimeoutMs / 1000)} s) before this site ran`);
-        const bridge = await this.#deps.getBridge(profile, site);
+        const bridge = await this.#bridge(site);
         await bridge.identify();
-        return { site, result: await bridge.plain!.callTool(exposed.upstream, args, { signal: fanOutSignal }) };
+        return {
+          site,
+          result: await bridge.plain!.callTool(exposed.upstream, args, { signal: fanOutSignal, ...(progress ? { onprogress: (p: Progress) => progress.site(site, p) } : {}) }),
+        };
       } catch (err) {
         if (deadline.aborted && !signal?.aborted) {
           return { site, error: `timed out: no answer within the fan-out's time limit (${Math.round(this.#deps.config.requestTimeoutMs / 1000)} s)` };
         }
         return { site, error: errorText(this.#deps.errorResult(err, profile, site)) };
+      } finally {
+        progress?.done(site);
       }
     });
+    relay?.stop();
     for (const outcome of results) outcomes.set(outcome.site, outcome);
     return combineResults(
       sites.map((s) => outcomes.get(s)!),

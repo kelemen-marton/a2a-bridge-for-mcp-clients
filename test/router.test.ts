@@ -294,6 +294,8 @@ describe('router: fan-out', () => {
         checking--;
       },
       plain: {
+        watch: () => undefined,
+        setLoggingLevel: async () => undefined,
         tools: undefined,
         listTools: async () => [tool],
         // prod-eu never answers: the fan-out's time limit ends it.
@@ -378,7 +380,7 @@ describe('router: fan-out', () => {
           open--;
         }
       },
-      plain: { tools: undefined, listTools: async () => [tool], callTool: async () => ({ content: [{ type: 'text' as const, text: `from ${site}` }] }) },
+      plain: { tools: undefined, watch: () => undefined, setLoggingLevel: async () => undefined, listTools: async () => [tool], callTool: async () => ({ content: [{ type: 'text' as const, text: `from ${site}` }] }) },
     });
     for (const answer of [true, false]) {
       signedIn.clear();

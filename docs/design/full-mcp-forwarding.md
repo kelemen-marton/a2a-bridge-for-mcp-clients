@@ -1,6 +1,6 @@
 # Design note: forwarding all of MCP in plain mode
 
-Status: step 1 (content in results) is implemented; steps 2–4 are proposed. It builds on [plain MCP mode](plain-mcp-mode.md) and the [site-aware MCP router](multi-site-mcp-router.md).
+Status: steps 1 (content in results) and 2 (the SDK client; progress, cancellation, logs and list changes) are implemented; steps 3 and 4 are proposed. It builds on [plain MCP mode](plain-mcp-mode.md) and the [site-aware MCP router](multi-site-mcp-router.md).
 
 ## Problem
 

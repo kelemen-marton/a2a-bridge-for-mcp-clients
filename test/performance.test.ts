@@ -154,7 +154,7 @@ describe('performance: plain MCP tool lists', () => {
     const agent = new PlainAgent(profile(), {
       server,
       config,
-      getBridge: async () => ({ identify: async () => undefined, plain: { tools: undefined, listTools: async () => list, callTool: async () => ({ content: [] }) } }) as never,
+      getBridge: async () => ({ identify: async () => undefined, plain: { tools: undefined, watch: () => undefined, setLoggingLevel: async () => undefined, listTools: async () => list, callTool: async () => ({ content: [] }) } }) as never,
       askForSite: async () => 'north',
       errorResult: (err) => ({ content: [{ type: 'text', text: String(err) }], isError: true }),
       confirm: async () => true,

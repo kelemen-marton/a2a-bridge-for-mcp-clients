@@ -8,6 +8,7 @@ import { credentialsFile, type Config } from './config.ts';
 import { assertNoDowngrade, assertSecureUrl, errorMessage, HttpError, type FetchFn } from './http.ts';
 import { log } from './log.ts';
 import { DiscoveryError, McpProtocolError, McpToolError, McpToolsClient } from './mcp-tools.ts';
+import { PlainMcpClient } from './plain-client.ts';
 import { configuredAuthServer, discoverAuthServer, OAuthSession } from './oauth.ts';
 import { authFor, inheritedCredential, readSecret, trustedOrigins, type AgentProfile, type Profiles } from './profiles.ts';
 import { fillEndpoint, isAtlassianIssuer, normaliseSite, siteIdentityHook, SiteMismatchError, type SiteIdentity, type SiteIdentityHook } from './sites.ts';
@@ -25,8 +26,10 @@ export interface Bridge {
   /** Present for OAuth agents. */
   oauth?: OAuthSession;
   client: AgentClient;
-  /** Plain MCP mode: the client that lists and calls the server's own tools (the same object as `client`). */
-  plain?: McpToolsClient;
+  /** Plain MCP mode: the client that lists and calls the server's own tools, and relays what the server sends. */
+  plain?: PlainMcpClient;
+  /** Ends what the connection keeps open (plain mode's MCP session and its standing stream). */
+  close(): Promise<void>;
   /**
    * Which site the current sign-in belongs to (may sign in first). Throws when
    * it is not the configured site, after dropping the wrong tokens.
@@ -389,6 +392,8 @@ export async function connect(
     ? new McpToolsClient(endpoint, tools, oauth, { ...clientOptions, ...(found.tried ? { discoveryContext: found.tried } : {}), ...(plain ? { plain } : {}) })
     : undefined;
   const client: AgentClient = mcpClient ?? new A2AClient(endpoint, oauth, { ...clientOptions, quirks });
+  // Plain mode lists and calls tools with the SDK's client (see plain-client.ts); `client` is never used to send.
+  const plainClient = plain && overMcp ? new PlainMcpClient(endpoint, tools, oauth, clientOptions) : undefined;
   log(
     `${profile.name}${site ? `@${site}` : ''}: ${card.name ?? 'agent'} at ${endpoint.url} (` +
       `${plain ? 'plain MCP' : `A2A ${endpoint.version}${overMcp ? ' over MCP tools' : ''}, ${streaming ? 'streaming' : 'polling'}`}, auth ${auth.type}` +
@@ -496,7 +501,8 @@ export async function connect(
     quirks,
     ...(oauth ? { oauth } : {}),
     client,
-    ...(plain && mcpClient ? { plain: mcpClient } : {}),
+    ...(plainClient ? { plain: plainClient } : {}),
+    close: async () => plainClient?.close(),
     identify,
     resolved: async () => merged(await fetchCards()),
     // A card the bridge found itself counts too (list_agents has no cardUrl to fetch for it).

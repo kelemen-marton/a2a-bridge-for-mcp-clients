@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
 import { wrapUntrusted, wrapUntrustedParts } from '../src/format.ts';
-import { McpToolsClient, MAX_TOOL_RESULT_BYTES } from '../src/mcp-tools.ts';
+import { MAX_TOOL_RESULT_BYTES, PlainMcpClient } from '../src/plain-client.ts';
 import type { FetchFn } from '../src/http.ts';
 import {
   cleanTool,
@@ -157,7 +157,7 @@ describe('content sizes', () => {
       if (body.id === undefined) return new Response(null, { status: 202 });
       return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { content: [{ type: 'image', data: big, mimeType: 'image/png' }] } }), { headers });
     }) as FetchFn;
-    const client = new McpToolsClient({ url: 'http://127.0.0.1:1/mcp', version: '1.0' }, undefined, undefined, { fetchFn, plain: true });
+    const client = new PlainMcpClient({ url: 'http://127.0.0.1:1/mcp', version: '1.0' }, undefined, undefined, { fetchFn });
     const result = await client.callTool('panel', {});
     assert.equal((result.content[0] as { data: string }).data.length, big.length);
   });

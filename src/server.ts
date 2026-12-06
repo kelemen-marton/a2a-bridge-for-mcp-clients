@@ -158,7 +158,7 @@ export function createServer(
   const bridges = new Map<string, Cached>();
   const getBridge = (profile: AgentProfile, site?: string): Promise<Bridge> => {
     const id = `${profile.name}@${site ?? ''}`;
-    const open = (): Promise<Bridge> => connect(profile, config, undefined, undefined, site);
+    const open = (reload = false): Promise<Bridge> => connect(profile, config, undefined, undefined, site, reload);
     const cached = bridges.get(id);
     if (!cached) {
       const entry: Cached = { bridge: open(), at: now() };
@@ -174,7 +174,9 @@ export function createServer(
       bridges.set(id, entry);
       return entry.bridge;
     }
-    if (now() - cached.at > config.cardTtlMs && !cached.refreshing) void refresh(id, cached, open);
+    // A named site with its own URL has no card to refresh: its connection is kept as it is.
+    const hasCard = !(site && profile.namedSites?.get(site)?.url);
+    if (hasCard && now() - cached.at > config.cardTtlMs && !cached.refreshing) void refresh(id, cached, open);
     return cached.bridge;
   };
 
@@ -185,14 +187,17 @@ export function createServer(
   const bindingOf = (b: Bridge): string =>
     JSON.stringify([b.endpoint.url, b.endpoint.transport ?? 'jsonrpc', b.oauth?.as.issuer ?? '', b.oauth?.as.tokenEndpoint ?? '']);
 
-  const refresh = async (id: string, cached: Cached, open: () => Promise<Bridge>): Promise<void> => {
+  const refresh = async (id: string, cached: Cached, open: (reload?: boolean) => Promise<Bridge>): Promise<void> => {
     cached.refreshing = true;
     try {
       const current = await cached.bridge;
       // A sign-in in progress keeps its session; try again on a later call.
       if (current.oauth?.renewing) return;
-      const fresh = await open();
-      if (bindingOf(fresh) !== bindingOf(current)) {
+      const fresh = await open(true);
+      if (bindingOf(fresh) === bindingOf(current) && JSON.stringify(fresh.card) === JSON.stringify(current.card)) {
+        // Nothing changed: keep the current connection (its MCP session and the cards it already
+        // fetched), instead of starting a new session on the next call.
+      } else if (bindingOf(fresh) !== bindingOf(current)) {
         log(
           `${id}: the agent card now names another endpoint or authorization server (${fresh.endpoint.url}); ` +
             'keeping the current connection. Restart the MCP client to use the new one.',
@@ -503,6 +508,9 @@ export function createServer(
         'The first call to an OAuth agent may open a browser window for sign-in.' +
         (userNotes ? `\nNotes from the user's profile:\n${userNotes}` : '') +
         (activationNote ? `\n${activationNote}` : ''),
+      // Tools are added and replaced in bursts (a site's list arriving re-registers every tool):
+      // one tools/list_changed per burst, not one per tool, so the client lists the tools once.
+      debouncedNotificationMethods: ['notifications/tools/list_changed'],
     },
   );
 
@@ -716,31 +724,41 @@ export function createServer(
       // Refresh unfinished tasks from their agents (bounded; never starts a sign-in).
       const status = new Map<string, string>();
       if (refresh) {
-        for (const session of list.filter(isOpen).slice(0, 10)) {
-          const task = currentTask(session)!;
-          const profile = profiles.agents.get(session.agent);
-          if (!profile) continue;
-          try {
-            const bridge = await getBridge(profile, session.site);
-            if (bridge.oauth && !(await bridge.oauth.hasTokens())) continue;
-            // Saved or refreshable credentials only: a listing never opens a sign-in.
-            const fresh = await withoutSignIn(async () =>
-              bridge.client.getTask(task.id, await routingFor(bridge, session.routing), { timeoutMs: 15_000 }),
-            );
-            await sessions.setTaskState(keyOf(profile, bridge), task.id, fresh.state);
-            task.state = fresh.state;
-            if (fresh.statusText) status.set(task.id, fresh.statusText);
-          } catch (err) {
-            if (isTaskNotFound(err)) {
-              await sessions.markLost({ agent: session.agent, ...(session.site ? { site: session.site } : {}) }, task.id, 'the agent no longer knows this task');
-              session.lost = 'the agent no longer knows this task';
-            } else if (err instanceof SignInRequiredError) {
-              status.set(task.id, '(not refreshed: signed out; ask_agent or login signs in again)');
-            } else {
-              status.set(task.id, `(could not refresh: ${oneLine(errorMessage(err), 120)})`);
+        // Up to 10 tasks, 4 at a time, and their new states saved in one write.
+        const updates: Parameters<typeof sessions.updateTasks>[0] = [];
+        const open = list.filter(isOpen).slice(0, 10);
+        let next = 0;
+        const worker = async (): Promise<void> => {
+          while (next < open.length) {
+            const session = open[next++]!;
+            const task = currentTask(session)!;
+            const profile = profiles.agents.get(session.agent);
+            if (!profile) continue;
+            try {
+              const bridge = await getBridge(profile, session.site);
+              if (bridge.oauth && !(await bridge.oauth.hasTokens())) continue;
+              // Saved or refreshable credentials only: a listing never opens a sign-in.
+              const fresh = await withoutSignIn(async () =>
+                bridge.client.getTask(task.id, await routingFor(bridge, session.routing), { timeoutMs: 15_000 }),
+              );
+              updates.push({ key: keyOf(profile, bridge), taskId: task.id, state: fresh.state });
+              task.state = fresh.state;
+              if (fresh.statusText) status.set(task.id, fresh.statusText);
+            } catch (err) {
+              if (isTaskNotFound(err)) {
+                const lost = 'the agent no longer knows this task';
+                updates.push({ key: { agent: session.agent, ...(session.site ? { site: session.site } : {}) }, taskId: task.id, lost });
+                session.lost = lost;
+              } else if (err instanceof SignInRequiredError) {
+                status.set(task.id, '(not refreshed: signed out; ask_agent or login signs in again)');
+              } else {
+                status.set(task.id, `(could not refresh: ${oneLine(errorMessage(err), 120)})`);
+              }
             }
           }
-        }
+        };
+        await Promise.all(Array.from({ length: Math.min(4, open.length) }, worker));
+        await sessions.updateTasks(updates);
       }
 
       if (!list.length) return { content: [{ type: 'text' as const, text: 'No saved conversations match.' }] };

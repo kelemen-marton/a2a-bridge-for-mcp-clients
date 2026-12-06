@@ -14,6 +14,18 @@ All notable changes to this project are documented here. The format follows
 - `instructions`: a short note per agent from the user, added to the server instructions. Agent-level `tags`.
 - Adding sites: `add_site` and `remove_site` let the user add and remove named sites of a plain-mode agent from the chat, after confirming (offered only to clients with elicitation), and the `sites add` / `sites remove` commands do the same from the command line. Added sites are kept in their own file (`A2A_BRIDGE_USER_SITES`), never in the profile file, are checked like the profile's sites, and can't shadow them. `"userSites": false` refuses them.
 
+### Changed
+
+- Performance (from a review of the unreleased changes and the rest of the code):
+  - Tool list changes are announced once per burst (one `tools/list_changed`, not one per tool), so clients list the tools once when a site's tools arrive.
+  - With more than 3 sites, `bridge_site` no longer repeats every site's description in every tool: the server instructions describe the sites, and each tool lists their labels.
+  - A fan-out checks its sites' sign-ins side by side, runs at most 4 calls at a time per server rather than 4 in all, and ends within one request timeout, reporting slower sites as timed out. Space a short answer leaves unused goes to longer ones.
+  - Stream events are parsed in linear time; a long event in small chunks took up to a second.
+  - Agent text is cleaned only up to the part that is shown.
+  - Tool definitions are cleaned once per list, and a site's tool cache is rewritten only when its list changed.
+  - `list_agent_tasks` refreshes up to 4 tasks at a time and saves them in one write.
+  - Agent cards and authorization server metadata are fetched once for all sites of an agent within the card TTL. The hourly refresh keeps the current connection (and its MCP session) when nothing changed, and is skipped for named sites, which have no card.
+
 ### Security
 
 - An added site takes its agent's header secret or OAuth client only on an origin the profile names (its URLs, its own sites, `allowedOrigins`); elsewhere it is refused when added and again before connecting.

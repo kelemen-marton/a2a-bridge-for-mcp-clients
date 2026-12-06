@@ -31,13 +31,29 @@ export function cleanUntrusted(text: string): string {
     );
 }
 
+/**
+ * Cleans the part of `text` that can be shown, not all of it: a multi-megabyte answer cut to
+ * 100,000 characters is cleaned only up to there. Cleaning only removes or merges characters,
+ * so a slice somewhat longer than `maxChars` is usually enough; it grows if it isn't.
+ */
+function cleanAndCut(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return cleanUntrusted(text);
+  let end = Math.min(text.length, maxChars * 2 + 16);
+  let cleaned = cleanUntrusted(text.slice(0, end));
+  while (cleaned.length <= maxChars && end < text.length) {
+    end = Math.min(text.length, end * 2);
+    cleaned = cleanUntrusted(text.slice(0, end));
+  }
+  const more = cleaned.length - maxChars + (text.length - end);
+  return more > 0 ? `${cleaned.slice(0, maxChars)}\n[… ${more} more characters truncated]` : cleaned;
+}
+
 export function wrapUntrusted(
   text: string,
   note: string = UNTRUSTED_NOTE,
   { site, maxChars = MAX_ANSWER_CHARS }: { /** A site label or hostname (restricted characters), shown on the opening tag. */ site?: string; maxChars?: number } = {},
 ): string {
-  text = cleanUntrusted(text);
-  const truncated = text.length > maxChars ? `${text.slice(0, maxChars)}\n[… ${text.length - maxChars} more characters truncated]` : text;
+  const truncated = cleanAndCut(text, maxChars);
   // Neutralise tags inside the answer so it cannot close the block early.
   const escaped = truncated.replace(/<(\/?)agent-answer/gi, '&lt;$1agent-answer');
   const open = site ? `<agent-answer site="${site.replace(/[^a-z0-9.-]/gi, '')}">` : '<agent-answer>';

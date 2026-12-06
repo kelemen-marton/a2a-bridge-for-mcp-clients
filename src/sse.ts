@@ -13,7 +13,6 @@ export async function* sseData(
 ): AsyncGenerator<string> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
-  let buffer = '';
   let data: string[] = [];
   let eventSize = 0;
   let total = 0;
@@ -40,6 +39,18 @@ export async function* sseData(
     return undefined;
   };
 
+  // The unfinished line is kept in parts and joined once it ends, and only new text is searched for a
+  // line break: a long line arriving in small chunks costs linear time, not quadratic.
+  let parts: string[] = [];
+  let partial = 0;
+  const takeLine = (tail: string): string => {
+    parts.push(tail);
+    const line = parts.length === 1 ? tail : parts.join('');
+    parts = [];
+    partial = 0;
+    return line.endsWith('\r') ? line.slice(0, -1) : line;
+  };
+
   try {
     for (;;) {
       const { value, done } = await reader.read();
@@ -47,20 +58,25 @@ export async function* sseData(
         total += value.byteLength;
         if (total > maxTotalBytes) throw new Error(`Stream exceeded ${maxTotalBytes} bytes`);
       }
-      buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
+      const text = done ? decoder.decode() : decoder.decode(value, { stream: true });
 
+      let start = 0;
       let newline: number;
-      while ((newline = buffer.indexOf('\n')) >= 0) {
-        const line = buffer.slice(0, newline).replace(/\r$/, '');
-        buffer = buffer.slice(newline + 1);
-        const event = feed(line);
+      while ((newline = text.indexOf('\n', start)) >= 0) {
+        const event = feed(takeLine(text.slice(start, newline)));
+        start = newline + 1;
         if (event !== undefined) yield event;
       }
-      if (buffer.length > maxEventBytes) throw new Error(`Stream line exceeded ${maxEventBytes} bytes`);
+      if (start < text.length) {
+        parts.push(text.slice(start));
+        partial += text.length - start;
+      }
+      if (partial > maxEventBytes) throw new Error(`Stream line exceeded ${maxEventBytes} bytes`);
 
       if (done) {
         // A stream may end without the final blank line.
-        const last = (buffer ? feed(buffer.replace(/\r$/, '')) : undefined) ?? feed('');
+        const rest = partial ? takeLine('') : '';
+        const last = (rest ? feed(rest) : undefined) ?? feed('');
         if (last !== undefined) yield last;
         return;
       }

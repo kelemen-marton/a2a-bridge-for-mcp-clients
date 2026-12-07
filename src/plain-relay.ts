@@ -35,13 +35,28 @@ import { cleanUntrusted, MAX_ANSWER_CHARS, untrustedText } from './format.ts';
 import { errorMessage } from './http.ts';
 import { log } from './log.ts';
 import { SignInRequiredError } from './oauth.ts';
-import { exposedName, FORWARDED_FILE_TYPES, forwardsType, MAX_DESCRIPTION_CHARS, MAX_ITEM_BYTES, MAX_RESULT_BYTES, NEVER_FORWARDED_TYPES, prefixOf, SITE_ARG, takesSite, type PlainAgent } from './plain.ts';
+import { exposedName, FAN_OUT_CONCURRENCY, FORWARDED_FILE_TYPES, forwardsType, MAX_DESCRIPTION_CHARS, MAX_ITEM_BYTES, MAX_RESULT_BYTES, NEVER_FORWARDED_TYPES, poolByKey, prefixOf, serverOf, SITE_ARG, takesSite, type PlainAgent } from './plain.ts';
 import type { PlainMcpClient } from './plain-client.ts';
 import { findSite, type AgentProfile } from './profiles.ts';
 import { oneLine } from './text.ts';
 
 /** Pages of prompts/list read per site at most. */
 const MAX_PROMPT_PAGES = 20;
+/** How long one site may take to list its prompts, or to connect for a page of resources, before it is skipped. */
+export const SITE_LIST_DEADLINE_MS = 15_000;
+
+/** `work`, or an error once `ms` have passed; the work itself is left to finish or fail on its own. */
+async function within<T>(ms: number, what: string, work: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what} took longer than ${ms / 1000} s`)), ms);
+  });
+  try {
+    return await Promise.race([work, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 /** Prompts forwarded per agent at most. */
 export const MAX_PLAIN_PROMPTS = 100;
 /** Completion values passed on at most (MCP's own limit). */
@@ -166,6 +181,8 @@ export interface RelayRouterDeps {
   agents: ReadonlyMap<string, PlainAgent>;
   /** Asks the user to pick one of `sites` (throws when that is not possible). */
   askForSite(profile: AgentProfile, sites: string[]): Promise<string>;
+  /** How long a site may take to list (default `SITE_LIST_DEADLINE_MS`); for tests. */
+  listDeadlineMs?: number;
 }
 
 /** Handles resources, prompts and completions for the plain agents that forward them. */
@@ -303,8 +320,12 @@ export class RelayRouter {
     for (; i < sources.length; i++, c = undefined) {
       const { agent, site } = sources[i]!;
       try {
-        const client = await agent.siteClient(site, { signIn: false });
-        if (!(await client.serverCapabilities()).resources) continue;
+        const client = await within(
+          this.#deps.listDeadlineMs ?? SITE_LIST_DEADLINE_MS,
+          'connecting',
+          agent.siteClient(site, { signIn: false }).then(async (client) => ((await client.serverCapabilities()).resources ? client : undefined)),
+        );
+        if (!client) continue;
         const page = await fetch(client, site, agent, c);
         const next = page.nextCursor ? encodeCursor({ i, c: page.nextCursor }) : i + 1 < sources.length ? encodeCursor({ i: i + 1 }) : undefined;
         return { items: page.items, ...(next ? { nextCursor: next } : {}) };
@@ -330,23 +351,18 @@ export class RelayRouter {
   async #listPrompts(): Promise<Map<string, ExposedPrompt>> {
     const prompts = new Map<string, ExposedPrompt>();
     const perAgent = new Map<PlainAgent, number>();
-    for (const { agent, site } of this.#sources(forwardsPrompts)) {
-      let listed: Prompt[] = [];
+    // Listed side by side (a few at a time per server), each site within a deadline, then merged in site order.
+    const sources = this.#sources(forwardsPrompts);
+    const lists = await poolByKey(sources, ({ agent, site }) => `${agent.profile.name}\n${serverOf(agent.profile, site ?? '')}`, FAN_OUT_CONCURRENCY, async ({ agent, site }) => {
       try {
-        const client = await agent.siteClient(site, { signIn: false });
-        if (!(await client.serverCapabilities()).prompts) continue;
-        let cursor: string | undefined;
-        for (let page = 0; page < MAX_PROMPT_PAGES; page++) {
-          const list = await client.use((c, t) => c.listPrompts(cursor ? { cursor } : {}, t));
-          listed.push(...list.prompts);
-          cursor = list.nextCursor;
-          if (!cursor) break;
-        }
+        return await within(this.#deps.listDeadlineMs ?? SITE_LIST_DEADLINE_MS, 'listing', this.#sitePrompts(agent, site));
       } catch (err) {
         if (!(err instanceof SignInRequiredError)) log(`${agent.profile.name}${site ? `@${site}` : ''}: could not list its prompts: ${oneLine(errorMessage(err), 300)}`);
-        listed = [];
+        return [];
       }
-      for (const prompt of listed) {
+    });
+    for (const [index, { agent, site }] of sources.entries()) {
+      for (const prompt of lists[index]!) {
         const name = exposedName(prefixOf(agent.profile), prompt.name);
         if (!name || prompt.arguments?.some((a) => a.name === SITE_ARG)) continue;
         const known = prompts.get(name);
@@ -364,6 +380,21 @@ export class RelayRouter {
     for (const [name, exposed] of prompts) exposed.prompt = this.#exposedPrompt(name, exposed);
     this.#prompts = prompts;
     return prompts;
+  }
+
+  /** One site's prompts, all pages up to the limit, without signing in; none when the server offers none. */
+  async #sitePrompts(agent: PlainAgent, site: string | undefined): Promise<Prompt[]> {
+    const client = await agent.siteClient(site, { signIn: false });
+    if (!(await client.serverCapabilities()).prompts) return [];
+    const listed: Prompt[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < MAX_PROMPT_PAGES; page++) {
+      const list = await client.use((c, t) => c.listPrompts(cursor ? { cursor } : {}, t));
+      listed.push(...list.prompts);
+      cursor = list.nextCursor;
+      if (!cursor) break;
+    }
+    return listed;
   }
 
   /** The prompt as the client sees it: its name, cleaned text, and `bridge_site` for an agent with several sites. */

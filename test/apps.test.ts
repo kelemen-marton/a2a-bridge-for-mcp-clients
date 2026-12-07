@@ -12,15 +12,16 @@ import { after, before, describe, it, mock } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { ElicitRequestSchema, type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js';
-import { APP_MIME_TYPE, APPS_EXTENSION, appsSetting, bridgedView, clientRendersApps, forwardsApps, isTerminalClient, userDecidesApps, parseViewUri, toolUi, viewScript, viewUri, withViewScript } from '../src/apps.ts';
+import { APP_MIME_TYPE, APPS_EXTENSION, appsSetting, viewsHeldBack, bridgedView, clientRendersApps, forwardsApps, isTerminalClient, userDecidesApps, parseViewUri, toolUi, viewScript, viewUri, withViewScript } from '../src/apps.ts';
 import { loadConfig } from '../src/config.ts';
-import { planTools } from '../src/plain.ts';
+import { aliasable, BRIDGE_TOOL_NAMES, planTools } from '../src/plain.ts';
 import { parseProfiles } from '../src/profiles.ts';
 import { createServer } from '../src/server.ts';
 import { startRelayServer, type RelayServer } from './fixtures/relay-mcp-server.ts';
 
+let logged = '';
 before(() => {
-  mock.method(console, 'error', () => undefined);
+  mock.method(console, 'error', (...args: unknown[]) => void (logged += `${args.join(' ')}\n`));
 });
 
 const RENDERS = { extensions: { [APPS_EXTENSION]: { mimeTypes: [APP_MIME_TYPE] } } };
@@ -109,6 +110,33 @@ describe('MCP Apps: the parts', () => {
     assert.deepEqual(without.tools.map((t) => t.upstream), ['shown']);
     assert.match(without.notes.join('\n'), /view-only is not forwarded: it is for MCP Apps views only, which the client does not render/);
     assert.deepEqual(planTools(profile, [{ tools }], 256, true).tools.map((t) => t.upstream), ['shown', 'view-only']);
+  });
+
+  it('never lists a server’s tool for its views under the bridge’s names or another agent’s', () => {
+    assert.ok(aliasable('chart-data'));
+    for (const name of ['add_site', 'remove_site', 'ask_agent', 'list_agents', 'other__query', 'other__connect', 'x'.repeat(65), 'a b']) assert.ok(!aliasable(name), name);
+  });
+
+  it('holds views back where they could reach another agent’s resources or a site added on another origin', () => {
+    const agents = (extra: Record<string, unknown> = {}) =>
+      parseProfiles({
+        agents: {
+          mon: { mcpTools: { url: 'https://mcp.example.com/mcp' }, mcpMode: 'plain', auth: { type: 'none' }, sites: { eu: { url: 'https://mcp.example.com/eu' }, us: { url: 'https://us.example.com/mcp' } } },
+          ...extra,
+        },
+      }).agents;
+    const all = agents();
+    assert.equal(viewsHeldBack(all.get('mon')!, all.values()), undefined, 'sites from the profile');
+    const sharing = agents({ docs: { mcpTools: { url: 'https://docs.example.com/mcp' }, mcpMode: 'plain', auth: { type: 'none' }, relay: { resources: true } } });
+    assert.match(viewsHeldBack(sharing.get('mon')!, sharing.values()) ?? '', /resources of agent docs/);
+    assert.equal(viewsHeldBack(sharing.get('docs')!, sharing.values()), undefined, 'its own resources');
+    const mon = all.get('mon')!;
+    mon.namedSites!.set('mine', { label: 'mine', url: 'https://mcp.example.com/mine', aliases: [], tags: [], userAdded: true });
+    assert.equal(viewsHeldBack(mon, all.values()), undefined, 'added on an origin the profile names');
+    mon.namedSites!.set('elsewhere', { label: 'elsewhere', url: 'https://other.example.org/mcp', aliases: [], tags: [], userAdded: true });
+    assert.match(viewsHeldBack(mon, all.values()) ?? '', /site elsewhere was added on an origin the profile doesn't name/);
+    const always = { ...mon, relay: { apps: 'always' as const } };
+    assert.equal(viewsHeldBack(always, sharing.values()), undefined, 'the profile accepts it');
   });
 
   it('puts the script before the view’s own scripts', () => {
@@ -219,19 +247,20 @@ describe('MCP Apps: end to end', () => {
     renders: boolean,
     apps?: 'always' | 'if-declared' | 'never',
     name = 'apps-test',
-    { keepAnswers = false, terminalClients = TERMINALS }: { keepAnswers?: boolean; terminalClients?: string[] | null } = {},
+    { keepAnswers = false, terminalClients = TERMINALS, sharing = false }: { keepAnswers?: boolean; terminalClients?: string[] | null; sharing?: boolean } = {},
   ): Promise<void> {
     await client?.close();
     // A fresh credentials directory, so an answer still being saved by the last session lands elsewhere.
     if (!keepAnswers) credentials = await mkdtemp(join(dir, 'credentials-'));
     viewQuestions = [];
     const config = loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: credentials, A2A_BRIDGE_USER_SITES: join(dir, 'user-sites.json') });
-    const relay = { ...(apps === undefined ? {} : { apps }), resources: true };
+    const relay = { ...(apps === undefined ? {} : { apps }) };
     const profiles = parseProfiles({
       agents: {
         one: { mcpTools: { url: server.url }, mcpMode: 'plain', auth: { type: 'none' }, relay },
         multi: { mcpTools: { url: server.url }, mcpMode: 'plain', auth: { type: 'none' }, relay, sites: { eu: {}, us: {} } },
         plain: { mcpTools: { url: server.url }, mcpMode: 'plain', auth: { type: 'none' }, relay: { apps: 'never' } },
+        ...(sharing ? { docs: { mcpTools: { url: server.url }, mcpMode: 'plain', auth: { type: 'none' }, relay: { apps: 'never', resources: true } } } : {}),
       },
       ...(terminalClients ? { terminalClients } : {}),
     });
@@ -281,6 +310,10 @@ describe('MCP Apps: end to end', () => {
     // The view calls the server's names; those are for views only.
     assert.deepEqual(listed.get('chart')?._meta, { ui: { visibility: ['app'] } });
     assert.deepEqual(listed.get('chart-data')?._meta, { ui: { visibility: ['app'] } });
+    // Every other name without an agent's prefix is one of the bridge's own, which no server's alias takes.
+    for (const [name, t] of listed) {
+      if (!name.includes('__') && !BRIDGE_TOOL_NAMES.has(name)) assert.deepEqual(t._meta, { ui: { visibility: ['app'] } }, name);
+    }
     const fromView = (await client.callTool({ name: 'chart-data', arguments: {} })) as CallToolResult;
     assert.match(text(fromView), /data/);
 
@@ -336,7 +369,17 @@ describe('MCP Apps: end to end', () => {
     const listed = await tools();
     assert.equal(listed.get('one__chart')?._meta, undefined);
     assert.ok(!listed.has('chart'));
-    await assert.rejects(client.readResource({ uri: 'ui://a2a-bridge/one/ui://notes/chart.html' }), /Unknown resource/);
+    await assert.rejects(client.readResource({ uri: 'ui://a2a-bridge/one/ui://notes/chart.html' }), /Unknown resource|Method not found/);
+  });
+
+  it('holds views back while another agent forwards resources, unless the profile says "always"', async () => {
+    await open(true, undefined, 'apps-test', { sharing: true });
+    const listed = await tools();
+    assert.equal(listed.get('one__chart')?._meta, undefined);
+    assert.ok(!listed.has('chart'));
+    assert.match(logged, /one: its views \(MCP Apps\) are not forwarded: its views could read the resources of agent docs, which forwards them\. "relay": \{ "apps": "always" \}/);
+    await open(true, 'always', 'apps-test', { sharing: true });
+    assert.deepEqual((await tools()).get('one__chart')?._meta, { ui: { resourceUri: 'ui://a2a-bridge/one/ui://notes/chart.html' } });
   });
 
   for (const apps of [undefined, 'if-declared' as const]) {

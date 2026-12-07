@@ -178,7 +178,9 @@ export function createServer(
     }
     // A named site with its own URL has no card to refresh: its connection is kept as it is.
     const hasCard = !(site && profile.namedSites?.get(site)?.url);
-    if (hasCard && now() - cached.at > config.cardTtlMs && !cached.refreshing) void refresh(id, cached, open);
+    if (hasCard && now() - cached.at > config.cardTtlMs && !cached.refreshing) {
+      void refresh(id, cached, open, () => plainAgents.get(profile.name)?.connectionReplaced(site));
+    }
     return cached.bridge;
   };
 
@@ -189,7 +191,7 @@ export function createServer(
   const bindingOf = (b: Bridge): string =>
     JSON.stringify([b.endpoint.url, b.endpoint.transport ?? 'jsonrpc', b.oauth?.as.issuer ?? '', b.oauth?.as.tokenEndpoint ?? '']);
 
-  const refresh = async (id: string, cached: Cached, open: (reload?: boolean) => Promise<Bridge>): Promise<void> => {
+  const refresh = async (id: string, cached: Cached, open: (reload?: boolean) => Promise<Bridge>, replaced: () => void): Promise<void> => {
     cached.refreshing = true;
     try {
       const current = await cached.bridge;
@@ -208,6 +210,7 @@ export function createServer(
         bridges.set(id, { bridge: Promise.resolve(fresh), ready: fresh, at: now() });
         // Calls still running on the old connection may finish first.
         setTimeout(() => void current.close(), config.requestTimeoutMs).unref();
+        replaced();
         return;
       }
       // The fresh connection is not used (plain mode opens nothing until it is).
@@ -1035,6 +1038,7 @@ export function createServer(
       clientCapabilities: () => server.server.getClientCapabilities(),
       clientName: () => server.server.getClientVersion()?.name,
       ...(profiles.terminalClients ? { terminalClients: profiles.terminalClients } : {}),
+      agents: () => plainProfiles,
       askForSite: (p, sites) => askForSite(p, sites, SITE_ARG),
       confirm,
       resourcesChanged: () => void server.server.sendResourceListChanged().catch(() => undefined),

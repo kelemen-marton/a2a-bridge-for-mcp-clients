@@ -43,6 +43,12 @@ All notable changes to this project are documented here. The format follows
 - `instructions`: a short note per agent from the user, added to the server instructions. Agent-level `tags`.
 - Adding sites: `add_site` and `remove_site` let the user add and remove named sites of a plain-mode agent from the chat, after confirming (offered only to clients with elicitation), and the `sites add` / `sites remove` commands do the same from the command line. Added sites are kept in their own file (`A2A_BRIDGE_USER_SITES`), never in the profile file, are checked like the profile's sites, and can't shadow them. `"userSites": false` refuses them.
 
+### Fixed
+
+- At startup, a site listed live while its cached list was still being read keeps the live list.
+- When the hourly card refresh replaces a site's connection, the site is listed again on the new one, so its list changes and log messages keep coming.
+- Tools only views call say so in their description.
+
 ### Changed
 
 - Plain MCP mode talks to each site with the MCP SDK's client (Streamable HTTP, with a standing stream between calls) through the bridge's own `fetch`. The `fetch` keeps the bridge's HTTPS-only rule, sign-in, no redirects, size limits and retries for requests that are safe to repeat. A2A over MCP tools keeps its own client.
@@ -56,10 +62,16 @@ All notable changes to this project are documented here. The format follows
   - Agent text is cleaned only up to the part that is shown.
   - Tool definitions are cleaned once per list, and a site's tool cache is rewritten only when its list changed.
   - `list_agent_tasks` refreshes up to 4 tasks at a time and saves them in one write.
+  - Output schemas of a site's tools are compiled when a result is checked, once per distinct schema, not on every tool list (1,024 tools blocked for 200 ms per list and kept 6 MB each time).
+  - Forwarded prompts are listed from all sites side by side, each within 15 seconds, so a slow or hung site no longer holds up `prompts/list`; the same deadline applies to connecting for a page of resources.
+  - Event streams from sites are bounded line by line with the native search, not byte by byte.
+  - Large structured content is serialized once, and shown as compact JSON when it is too long to show indented.
   - Agent cards and authorization server metadata are fetched once for all sites of an agent within the card TTL. The hourly refresh keeps the current connection (and its MCP session) when nothing changed, and is skipped for named sites, which have no card.
 
 ### Security
 
+- A client passes a view's requests to the bridge like the model's, so a view can read every forwarded resource and call its agent's tools on every site. An agent's views are now held back, with a log line, while another agent forwards resources or while it has a user-added site on an origin its profile doesn't name; `"relay": { "apps": "always" }` in its profile forwards them anyway.
+- Views can't take the bridge's tool names or another agent's: a server's own tool names listed again for its views never include `add_site`, `remove_site`, the A2A tools or a name with `__`, whatever registers first.
 - An added site takes its agent's header secret or OAuth client only on an origin the profile names (its URLs, its own sites, `allowedOrigins`); elsewhere it is refused when added and again before connecting.
 - An added site's URL must be plain ASCII and unchanged by the URL parser, so the confirmation can't show one host while the bridge connects to another. The confirmation names the server's host and the credential it gets. Site descriptions are one line of text.
 

@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-07
+
 ### Added
 
 - `a2a-bridge init` writes a starter profile file: the Rovo agent the bridge runs without one, and the `terminalClients` list. It never overwrites an existing file, and the bridge still never writes the profile file on its own; without one, it now says in its log that only Rovo is loaded.

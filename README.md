@@ -4,13 +4,13 @@
 
 [![npm](https://img.shields.io/npm/v/pro-tool-call)](https://www.npmjs.com/package/pro-tool-call) [![CI](https://github.com/kelemen-marton/pro-tool-call/actions/workflows/ci.yml/badge.svg)](https://github.com/kelemen-marton/pro-tool-call/actions/workflows/ci.yml)
 
-**One MCP connection to every site, agent and agentic protocol.**
+**One MCP connection to every site, agent and protocol.**
 
 Pro-Tool-Call (`pro-tool-call`, command `ptc`) is a local agentic gateway: a stdio [MCP](https://modelcontextprotocol.io) server that you register once with
 your MCP client (Claude Code, Claude Desktop, Codex, Cursor, VS Code, Windsurf and others), and that connects the client to:
 - **Many sites, one server.** Every tenant of a provider (Atlassian sites, Grafana stacks, workspaces, organisations) behind one
   registration, each with its own sign-in. A tool call runs on the site you name or on several at once, and you can add sites from the chat.
-- **Any agent, any agentic protocol.** [A2A](https://a2a-protocol.org) agents become MCP tools, including agents only reachable over MCP.
+- **Any agent, any protocol.** [A2A](https://a2a-protocol.org) agents become MCP tools, including agents only reachable over MCP.
   Plain MCP servers are relayed in full: tools, resources, prompts, MCP Apps views, elicitation and sampling.
 - **Local and safe by default.** Credentials go only to HTTPS endpoints and stay bound to the site they were issued for. Sizes are
   bounded, and agent output is kept apart from instructions.
@@ -34,9 +34,9 @@ An agent is often reachable in only one of these ways. And many platforms lack t
 - an agent's tools may only be usable after a per-site sign-in that the client doesn't handle.
 
 The bridge fills that gap on the client side, without waiting for every platform to converge:
-- **The agentic protocol is chosen per agent, at run time.** From one URL, the bridge finds a static agent card, A2A methods offered as MCP tools, or a binding the card names. Then it uses whichever works.
+- **The protocol is chosen per agent, at run time.** From one URL, the bridge finds a static agent card, A2A methods offered as MCP tools, or a binding the card names. Then it uses whichever works.
 - **Configuration, not code.** A profile switches an agent between native A2A, A2A over MCP and plain MCP. The same profile also sets sign-in (OAuth discovery, pre-registered clients, API keys) and sites, and it can add a quirk for an agent that bends the spec. When a platform changes how it exposes its agents, you edit the profile, not the client or the agent.
-- **One consistent surface for the model.** Agents keep the same tools, conversation handling, size limits and untrusted-content marking, whichever agentic protocol is underneath. So a workflow doesn't depend on how each agent happens to be reached today.
+- **One consistent surface for the model.** Agents keep the same tools, conversation handling, size limits and untrusted-content marking, whichever protocol is underneath. So a workflow doesn't depend on how each agent happens to be reached today.
 
 ### Three ways to reach an agent
 

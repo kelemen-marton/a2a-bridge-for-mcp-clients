@@ -11,7 +11,7 @@ export const DISPLAY_NAME = 'Pro-Tool-Call';
 export const CLI_NAME = 'ptc';
 /** From package.json (one level above both `src/` and `dist/`), so a release bumps it in one place. */
 export const VERSION: string = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
-export const DESCRIPTION = 'One MCP connection to every site, agent and protocol, with a built-in Atlassian Rovo preset.';
+export const DESCRIPTION = 'One MCP connection to every site, agent and agentic protocol, with a built-in Atlassian Rovo preset.';
 export const REPOSITORY_URL = 'https://github.com/kelemen-marton/pro-tool-call';
 
 /** Icons sent in the MCP server info. The SVG is inline, so clients that show it fetch nothing. */

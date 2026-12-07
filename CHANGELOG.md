@@ -14,6 +14,7 @@ All notable changes to this project are documented here. The format follows
   - the config folder is `~/.config/pro-tool-call`, and `~/.config/a2a-bridge-for-mcp-clients` is used while the new one doesn't exist (the log says so);
   - tool names, the `a2a-bridge://` and `ui://a2a-bridge/` URIs, the MCP tools binding extension URI and the callback port are unchanged.
 - A new icon, a `ptc` monogram in which the t crossbar is the wire into a hub that fans out as the c. It lives in the new `branding/` folder, which replaces `assets/`, with `make_icon.py`, which generates `icon.svg` and `icon.png`. The old M2A icon is kept there as `m2a-icon.svg` and `m2a-icon.png`.
+- The project calls itself a local agentic gateway, and MCP and A2A agentic protocols, in the README, the package and registry descriptions.
 - The README leads with what sets the project apart: many sites per server, A2A and plain MCP behind one connection, and local, safe defaults.
 
 ## [0.5.0] - 2026-12-07

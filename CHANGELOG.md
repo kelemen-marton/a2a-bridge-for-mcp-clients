@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-08
+
 ### Changed
 
 - Renamed to **Pro-Tool-Call**: the npm package is `pro-tool-call`, with the commands `pro-tool-call` and `ptc`, and the MCP Registry entry is `io.github.kelemen-marton/pro-tool-call`. Nothing breaks on upgrade:

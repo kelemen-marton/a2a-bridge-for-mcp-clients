@@ -12,7 +12,7 @@ import { after, before, describe, it, mock } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { ElicitRequestSchema, type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js';
-import { APP_MIME_TYPE, APPS_EXTENSION, appsSetting, bridgedView, clientRendersApps, forwardsApps, parseViewUri, toolUi, viewScript, viewUri, withViewScript } from '../src/apps.ts';
+import { APP_MIME_TYPE, APPS_EXTENSION, appsSetting, bridgedView, clientRendersApps, DEFAULT_TERMINAL_CLIENTS, forwardsApps, isTerminalClient, userDecidesApps, parseViewUri, toolUi, viewScript, viewUri, withViewScript } from '../src/apps.ts';
 import { loadConfig } from '../src/config.ts';
 import { planTools } from '../src/plain.ts';
 import { parseProfiles } from '../src/profiles.ts';
@@ -45,22 +45,40 @@ describe('MCP Apps: the parts', () => {
     assert.equal(clientRendersApps(RENDERS as never, 'claude-code', true), true, 'a declaration wins over the name');
   });
 
-  it('accepts relay.apps "if-declared", "always" and false, nothing else', () => {
+  it('takes the terminal clients from the profile file, replacing the starting list', () => {
+    assert.ok(DEFAULT_TERMINAL_CLIENTS.includes('claude-code'));
+    assert.equal(isTerminalClient('Claude-Code'), true, 'case ignored');
+    assert.equal(isTerminalClient('new-agent-cli', ['New-Agent']), true, 'part of the name');
+    assert.equal(isTerminalClient('claude-code', ['new-agent']), false, 'the list replaces the starting one');
+    assert.equal(clientRendersApps({}, 'new-agent-cli', true, ['new-agent']), false);
+    assert.equal(clientRendersApps({}, 'claude-code', true, []), true, 'an empty list turns the check off');
+    const file = (terminalClients?: unknown) => ({ agents: { a: { mcpTools: { url: 'https://example.com/mcp' }, mcpMode: 'plain', auth: { type: 'none' } } }, ...(terminalClients ? { terminalClients } : {}) });
+    assert.deepEqual(parseProfiles(file([' new-agent '])).terminalClients, ['new-agent']);
+    assert.equal(parseProfiles(file()).terminalClients, undefined);
+    assert.throws(() => parseProfiles(file([''])));
+    assert.throws(() => parseProfiles(file('claude-code')));
+  });
+
+  it('accepts relay.apps "always", "if-declared" and "never", nothing else', () => {
     const profile = (apps: unknown) => ({ agents: { a: { mcpTools: { url: 'https://example.com/mcp' }, mcpMode: 'plain', auth: { type: 'none' }, relay: { apps } } } });
     assert.equal(parseProfiles(profile('always')).agents.get('a')?.relay?.apps, 'always');
     assert.equal(parseProfiles(profile('if-declared')).agents.get('a')?.relay?.apps, 'if-declared');
-    assert.equal(parseProfiles(profile(false)).agents.get('a')?.relay?.apps, false);
-    for (const wrong of [true, 'sometimes']) assert.throws(() => parseProfiles(profile(wrong)), String(wrong));
+    assert.equal(parseProfiles(profile('never')).agents.get('a')?.relay?.apps, 'never');
+    for (const wrong of [true, false, 'sometimes']) assert.throws(() => parseProfiles(profile(wrong)), String(wrong));
   });
 
   it('forwards views where declared unless the profile or the user says otherwise', () => {
     const plain = (relay?: unknown) => parseProfiles({ agents: { a: { mcpTools: { url: 'https://example.com/mcp' }, mcpMode: 'plain', auth: { type: 'none' }, ...(relay ? { relay } : {}) } } }).agents.get('a')!;
     assert.equal(forwardsApps(plain()), true);
-    assert.equal(forwardsApps(plain({ apps: false })), false);
+    assert.equal(forwardsApps(plain({ apps: 'never' })), false);
     assert.equal(appsSetting(plain()), 'if-declared');
     assert.equal(appsSetting(plain(), 'always'), 'always', 'the user agreed');
-    assert.equal(appsSetting(plain({ apps: 'if-declared' }), 'always'), 'if-declared', 'the profile wins');
-    assert.equal(appsSetting(plain({ apps: 'always' })), 'always');
+    assert.equal(appsSetting(plain({ apps: 'if-declared' }), 'always'), 'always', '"if-declared" leaves it to the user too');
+    assert.equal(appsSetting(plain({ apps: 'always' }), 'if-declared'), 'always', '"always" is final');
+    assert.equal(userDecidesApps(plain()), true);
+    assert.equal(userDecidesApps(plain({ apps: 'if-declared' })), true);
+    assert.equal(userDecidesApps(plain({ apps: 'always' })), false);
+    assert.equal(userDecidesApps(plain({ apps: 'never' })), false);
   });
 
   it('reads a tool’s view link and visibility, including the older key', () => {
@@ -194,7 +212,12 @@ describe('MCP Apps: end to end', () => {
   let viewsAnswer: 'accept' | 'decline' = 'decline';
   let credentials = '';
 
-  async function open(renders: boolean, apps?: false | 'if-declared' | 'always', name = 'apps-test', { keepAnswers = false } = {}): Promise<void> {
+  async function open(
+    renders: boolean,
+    apps?: 'always' | 'if-declared' | 'never',
+    name = 'apps-test',
+    { keepAnswers = false, terminalClients }: { keepAnswers?: boolean; terminalClients?: string[] } = {},
+  ): Promise<void> {
     await client?.close();
     // A fresh credentials directory, so an answer still being saved by the last session lands elsewhere.
     if (!keepAnswers) credentials = await mkdtemp(join(dir, 'credentials-'));
@@ -205,8 +228,9 @@ describe('MCP Apps: end to end', () => {
       agents: {
         one: { mcpTools: { url: server.url }, mcpMode: 'plain', auth: { type: 'none' }, relay },
         multi: { mcpTools: { url: server.url }, mcpMode: 'plain', auth: { type: 'none' }, relay, sites: { eu: {}, us: {} } },
-        plain: { mcpTools: { url: server.url }, mcpMode: 'plain', auth: { type: 'none' }, relay: { apps: false } },
+        plain: { mcpTools: { url: server.url }, mcpMode: 'plain', auth: { type: 'none' }, relay: { apps: 'never' } },
       },
+      ...(terminalClients ? { terminalClients } : {}),
     });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     client = new Client({ name, version: '0' }, { capabilities: { elicitation: { form: {} }, ...(renders ? RENDERS : {}) } });
@@ -305,16 +329,17 @@ describe('MCP Apps: end to end', () => {
   });
 
   it('forwards no views for an agent whose profile turns them off', async () => {
-    await open(true, false);
+    await open(true, 'never');
     const listed = await tools();
     assert.equal(listed.get('one__chart')?._meta, undefined);
     assert.ok(!listed.has('chart'));
     await assert.rejects(client.readResource({ uri: 'ui://a2a-bridge/one/ui://notes/chart.html' }), /Unknown resource/);
   });
 
-  it('after signing in, asks once whether to show views in a client that did not declare them, and keeps the answer', async () => {
+  for (const apps of [undefined, 'if-declared' as const]) {
+  it(`after signing in, asks once whether to show views in a client that did not declare them, and keeps the answer (apps ${apps ?? 'unset'})`, async () => {
     viewsAnswer = 'accept';
-    await open(false, undefined, 'MCP Apps Host');
+    await open(false, apps, 'MCP Apps Host');
     await saved('always');
     let listed = await until((l) => l.get('one__chart')?._meta !== undefined);
     assert.deepEqual(listed.get('one__chart')?._meta, { ui: { resourceUri: 'ui://a2a-bridge/one/ui://notes/chart.html' } });
@@ -324,11 +349,12 @@ describe('MCP Apps: end to end', () => {
     assert.match(viewQuestions[0]!, /MCP Apps Host did not say whether it can show such views\. Show them for (one|multi) from now on/);
     assert.match(viewQuestions[0]!, /relay\.apps/);
     // The answer is kept: the next session neither asks nor needs to.
-    await open(false, undefined, 'MCP Apps Host', { keepAnswers: true });
+    await open(false, apps, 'MCP Apps Host', { keepAnswers: true });
     listed = await tools();
     assert.ok(listed.get('one__chart')?._meta);
     assert.deepEqual(viewQuestions, []);
   });
+  }
 
   it('keeps views to clients that declare them when the user declines', async () => {
     viewsAnswer = 'decline';
@@ -342,19 +368,21 @@ describe('MCP Apps: end to end', () => {
     assert.ok((await tools()).get('one__chart')?._meta);
   });
 
-  it('asks nothing where the answer would change nothing, or the profile decides', async () => {
+  it('asks nothing where the answer would change nothing, or the profile decided', async () => {
     viewsAnswer = 'accept';
-    const cases: Array<[string, boolean, 'if-declared' | undefined, string]> = [
+    const cases: Array<[string, boolean, 'always' | 'never' | undefined, string, string[]?]> = [
       ['the client declares views: it gets them anyway', true, undefined, 'apps-test'],
       ['a terminal client never gets them', false, undefined, 'claude-code'],
-      ['the profile decides', false, 'if-declared', 'MCP Apps Host'],
+      ['a terminal client the profile file names', false, undefined, 'MCP Apps Host', ['apps host']],
+      ['"always" in the profile', false, 'always', 'MCP Apps Host'],
+      ['"never" in the profile', false, 'never', 'MCP Apps Host'],
     ];
-    for (const [why, renders, apps, name] of cases) {
-      await open(renders, apps, name);
+    for (const [why, renders, apps, name, terminalClients] of cases) {
+      await open(renders, apps, name, terminalClients ? { terminalClients } : {});
       await new Promise((resolve) => setTimeout(resolve, 50));
       assert.deepEqual(viewQuestions, [], why);
+      assert.equal((await tools()).get('one__chart')?._meta !== undefined, renders || (apps === 'always' && !terminalClients), why);
     }
-    assert.equal((await tools()).get('one__chart')?._meta, undefined);
   });
 
   it('with "always", forwards views to a client that does not declare them, but not to a terminal client', async () => {
@@ -365,10 +393,12 @@ describe('MCP Apps: end to end', () => {
     const view = await client.readResource({ uri: 'ui://a2a-bridge/multi/ui://notes/chart.html' });
     assert.match((view.contents[0] as { text: string }).text, /var PREFIX = "multi__"/);
 
-    await open(false, 'always', 'claude-code');
-    listed = await tools();
-    assert.equal(listed.get('one__chart')?._meta, undefined);
-    assert.ok(!listed.has('chart-data'));
-    await assert.rejects(client.readResource({ uri: 'ui://a2a-bridge/one/ui://notes/chart.html' }), /Unknown resource/);
+    for (const [name, terminalClients] of [['claude-code', undefined], ['MCP Apps Host', ['apps host']]] as const) {
+      await open(false, 'always', name, terminalClients ? { terminalClients: [...terminalClients] } : {});
+      listed = await tools();
+      assert.equal(listed.get('one__chart')?._meta, undefined, name);
+      assert.ok(!listed.has('chart-data'));
+      await assert.rejects(client.readResource({ uri: 'ui://a2a-bridge/one/ui://notes/chart.html' }), /Unknown resource/);
+    }
   });
 });

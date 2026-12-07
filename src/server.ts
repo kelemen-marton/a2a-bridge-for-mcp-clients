@@ -1031,6 +1031,7 @@ export function createServer(
       logLevel: () => logLevel,
       clientCapabilities: () => server.server.getClientCapabilities(),
       clientName: () => server.server.getClientVersion()?.name,
+      ...(profiles.terminalClients ? { terminalClients: profiles.terminalClients } : {}),
       askForSite: (p, sites) => askForSite(p, sites, SITE_ARG),
       confirm,
       resourcesChanged: () => void server.server.sendResourceListChanged().catch(() => undefined),

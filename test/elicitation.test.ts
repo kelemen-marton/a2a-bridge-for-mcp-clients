@@ -153,8 +153,9 @@ describe('plain MCP mode: elicitation and sampling end to end', () => {
     config = loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: dir, A2A_BRIDGE_USER_SITES: join(dir, 'user-sites.json'), A2A_BRIDGE_REQUEST_TIMEOUT_MS: '400' });
     const profiles = parseProfiles({
       agents: {
-        relay: { mcpTools: { url: server.url }, mcpMode: 'plain', auth: { type: 'none' }, relay: { sampling: true } },
-        quiet: { mcpTools: { url: server.url }, mcpMode: 'plain', auth: { type: 'none' } },
+        // apps "never": the fixture's view would add a question of its own after signing in (see apps.test.ts).
+        relay: { mcpTools: { url: server.url }, mcpMode: 'plain', auth: { type: 'none' }, relay: { sampling: true, apps: 'never' } },
+        quiet: { mcpTools: { url: server.url }, mcpMode: 'plain', auth: { type: 'none' }, relay: { apps: 'never' } },
       },
     });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();

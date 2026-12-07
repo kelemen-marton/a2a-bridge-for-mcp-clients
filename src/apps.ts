@@ -38,32 +38,45 @@ export interface ToolUi {
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 /**
- * MCP clients that run in a terminal and render no views, by `clientInfo.name`: Claude Code, Codex,
- * Gemini CLI, Qwen Code, opencode, Crush, Aider, Cursor's CLI agent.
+ * The terminal clients the bridge starts with, when the profile file sets no `terminalClients`: parts of
+ * the `clientInfo.name` of Claude Code, Codex, Gemini CLI, Qwen Code, opencode, Crush, Aider and Cursor's
+ * CLI agent. They render no views, so `"always"` doesn't send them any.
  */
-const TERMINAL_CLIENTS = /claude-code|codex|gemini-cli|qwen-code|opencode|crush|aider|cursor-agent/i;
+export const DEFAULT_TERMINAL_CLIENTS: readonly string[] = ['claude-code', 'codex', 'gemini-cli', 'qwen-code', 'opencode', 'crush', 'aider', 'cursor-agent'];
+
+/** Whether a client is a terminal client: its name contains one of the list's entries (case ignored). */
+export const isTerminalClient = (clientName: string, terminalClients: readonly string[] = DEFAULT_TERMINAL_CLIENTS): boolean =>
+  terminalClients.some((part) => clientName.toLowerCase().includes(part.toLowerCase()));
 
 /**
  * Whether the MCP client renders views. A client that declares the extension says so with the MCP Apps
  * HTML type, and one that declares other extensions but not this one doesn't render them. Some hosts
- * render views without declaring anything: with `always` (`"relay": { "apps": "always" }`) those get
- * views too, unless the client is known to run in a terminal.
+ * render views without declaring anything: with `always` those get views too, unless the client is a
+ * terminal client.
  */
-export function clientRendersApps(capabilities: ClientCapabilities | undefined, clientName?: string, always = false): boolean {
+export function clientRendersApps(
+  capabilities: ClientCapabilities | undefined,
+  clientName?: string,
+  always = false,
+  terminalClients: readonly string[] = DEFAULT_TERMINAL_CLIENTS,
+): boolean {
   const extensions = (capabilities as { extensions?: unknown } | undefined)?.extensions;
   if (isObject(extensions)) {
     const ext = extensions[APPS_EXTENSION];
     return isObject(ext) && Array.isArray(ext['mimeTypes']) && ext['mimeTypes'].includes(APP_MIME_TYPE);
   }
-  return always && !!clientName && !TERMINAL_CLIENTS.test(clientName);
+  return always && !!clientName && !isTerminalClient(clientName, terminalClients);
 }
 
-/** Whether an agent's views may be forwarded at all: plain mode, unless its profile sets `relay.apps` to false. */
-export const forwardsApps = (profile: AgentProfile): boolean => profile.mcpMode === 'plain' && profile.relay?.apps !== false;
+/** Whether an agent's views may be forwarded at all: plain mode, unless its profile sets `relay.apps` to "never". */
+export const forwardsApps = (profile: AgentProfile): boolean => profile.mcpMode === 'plain' && profile.relay?.apps !== 'never';
 
-/** Where an agent's views go: its profile's `relay.apps`, else the user's answer, else to clients that declare them. */
+/** Whether the profile leaves the choice to the user: `relay.apps` unset or `"if-declared"` (`"always"` and `"never"` are final). */
+export const userDecidesApps = (profile: AgentProfile): boolean => profile.relay?.apps === undefined || profile.relay.apps === 'if-declared';
+
+/** Where an agent's views go: `"always"` from the profile, else the user's answer, else to clients that declare them. */
 export const appsSetting = (profile: AgentProfile, answered?: 'if-declared' | 'always'): 'if-declared' | 'always' =>
-  profile.relay?.apps || answered || 'if-declared';
+  profile.relay?.apps === 'always' ? 'always' : userDecidesApps(profile) ? (answered ?? 'if-declared') : 'if-declared';
 
 /** A tool's view link and visibility (`_meta.ui`, or the older `_meta["ui/resourceUri"]`), or undefined. */
 export function toolUi(tool: Tool): ToolUi | undefined {

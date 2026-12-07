@@ -285,11 +285,12 @@ const RelaySchema = z
     /** Forward the sites' prompts (with completions for their arguments). */
     prompts: z.boolean().optional(),
     /**
-     * Where the tools' MCP Apps views go (a prototype): `"if-declared"` to clients that declare they render
-     * them, `"always"` also to clients that don't say unless they are known to run in a terminal, `false`
-     * nowhere. Unset, it is `"if-declared"` until the user agrees to `"always"` when asked.
+     * Where the tools' MCP Apps views go (a prototype): `"if-declared"` (the default) to clients that
+     * declare they render them, `"always"` also to clients that don't say unless they are terminal clients
+     * (`terminalClients`), `"never"` nowhere. Unset or `"if-declared"`, the user is asked once after
+     * signing in whether to make it `"always"`.
      */
-    apps: z.union([z.literal(false), z.enum(['if-declared', 'always'])]).optional(),
+    apps: z.enum(['always', 'if-declared', 'never']).optional(),
   })
   .strict();
 
@@ -430,6 +431,11 @@ const FileSchema = z
     agents: z.record(z.string(), ProfileSchema),
     /** Named lists of selectors: which agents and sites to load (see activation.ts). */
     environments: z.record(z.string(), z.string().max(2000)).optional(),
+    /**
+     * MCP clients that run in a terminal and render no MCP Apps views, matched (case-insensitively, as a
+     * part of the name) against the client's `clientInfo.name`. Replaces the bridge's starting list.
+     */
+    terminalClients: z.array(z.string().trim().min(1).max(100)).max(200).optional(),
   })
   .strict();
 
@@ -487,7 +493,7 @@ export interface AgentProfile {
   /** Plain MCP mode's additions to the forwarded content types. */
   forwardedContent?: { mimeTypes: string[] };
   /** Plain MCP mode's opt-in relays. */
-  relay?: { sampling?: boolean; resources?: boolean; prompts?: boolean; apps?: false | 'if-declared' | 'always' };
+  relay?: { sampling?: boolean; resources?: boolean; prompts?: boolean; apps?: 'always' | 'if-declared' | 'never' };
   streaming?: boolean;
   auth: AuthConfig;
   quirks: { streamDeltasWithoutAppend?: boolean };
@@ -524,6 +530,8 @@ export interface Profiles {
   agents: Map<string, AgentProfile>;
   /** Named selector lists from the profile file. */
   environments?: Record<string, string>;
+  /** Clients that render no views, by part of their `clientInfo.name` (the profile file's `terminalClients`). */
+  terminalClients?: string[];
 }
 
 export const ROVO_CARD_URL = 'https://a2a.atlassian.com/.well-known/agent.json';
@@ -957,7 +965,8 @@ export function parseProfiles(raw: unknown, source = 'profiles'): Profiles {
   for (const env of Object.keys(environments ?? {})) {
     if (!ENVIRONMENT_NAME.test(env)) throw new Error(`Invalid ${source}: environment names must be lowercase letters, digits, - and _ (got "${env}")`);
   }
-  return { defaultAgent, agents, ...(environments ? { environments } : {}) };
+  const terminalClients = parsed.data.terminalClients;
+  return { defaultAgent, agents, ...(environments ? { environments } : {}), ...(terminalClients ? { terminalClients } : {}) };
 }
 
 /** Built-in configuration when no profile file exists: just Rovo. */

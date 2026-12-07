@@ -54,8 +54,8 @@ describe('what the bridge forwards', () => {
   it('offers resources, prompts and completions only for agents that opt in, and reading views unless they are off', () => {
     // Views (MCP Apps) are forwarded by default, and the client reads them as resources.
     assert.deepEqual(relayCapabilities(profiles()), { resources: {} });
-    assert.deepEqual(relayCapabilities(profiles({ apps: false })), {});
-    assert.deepEqual(relayCapabilities(profiles({ sampling: true, apps: false })), {});
+    assert.deepEqual(relayCapabilities(profiles({ apps: 'never' })), {});
+    assert.deepEqual(relayCapabilities(profiles({ sampling: true, apps: 'never' })), {});
     assert.deepEqual(relayCapabilities(profiles({ resources: true })), { resources: { subscribe: true, listChanged: true }, completions: {} });
     assert.deepEqual(relayCapabilities(profiles({ prompts: true })), { resources: {}, prompts: { listChanged: true }, completions: {} });
   });
@@ -118,7 +118,8 @@ describe('plain MCP mode: resources, prompts and completions end to end', () => 
     server = await startRelayServer();
     dir = await mkdtemp(join(tmpdir(), 'a2a-resources-'));
     const config = loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: dir, A2A_BRIDGE_USER_SITES: join(dir, 'user-sites.json') });
-    const relay = { resources: true, prompts: true };
+    // Views are tested in apps.test.ts; here they would only add a question after signing in.
+    const relay = { resources: true, prompts: true, apps: 'never' as const };
     const profiles = parseProfiles({
       agents: {
         notes: { mcpTools: { url: server.url }, mcpMode: 'plain', auth: { type: 'none' }, relay },

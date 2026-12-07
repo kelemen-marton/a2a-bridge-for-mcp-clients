@@ -30,7 +30,7 @@ import {
   type Tool,
 } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { appCalls, appsSetting, bridgedView, bridgedViewFile, clientRendersApps, forwardsApps, modelSees, SITE_META_KEY, toolUi, viewScript, viewUri, type ToolUi } from './apps.ts';
+import { appCalls, appsSetting, userDecidesApps, bridgedView, bridgedViewFile, clientRendersApps, forwardsApps, modelSees, SITE_META_KEY, toolUi, viewScript, viewUri, type ToolUi } from './apps.ts';
 import type { Bridge } from './bridge.ts';
 import { bridgedUri } from './bridged-uri.ts';
 import type { Config } from './config.ts';
@@ -745,7 +745,7 @@ export function viewsQuestion(agent: string, client: string, withViews: readonly
     `${oneLine(client, 100)} did not say whether it can show such views. Show them for ${agent} from now on, in clients that don’t say? ` +
     'A view is the server’s own web page: the client shows it in its sandbox, under the rules the server declares, and it can call this agent’s tools. ' +
     'If a client can’t show views, it lists a few extra tools meant only for them. Clients that say they show views get them either way, and terminal clients never do. ' +
-    'The profile can decide instead, with relay.apps ("if-declared", "always" or false).'
+    'The profile can decide instead, with relay.apps ("always" or "never").'
   );
 }
 
@@ -771,6 +771,8 @@ export interface PlainDeps {
   clientCapabilities?(): ClientCapabilities | undefined;
   /** The MCP client's name (`clientInfo.name`, known once it has connected). */
   clientName?(): string | undefined;
+  /** Clients that render no views, by part of their name (the profile file's `terminalClients`). */
+  terminalClients?: readonly string[];
   /** A site's resources or prompts changed (forwarded with `relay`). */
   resourcesChanged?(): void;
   promptsChanged?(): void;
@@ -988,7 +990,7 @@ export class PlainAgent {
 
   /** Whether this agent's views are forwarded: the profile doesn't turn them off, and the client renders views (or may, with `"always"`). */
   get appsActive(): boolean {
-    return forwardsApps(this.profile) && clientRendersApps(this.#deps.clientCapabilities?.(), this.#deps.clientName?.(), this.appsSetting === 'always');
+    return forwardsApps(this.profile) && clientRendersApps(this.#deps.clientCapabilities?.(), this.#deps.clientName?.(), this.appsSetting === 'always', this.#deps.terminalClients);
   }
 
   /** The tools a view of this agent may call: its forwarded tools and their names for views (none unless views are forwarded). */
@@ -1345,14 +1347,15 @@ export class PlainAgent {
   /**
    * Right after a sign-in, when the server offers views that this client didn't declare it renders but
    * may: the user is asked once whether to show them in clients that don't say (`"always"`), unless the
-   * profile sets `relay.apps`. Either answer is kept for this agent, so it is not asked again.
+   * profile decided (`relay.apps` "always" or "never"). Either answer is kept for this agent, so it is
+   * not asked again.
    */
   #askForViews(): void {
-    if (this.profile.relay?.apps !== undefined || this.#answer.views || this.#viewsQuestion) return;
+    if (!forwardsApps(this.profile) || !userDecidesApps(this.profile) || this.#answer.views || this.#viewsQuestion) return;
     const caps = this.#deps.clientCapabilities?.();
     const clientName = this.#deps.clientName?.();
     // Only where the answer changes something: not in clients that say what they render, nor in terminals.
-    if (clientRendersApps(caps, clientName) || !clientRendersApps(caps, clientName, true)) return;
+    if (clientRendersApps(caps, clientName) || !clientRendersApps(caps, clientName, true, this.#deps.terminalClients)) return;
     const withViews = [...this.#exposed.values()].filter((e) => e.tool.ui?.resourceUri);
     if (!withViews.length) return;
     const name = this.profile.name;

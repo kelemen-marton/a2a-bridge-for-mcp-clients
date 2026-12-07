@@ -33,6 +33,25 @@ describe('MCP Apps: the parts', () => {
     assert.equal(clientRendersApps(undefined), false);
   });
 
+  it('with "always", lets clients that say nothing render views, but not terminal clients', () => {
+    assert.equal(clientRendersApps({}, 'MCP Apps Host', true), true);
+    assert.equal(clientRendersApps(undefined, 'some-host', true), true);
+    assert.equal(clientRendersApps({}, 'MCP Apps Host'), false, 'not without "always"');
+    for (const name of ['claude-code', 'codex-mcp-client', 'gemini-cli-mcp-client', 'opencode', 'Qwen-Code']) assert.equal(clientRendersApps({}, name, true), false, name);
+    assert.equal(clientRendersApps({}, undefined, true), false, 'a client without a name');
+    // A client that declares extensions has said what it renders, "always" or not.
+    assert.equal(clientRendersApps({ extensions: {} } as never, 'some-host', true), false);
+    assert.equal(clientRendersApps({ extensions: { [APPS_EXTENSION]: { mimeTypes: ['text/html'] } } } as never, 'some-host', true), false);
+    assert.equal(clientRendersApps(RENDERS as never, 'claude-code', true), true, 'a declaration wins over the name');
+  });
+
+  it('accepts relay.apps true, false and "always", nothing else', () => {
+    const profile = (apps: unknown) => ({ agents: { a: { mcpTools: { url: 'https://example.com/mcp' }, mcpMode: 'plain', auth: { type: 'none' }, relay: { apps } } } });
+    assert.equal(parseProfiles(profile('always')).agents.get('a')?.relay?.apps, 'always');
+    assert.equal(parseProfiles(profile(true)).agents.get('a')?.relay?.apps, true);
+    assert.throws(() => parseProfiles(profile('sometimes')));
+  });
+
   it('reads a tool’s view link and visibility, including the older key', () => {
     const tool = (meta: unknown): Tool => ({ name: 't', inputSchema: { type: 'object' }, _meta: meta as Tool['_meta'] });
     assert.deepEqual(toolUi(tool({ ui: { resourceUri: 'ui://a/b.html', visibility: ['app', 'x', 'app'] } })), { resourceUri: 'ui://a/b.html', visibility: ['app'] });
@@ -159,7 +178,7 @@ describe('MCP Apps: end to end', () => {
     await rm(dir, { recursive: true, force: true });
   });
 
-  async function open(renders: boolean, apps = true): Promise<void> {
+  async function open(renders: boolean, apps: boolean | 'always' = true, name = 'apps-test'): Promise<void> {
     await client?.close();
     const config = loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: dir, A2A_BRIDGE_USER_SITES: join(dir, 'user-sites.json') });
     const relay = { apps, resources: true };
@@ -171,7 +190,7 @@ describe('MCP Apps: end to end', () => {
       },
     });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-    client = new Client({ name: 'apps-test', version: '0' }, { capabilities: { elicitation: { form: {} }, ...(renders ? RENDERS : {}) } });
+    client = new Client({ name, version: '0' }, { capabilities: { elicitation: { form: {} }, ...(renders ? RENDERS : {}) } });
     client.setRequestHandler(ElicitRequestSchema, async () => ({ action: 'accept', content: { bridge_site: 'eu' } }));
     await Promise.all([createServer(config, profiles, { plainStartup: false }).connect(serverTransport), client.connect(clientTransport)]);
     await client.callTool({ name: 'one__connect', arguments: {} });
@@ -250,6 +269,21 @@ describe('MCP Apps: end to end', () => {
     const listed = await tools();
     assert.equal(listed.get('one__chart')?._meta, undefined);
     assert.ok(!listed.has('chart'));
+    await assert.rejects(client.readResource({ uri: 'ui://a2a-bridge/one/ui://notes/chart.html' }), /Unknown resource/);
+  });
+
+  it('with "always", forwards views to a client that does not declare them, but not to a terminal client', async () => {
+    await open(false, 'always', 'MCP Apps Host');
+    let listed = await tools();
+    assert.deepEqual(listed.get('one__chart')?._meta, { ui: { resourceUri: 'ui://a2a-bridge/one/ui://notes/chart.html' } });
+    assert.deepEqual(listed.get('chart-data')?._meta, { ui: { visibility: ['app'] } });
+    const view = await client.readResource({ uri: 'ui://a2a-bridge/multi/ui://notes/chart.html' });
+    assert.match((view.contents[0] as { text: string }).text, /var PREFIX = "multi__"/);
+
+    await open(false, 'always', 'claude-code');
+    listed = await tools();
+    assert.equal(listed.get('one__chart')?._meta, undefined);
+    assert.ok(!listed.has('chart-data'));
     await assert.rejects(client.readResource({ uri: 'ui://a2a-bridge/one/ui://notes/chart.html' }), /Unknown resource/);
   });
 });

@@ -37,13 +37,28 @@ export interface ToolUi {
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
-/** Whether the MCP client renders views: it declares the extension with the MCP Apps HTML type. */
-export function clientRendersApps(capabilities: ClientCapabilities | undefined): boolean {
-  const ext = (capabilities as { extensions?: Record<string, unknown> } | undefined)?.extensions?.[APPS_EXTENSION];
-  return isObject(ext) && Array.isArray(ext['mimeTypes']) && ext['mimeTypes'].includes(APP_MIME_TYPE);
+/**
+ * MCP clients that run in a terminal and render no views, by `clientInfo.name`: Claude Code, Codex,
+ * Gemini CLI, Qwen Code, opencode, Crush, Aider, Cursor's CLI agent.
+ */
+const TERMINAL_CLIENTS = /claude-code|codex|gemini-cli|qwen-code|opencode|crush|aider|cursor-agent/i;
+
+/**
+ * Whether the MCP client renders views. A client that declares the extension says so with the MCP Apps
+ * HTML type, and one that declares other extensions but not this one doesn't render them. Some hosts
+ * render views without declaring anything: with `always` (`"relay": { "apps": "always" }`) those get
+ * views too, unless the client is known to run in a terminal.
+ */
+export function clientRendersApps(capabilities: ClientCapabilities | undefined, clientName?: string, always = false): boolean {
+  const extensions = (capabilities as { extensions?: unknown } | undefined)?.extensions;
+  if (isObject(extensions)) {
+    const ext = extensions[APPS_EXTENSION];
+    return isObject(ext) && Array.isArray(ext['mimeTypes']) && ext['mimeTypes'].includes(APP_MIME_TYPE);
+  }
+  return always && !!clientName && !TERMINAL_CLIENTS.test(clientName);
 }
 
-export const forwardsApps = (profile: AgentProfile): boolean => profile.mcpMode === 'plain' && profile.relay?.apps === true;
+export const forwardsApps = (profile: AgentProfile): boolean => profile.mcpMode === 'plain' && (profile.relay?.apps === true || profile.relay?.apps === 'always');
 
 /** A tool's view link and visibility (`_meta.ui`, or the older `_meta["ui/resourceUri"]`), or undefined. */
 export function toolUi(tool: Tool): ToolUi | undefined {

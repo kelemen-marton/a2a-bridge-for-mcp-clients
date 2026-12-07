@@ -749,6 +749,8 @@ export interface PlainDeps {
   logLevel?(): LoggingLevel | undefined;
   /** What the MCP client supports (known once it has connected). */
   clientCapabilities?(): ClientCapabilities | undefined;
+  /** The MCP client's name (`clientInfo.name`, known once it has connected). */
+  clientName?(): string | undefined;
   /** A site's resources or prompts changed (forwarded with `relay`). */
   resourcesChanged?(): void;
   promptsChanged?(): void;
@@ -957,9 +959,9 @@ export class PlainAgent {
     return this.profile.forwardedTools?.max ?? Math.max(DEFAULT_PLAIN_TOOLS, this.#limitAnswer.approved ?? 0);
   }
 
-  /** Whether this agent's views are forwarded: it opts in, and the client renders views. */
+  /** Whether this agent's views are forwarded: it opts in, and the client renders views (or may, with `"always"`). */
   get appsActive(): boolean {
-    return forwardsApps(this.profile) && clientRendersApps(this.#deps.clientCapabilities?.());
+    return forwardsApps(this.profile) && clientRendersApps(this.#deps.clientCapabilities?.(), this.#deps.clientName?.(), this.profile.relay?.apps === 'always');
   }
 
   /** The tools a view of this agent may call: its forwarded tools and their names for views (none unless views are forwarded). */

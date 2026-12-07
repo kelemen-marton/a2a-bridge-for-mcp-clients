@@ -284,8 +284,11 @@ const RelaySchema = z
     resources: z.boolean().optional(),
     /** Forward the sites' prompts (with completions for their arguments). */
     prompts: z.boolean().optional(),
-    /** Forward the tools' MCP Apps views to clients that render them (a prototype). */
-    apps: z.boolean().optional(),
+    /**
+     * Forward the tools' MCP Apps views (a prototype): `true` to clients that declare they render them,
+     * `"always"` also to clients that don't say, unless they are known to run in a terminal.
+     */
+    apps: z.union([z.boolean(), z.literal('always')]).optional(),
   })
   .strict();
 
@@ -483,7 +486,7 @@ export interface AgentProfile {
   /** Plain MCP mode's additions to the forwarded content types. */
   forwardedContent?: { mimeTypes: string[] };
   /** Plain MCP mode's opt-in relays. */
-  relay?: { sampling?: boolean; resources?: boolean; prompts?: boolean; apps?: boolean };
+  relay?: { sampling?: boolean; resources?: boolean; prompts?: boolean; apps?: boolean | 'always' };
   streaming?: boolean;
   auth: AuthConfig;
   quirks: { streamDeltasWithoutAppend?: boolean };

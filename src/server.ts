@@ -1030,6 +1030,7 @@ export function createServer(
       getBridge,
       logLevel: () => logLevel,
       clientCapabilities: () => server.server.getClientCapabilities(),
+      clientName: () => server.server.getClientVersion()?.name,
       askForSite: (p, sites) => askForSite(p, sites, SITE_ARG),
       confirm,
       resourcesChanged: () => void server.server.sendResourceListChanged().catch(() => undefined),

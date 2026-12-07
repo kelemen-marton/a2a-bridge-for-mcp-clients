@@ -14,7 +14,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { ElicitRequestSchema, type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js';
 import { APP_MIME_TYPE, APPS_EXTENSION, appsSetting, bridgedView, clientRendersApps, forwardsApps, isTerminalClient, userDecidesApps, parseViewUri, toolUi, viewScript, viewUri, withViewScript } from '../src/apps.ts';
 import { loadConfig } from '../src/config.ts';
-import { planTools } from '../src/plain.ts';
+import { aliasable, BRIDGE_TOOL_NAMES, planTools } from '../src/plain.ts';
 import { parseProfiles } from '../src/profiles.ts';
 import { createServer } from '../src/server.ts';
 import { startRelayServer, type RelayServer } from './fixtures/relay-mcp-server.ts';
@@ -109,6 +109,11 @@ describe('MCP Apps: the parts', () => {
     assert.deepEqual(without.tools.map((t) => t.upstream), ['shown']);
     assert.match(without.notes.join('\n'), /view-only is not forwarded: it is for MCP Apps views only, which the client does not render/);
     assert.deepEqual(planTools(profile, [{ tools }], 256, true).tools.map((t) => t.upstream), ['shown', 'view-only']);
+  });
+
+  it('never lists a server’s tool for its views under the bridge’s names or another agent’s', () => {
+    assert.ok(aliasable('chart-data'));
+    for (const name of ['add_site', 'remove_site', 'ask_agent', 'list_agents', 'other__query', 'other__connect', 'x'.repeat(65), 'a b']) assert.ok(!aliasable(name), name);
   });
 
   it('puts the script before the view’s own scripts', () => {
@@ -281,6 +286,10 @@ describe('MCP Apps: end to end', () => {
     // The view calls the server's names; those are for views only.
     assert.deepEqual(listed.get('chart')?._meta, { ui: { visibility: ['app'] } });
     assert.deepEqual(listed.get('chart-data')?._meta, { ui: { visibility: ['app'] } });
+    // Every other name without an agent's prefix is one of the bridge's own, which no server's alias takes.
+    for (const [name, t] of listed) {
+      if (!name.includes('__') && !BRIDGE_TOOL_NAMES.has(name)) assert.deepEqual(t._meta, { ui: { visibility: ['app'] } }, name);
+    }
     const fromView = (await client.callTool({ name: 'chart-data', arguments: {} })) as CallToolResult;
     assert.match(text(fromView), /data/);
 

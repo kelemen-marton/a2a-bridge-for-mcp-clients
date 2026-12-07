@@ -14,6 +14,8 @@
  * - the trace context is sent as `traceparent`.
  */
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
+import type { JsonSchemaType, JsonSchemaValidator, jsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/types.js';
 import { StreamableHTTPClientTransport, StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import {
   CallToolResultSchema,
@@ -127,10 +129,10 @@ interface ActiveCall {
  * A stream that fails once more than `maxBytes` pass through it, or (for event streams)
  * once one event is over `maxEventBytes`. Events end at a blank line.
  */
-function bounded(body: ReadableStream<Uint8Array>, { maxBytes, maxEventBytes }: { maxBytes: number; maxEventBytes?: number }, what: string): ReadableStream<Uint8Array> {
+export function bounded(body: ReadableStream<Uint8Array>, { maxBytes, maxEventBytes }: { maxBytes: number; maxEventBytes?: number }, what: string): ReadableStream<Uint8Array> {
   let total = 0;
   let event = 0;
-  // Whether the last byte seen ended a line (a following line end makes a blank line); \r is skipped.
+  // Whether the last line seen was ended (a following line end makes a blank line).
   let lineEnded = false;
   return body.pipeThrough(
     new TransformStream<Uint8Array, Uint8Array>({
@@ -138,15 +140,21 @@ function bounded(body: ReadableStream<Uint8Array>, { maxBytes, maxEventBytes }: 
         total += chunk.byteLength;
         if (total > maxBytes) return controller.error(new Error(`${what} exceeded ${maxBytes} bytes`));
         if (maxEventBytes !== undefined) {
-          for (const byte of chunk) {
-            if (byte === 0x0d) continue;
-            if (byte === 0x0a) {
-              if (lineEnded) event = 0;
-              lineEnded = true;
-            } else {
+          // Line by line with the native search, not byte by byte: a 16 MiB result took 80 ms in a JS loop.
+          // A \r inside a line counts towards the event; a line of only \r is blank.
+          for (let start = 0; start < chunk.byteLength; ) {
+            const newline = chunk.indexOf(0x0a, start);
+            const end = newline < 0 ? chunk.byteLength : newline;
+            const length = end - start;
+            if (length > 0 && !(length === 1 && chunk[start] === 0x0d)) {
               lineEnded = false;
-              if (++event > maxEventBytes) return controller.error(new Error(`An event from ${what} exceeded ${maxEventBytes} bytes`));
+              event += length;
+              if (event > maxEventBytes) return controller.error(new Error(`An event from ${what} exceeded ${maxEventBytes} bytes`));
             }
+            if (newline < 0) break;
+            if (lineEnded) event = 0;
+            lineEnded = true;
+            start = newline + 1;
           }
         }
         controller.enqueue(chunk);
@@ -236,6 +244,35 @@ function asHttpError(err: unknown, url: string): unknown {
 const sessionExpired = (err: unknown, hadSession: boolean): boolean => hadSession && err instanceof StreamableHTTPError && err.code === 404;
 
 /** Plain MCP mode's client to one MCP server (one site). */
+
+/** Output-schema validators, compiled once per distinct schema and shared by every site. */
+const ajv = new AjvJsonSchemaValidator();
+const compiled = new Map<string, JsonSchemaValidator<unknown>>();
+/** Distinct output schemas kept compiled at most; the oldest is dropped first. */
+export const MAX_COMPILED_SCHEMAS = 2048;
+
+/**
+ * Validates a tool's structured content against its output schema, compiling the schema on the first
+ * result rather than on every tool list (the SDK asks for a validator per tool each time a site lists,
+ * and compiling 1,000 schemas blocks for a quarter of a second). Equal schemas share one validator.
+ */
+export const lazyValidator: jsonSchemaValidator = {
+  getValidator<T>(schema: JsonSchemaType): JsonSchemaValidator<T> {
+    let validate: JsonSchemaValidator<unknown> | undefined;
+    return (input) => {
+      if (!validate) {
+        const key = JSON.stringify(schema);
+        validate = compiled.get(key);
+        if (!validate) {
+          validate = ajv.getValidator(schema);
+          if (compiled.size >= MAX_COMPILED_SCHEMAS) compiled.delete(compiled.keys().next().value!);
+          compiled.set(key, validate);
+        }
+      }
+      return validate(input) as ReturnType<JsonSchemaValidator<T>>;
+    };
+  },
+};
 export class PlainMcpClient {
   readonly endpoint: Endpoint;
   /** The A2A tools the profile names (hidden from the forwarded tools), if any. */
@@ -390,7 +427,7 @@ export class PlainMcpClient {
   async #connect(): Promise<{ client: Client; transport: StreamableHTTPClientTransport }> {
     if (this.#closed) throw new Error(`${this.#label}: the connection was closed`);
     const capabilities = this.#events.capabilities?.() ?? {};
-    const client = new Client({ name: APP_NAME, version: VERSION }, { capabilities });
+    const client = new Client({ name: APP_NAME, version: VERSION }, { capabilities, jsonSchemaValidator: lazyValidator });
     if (capabilities.elicitation) {
       client.setRequestHandler(ElicitRequestSchema, (request, extra) => this.#relayed('a question to the user', (relay) => relay.elicit(request.params, extra.signal)));
     }

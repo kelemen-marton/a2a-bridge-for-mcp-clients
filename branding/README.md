@@ -7,6 +7,7 @@ The Pro-Tool-Call icon: a `ptc` monogram in which the t's crossbar is the wire i
 | `icon.svg` | The icon, 512 × 512. The README shows it and the MCP Registry entry links to it. |
 | `icon.png` | The same icon as a 512 × 512 PNG with transparent corners, for the MCP Registry. |
 | `make_icon.py` | Generates both files from a few parameters. |
+| `m2a-icon.svg`, `m2a-icon.png` | The icon from before the rename, kept for reference: "M2A" (MCP-to-A2A), in which the 2 is a bridge. Nothing uses it. |
 
 Colours: tile `#262C35`, cream `#F5F1E8` for the letters and endpoints, gold `#E2B43C` for the wires and hub.
 

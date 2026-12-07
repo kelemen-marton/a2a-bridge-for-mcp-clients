@@ -1,7 +1,7 @@
 {
   "name": "pro-tool-call",
   "version": "0.5.0",
-  "description": "Local MCP gateway: one connection from your MCP client to every site, agent and protocol (many tenants per server, A2A agents as tools), with a built-in Atlassian Rovo preset",
+  "description": "Local agentic gateway: one connection from your MCP client to every site, agent and protocol (many tenants per server, A2A agents as tools), with a built-in Atlassian Rovo preset",
   "mcpName": "io.github.kelemen-marton/pro-tool-call",
   "keywords": [
     "mcp",
@@ -11,6 +11,7 @@
     "agent2agent",
     "agents",
     "mcp-gateway",
+    "agentic",
     "multi-tenant",
     "oauth",
     "atlassian",

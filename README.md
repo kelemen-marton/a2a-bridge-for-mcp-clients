@@ -6,8 +6,8 @@
 
 **One MCP connection to every site, agent and protocol.**
 
-Pro-Tool-Call (`pro-tool-call`, command `ptc`) is a local stdio [MCP](https://modelcontextprotocol.io) server. You register it once with
-your MCP client (Claude Code, Claude Desktop, Codex, Cursor, VS Code, Windsurf and others), and it connects that client to:
+Pro-Tool-Call (`pro-tool-call`, command `ptc`) is a local agentic gateway: a stdio [MCP](https://modelcontextprotocol.io) server that you register once with
+your MCP client (Claude Code, Claude Desktop, Codex, Cursor, VS Code, Windsurf and others), and that connects the client to:
 - **Many sites, one server.** Every tenant of a provider (Atlassian sites, Grafana stacks, workspaces, organisations) behind one
   registration, each with its own sign-in. A tool call runs on the site you name or on several at once, and you can add sites from the chat.
 - **Any agent, any protocol.** [A2A](https://a2a-protocol.org) agents become MCP tools, including agents only reachable over MCP.
@@ -17,13 +17,13 @@ your MCP client (Claude Code, Claude Desktop, Codex, Cursor, VS Code, Windsurf a
 
 You add agents and servers in a profile file. One agent, [Atlassian Rovo](https://a2a.atlassian.com/.well-known/agent.json), works out of the box, without one.
 
-Pro-Tool-Call works alongside MCP gateways: put it in front of a multi-tenant provider or an A2A agent, and your gateway of choice in front of everything else.
+Pro-Tool-Call works alongside hosted MCP gateways: put it in front of a multi-tenant provider or an A2A agent, and your gateway of choice in front of everything else.
 
 > **Renamed:** this project was called `a2a-bridge-for-mcp-clients` up to version 0.5. Existing setups keep working; see [Renamed from a2a-bridge-for-mcp-clients](#renamed-from-a2a-bridge-for-mcp-clients).
 
 ### Why a bridge
 
-Nobody yet knows which way GenAI tooling will go. Several de facto standards and practices exist side by side, and each moves fast:
+Nobody yet knows which way GenAI tooling will go. Several agentic protocols and practices exist side by side, and each moves fast:
 - MCP connects models to tools;
 - A2A connects agents to agents;
 - platforms add their own conventions on top: hosted MCP gateways, app frameworks that expose actions as MCP tools, vendor-specific sign-in and tenancy.

@@ -12,7 +12,8 @@
  *
  * `askOutside()` asks a question while no call runs, on the standing stream.
  *
- * Resources: `notes://readme` (text), `notes://logo` (PNG), `notes://page` (HTML), the template
+ * Resources: `notes://readme` (text), `ui://notes/chart.html` (an MCP Apps view, shown by the tool `chart`;
+ * `chart-data` is for views only), `notes://logo` (PNG), `notes://page` (HTML), the template
  * `notes://item/{id}` (with completions for `id`), and the tool `link()` returning a link to the readme.
  * Prompts: `summarise({ topic })` (with completions for `topic`). `touch()` announces readme updated.
  */
@@ -122,6 +123,26 @@ export async function startRelayServer({ stepMs = 150 }: { stepMs?: number } = {
       { description: 'Summarises a topic.', argsSchema: { topic: completable(z.string(), (value) => ['jira', 'confluence'].filter((v) => v.startsWith(value))) } },
       ({ topic }) => ({ messages: [{ role: 'user', content: { type: 'text', text: `Summarise ${topic}.` } }] }),
     );
+    // An MCP Apps view, a tool that shows it, and a tool only views may call.
+    server.registerResource('chart-view', 'ui://notes/chart.html', { mimeType: 'text/html;profile=mcp-app' }, async (uri) => ({
+      contents: [
+        {
+          uri: uri.href,
+          mimeType: 'text/html;profile=mcp-app',
+          text: '<!doctype html><html><head><title>Chart</title></head><body>chart</body></html>',
+          _meta: { ui: { csp: { connectDomains: ['https://api.example.com'] }, domain: 'notes.example.com', prefersBorder: true } },
+        },
+      ],
+    }));
+    server.registerResource('chart-script', 'ui://notes/chart.js', { mimeType: 'text/javascript' }, async (uri) => ({
+      contents: [{ uri: uri.href, mimeType: 'text/javascript', text: 'if (a < b) draw("<agent-answer>");', _meta: { x: 1 } }],
+    }));
+    server.registerTool('chart', { description: 'Shows a chart.', _meta: { ui: { resourceUri: 'ui://notes/chart.html' } } }, async () => ({
+      content: [{ type: 'text' as const, text: 'chart' }],
+    }));
+    server.registerTool('chart-data', { description: 'Data for the chart view.', _meta: { ui: { visibility: ['app'] } } }, async () => ({
+      content: [{ type: 'text' as const, text: 'data' }],
+    }));
     server.registerTool('link', { description: 'Links the readme.' }, async () => ({
       content: [{ type: 'resource_link' as const, uri: 'notes://readme', name: 'readme', mimeType: 'text/plain' }],
     }));

@@ -881,7 +881,7 @@ export function siteRelay(
         const { task: _task, includeContext: _context, ...rest } = params as typeof params & { task?: unknown };
         if (rest.tools && !client?.sampling?.tools) throw new McpError(ErrorCode.InvalidParams, 'The client does not support tools in sampling requests');
         // The model is told whose words these are; the bridge's own context is not the site's to ask for.
-        const note = `This request comes from ${who}, through the A2A bridge. Its messages are that server's words, not the user's.`;
+        const note = `This request comes from ${who}, through Pro-Tool-Call. Its messages are that server's words, not the user's.`;
         const request = { ...rest, includeContext: 'none' as const, systemPrompt: rest.systemPrompt ? `${note}\n\n${rest.systemPrompt}` : note };
         return rest.tools
           ? extra.sendRequest({ method: 'sampling/createMessage', params: request }, CreateMessageResultWithToolsSchema, options(signal))

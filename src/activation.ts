@@ -2,17 +2,20 @@
  * Which agents and sites the bridge loads in this client environment, from two
  * environment variables only (see docs/design/multi-site-mcp-router.md):
  *
- * - `A2A_BRIDGE_ENABLED`: `true` (default) or `false`;
- * - `A2A_BRIDGE_ENV`: an environment named in the profile file; default `default`.
+ * - `PTC_ENABLED`: `true` (default) or `false`;
+ * - `PTC_ENV`: an environment named in the profile file; default `default`.
+ *
+ * (`A2A_BRIDGE_ENABLED` and `A2A_BRIDGE_ENV`, their names before the rename, are read when they aren't set.)
  *
  * An environment is a list of selectors, defined by whoever writes the profile:
  * `<agent>`, `<agent>:<site>`, `tag:<tag>`, and `!<selector>` to exclude.
  * Activation only ever narrows the profiles: it adds no agent, site or URL.
  */
+import { setting } from './config.ts';
 import { findSite, type AgentProfile, type Profiles } from './profiles.ts';
 
-export const ENABLED_VAR = 'A2A_BRIDGE_ENABLED';
-export const ENV_VAR = 'A2A_BRIDGE_ENV';
+export const ENABLED_VAR = 'PTC_ENABLED';
+export const ENV_VAR = 'PTC_ENV';
 export const DEFAULT_ENVIRONMENT = 'default';
 
 export interface Activation {
@@ -22,6 +25,8 @@ export interface Activation {
   environment?: string;
   /** How it was chosen, for the server instructions. */
   source?: 'variable' | 'default';
+  /** The variable that chose it (`PTC_ENV`, or `A2A_BRIDGE_ENV` from before the rename), when one did. */
+  variable?: string;
   /** Why nothing loads, when nothing does: told to the model and logged. */
   disabled?: string;
   /** Problems worth logging: selectors that match nothing. */
@@ -131,15 +136,17 @@ const none = (profiles: Profiles, disabled: string, warnings: string[] = []): Ac
   warnings,
 });
 
-/** What to load, from `A2A_BRIDGE_ENABLED` and `A2A_BRIDGE_ENV`. */
+/** What to load, from `PTC_ENABLED` and `PTC_ENV`. */
 export function activate(profiles: Profiles, env: NodeJS.ProcessEnv = process.env): Activation {
-  const enabled = (env[ENABLED_VAR] ?? '').trim().toLowerCase();
-  if (enabled === 'false') return none(profiles, `${ENABLED_VAR}=false`);
+  const enabledSetting = setting(env, 'ENABLED');
+  const enabled = (enabledSetting.value ?? '').trim().toLowerCase();
+  if (enabled === 'false') return none(profiles, `${enabledSetting.variable}=false`);
   if (enabled !== '' && enabled !== 'true') {
-    return none(profiles, `${ENABLED_VAR} is "${(env[ENABLED_VAR] ?? '').slice(0, 40)}", not true or false`);
+    return none(profiles, `${enabledSetting.variable} is "${(enabledSetting.value ?? '').slice(0, 40)}", not true or false`);
   }
   const environments = profiles.environments ?? {};
-  const requested = (env[ENV_VAR] ?? '').trim().toLowerCase();
+  const envSetting = setting(env, 'ENV');
+  const requested = (envSetting.value ?? '').trim().toLowerCase();
   if (!requested) {
     if (!Object.hasOwn(environments, DEFAULT_ENVIRONMENT)) return { profiles, warnings: [] };
     const { selection, warnings } = select(profiles, environments[DEFAULT_ENVIRONMENT]!);
@@ -147,10 +154,10 @@ export function activate(profiles: Profiles, env: NodeJS.ProcessEnv = process.en
   }
   if (!Object.hasOwn(environments, requested)) {
     const known = Object.keys(environments);
-    return none(profiles, `${ENV_VAR}=${requested.slice(0, 64)} matches no environment in the profile${known.length ? ` (it has: ${known.join(', ')})` : ' (it defines none)'}`);
+    return none(profiles, `${envSetting.variable}=${requested.slice(0, 64)} matches no environment in the profile${known.length ? ` (it has: ${known.join(', ')})` : ' (it defines none)'}`);
   }
   const { selection, warnings } = select(profiles, environments[requested]!);
-  return { profiles: narrow(profiles, selection), environment: requested, source: 'variable', warnings };
+  return { profiles: narrow(profiles, selection), environment: requested, source: 'variable', variable: envSetting.variable, warnings };
 }
 
 /** The line for the server instructions: which environment is active, and the others by name. */
@@ -159,7 +166,7 @@ export function describeActivation(activation: Activation, all: Profiles): strin
   if (activation.disabled) return `The bridge loads no agents in this environment: ${activation.disabled}.`;
   if (!activation.environment) return undefined;
   const others = names.filter((n) => n !== activation.environment);
-  const how = activation.source === 'variable' ? ENV_VAR : `the default; set ${ENV_VAR} to choose another`;
+  const how = activation.source === 'variable' ? (activation.variable ?? ENV_VAR) : `the default; set ${ENV_VAR} to choose another`;
   return (
     `Environment: ${activation.environment} (${how}).` +
     (others.length ? ` Other environments in the profile: ${others.join(', ')}.` : '') +

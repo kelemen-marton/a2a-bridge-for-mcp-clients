@@ -31,10 +31,13 @@ const secureUrl = z.string().refine(
  * make the bridge send arbitrary environment secrets (cloud keys, tokens) to
  * its endpoint.
  */
-export const SECRET_ENV_PREFIX = 'A2A_BRIDGE_SECRET_';
+export const SECRET_ENV_PREFIX = 'PTC_SECRET_';
+/** The secret prefix before the rename, still accepted so existing profiles keep working. */
+export const LEGACY_SECRET_ENV_PREFIX = 'A2A_BRIDGE_SECRET_';
+const isSecretEnv = (name: string): boolean => name.startsWith(SECRET_ENV_PREFIX) || name.startsWith(LEGACY_SECRET_ENV_PREFIX);
 const secretEnv = z
   .string()
-  .regex(new RegExp(`^${SECRET_ENV_PREFIX}[A-Z0-9_]+$`), `must be an environment variable named ${SECRET_ENV_PREFIX}*`);
+  .regex(/^(?:PTC_SECRET_|A2A_BRIDGE_SECRET_)[A-Z0-9_]+$/, `must be an environment variable named ${SECRET_ENV_PREFIX}* (or ${LEGACY_SECRET_ENV_PREFIX}*)`);
 
 /** Query parameters the bridge controls; profiles may not override them. */
 const RESERVED_AUTHORIZE_PARAMS = [
@@ -64,7 +67,7 @@ const OAuthAuth = z
      * The callback URL registered with the provider. A loopback
      * `http://127.0.0.1|localhost|[::1]:<port>/<path>` is served by the bridge;
      * an https URL (for providers that require one) uses paste mode in `login`.
-     * Default: `http://127.0.0.1:<A2A_BRIDGE_CALLBACK_PORT>/callback`.
+     * Default: `http://127.0.0.1:<PTC_CALLBACK_PORT>/callback`.
      */
     redirectUri: z
       .string()
@@ -407,7 +410,7 @@ const ProfileSchema = z
      * own credentials. Hostnames; `abc` is short for `abc.atlassian.net`.
      */
     sites: z.union([z.array(siteName).min(1).max(MAX_SITES), z.record(z.string(), NamedSiteSchema)]).optional(),
-    /** Tags for every site of the agent (see `A2A_BRIDGE_ENV` environments). */
+    /** Tags for every site of the agent (see `PTC_ENV` environments). */
     tags: z.array(facet).max(20).optional(),
     /** The site for calls that name none. */
     defaultSite: z.string().max(253).optional(),
@@ -422,7 +425,7 @@ const ProfileSchema = z
 
 export const AGENT_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
-/** Environment names, as `A2A_BRIDGE_ENV` gives them. */
+/** Environment names, as `PTC_ENV` gives them. */
 export const ENVIRONMENT_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
 const FileSchema = z
@@ -994,7 +997,7 @@ export async function loadProfiles(file: string): Promise<Profiles> {
 
 /** Reads a secret from its (prefixed) environment variable. */
 export function readSecret(envName: string, env: NodeJS.ProcessEnv = process.env): string {
-  if (!envName.startsWith(SECRET_ENV_PREFIX)) throw new Error(`Secrets must come from ${SECRET_ENV_PREFIX}* variables`);
+  if (!isSecretEnv(envName)) throw new Error(`Secrets must come from ${SECRET_ENV_PREFIX}* (or ${LEGACY_SECRET_ENV_PREFIX}*) variables`);
   const value = env[envName];
   if (!value) throw new Error(`Environment variable ${envName} is not set`);
   return value;

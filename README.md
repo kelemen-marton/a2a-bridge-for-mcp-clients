@@ -1,12 +1,25 @@
-<img src="assets/icon.svg" alt="" width="96" align="right">
+<img src="branding/icon.svg" alt="" width="96" align="right">
 
-# A2A Bridge for MCP Clients
+# Pro-Tool-Call
 
-[![npm](https://img.shields.io/npm/v/a2a-bridge-for-mcp-clients)](https://www.npmjs.com/package/a2a-bridge-for-mcp-clients) [![CI](https://github.com/kelemen-marton/a2a-bridge-for-mcp-clients/actions/workflows/ci.yml/badge.svg)](https://github.com/kelemen-marton/a2a-bridge-for-mcp-clients/actions/workflows/ci.yml) [![A2A Bridge for MCP Clients MCP server](https://glama.ai/mcp/servers/kelemen-marton/a2a-bridge-for-mcp-clients/badges/score.svg)](https://glama.ai/mcp/servers/kelemen-marton/a2a-bridge-for-mcp-clients)
+[![npm](https://img.shields.io/npm/v/pro-tool-call)](https://www.npmjs.com/package/pro-tool-call) [![CI](https://github.com/kelemen-marton/pro-tool-call/actions/workflows/ci.yml/badge.svg)](https://github.com/kelemen-marton/pro-tool-call/actions/workflows/ci.yml)
 
-`a2a-bridge-for-mcp-clients` is a local stdio [MCP](https://modelcontextprotocol.io) server that lets MCP clients (Claude Code, Claude Desktop,
-Codex, Cursor, VS Code, Windsurf and others) talk to [A2A](https://a2a-protocol.org) agents, and to agents that are only reachable over MCP.
-You add agents in a profile file. One agent, [Atlassian Rovo](https://a2a.atlassian.com/.well-known/agent.json), works out of the box, without one.
+**One MCP connection to every site, agent and protocol.**
+
+Pro-Tool-Call (`pro-tool-call`, command `ptc`) is a local stdio [MCP](https://modelcontextprotocol.io) server. You register it once with
+your MCP client (Claude Code, Claude Desktop, Codex, Cursor, VS Code, Windsurf and others), and it connects that client to:
+- **Many sites, one server.** Every tenant of a provider (Atlassian sites, Grafana stacks, workspaces, organisations) behind one
+  registration, each with its own sign-in. A tool call runs on the site you name or on several at once, and you can add sites from the chat.
+- **Any agent, any protocol.** [A2A](https://a2a-protocol.org) agents become MCP tools, including agents only reachable over MCP.
+  Plain MCP servers are relayed in full: tools, resources, prompts, MCP Apps views, elicitation and sampling.
+- **Local and safe by default.** Credentials go only to HTTPS endpoints and stay bound to the site they were issued for. Sizes are
+  bounded, and agent output is kept apart from instructions.
+
+You add agents and servers in a profile file. One agent, [Atlassian Rovo](https://a2a.atlassian.com/.well-known/agent.json), works out of the box, without one.
+
+Pro-Tool-Call works alongside MCP gateways: put it in front of a multi-tenant provider or an A2A agent, and your gateway of choice in front of everything else.
+
+> **Renamed:** this project was called `a2a-bridge-for-mcp-clients` up to version 0.5. Existing setups keep working; see [Renamed from a2a-bridge-for-mcp-clients](#renamed-from-a2a-bridge-for-mcp-clients).
 
 ### Why a bridge
 
@@ -46,7 +59,7 @@ Runtime dependencies: `@modelcontextprotocol/sdk` and `zod`. Everything else is 
 Requires Node.js 22 or later. Sign in once (this opens your browser):
 
 ```bash
-npx -y a2a-bridge-for-mcp-clients login
+npx -y pro-tool-call login
 ```
 
 Without a profile file the only agent is Rovo. Before it works, an Atlassian org admin must enable A2A under **Atlassian Administration → Agent2Agent connections**. Without that, calls fail with 403.
@@ -55,13 +68,13 @@ Sign in before you register the server with a client. Otherwise the first tool c
 
 ### Registering with a client
 
-Every client needs the same thing: run `npx -y a2a-bridge-for-mcp-clients` over stdio.
+Every client needs the same thing: run `npx -y pro-tool-call` over stdio.
 GUI apps often don't inherit your shell's `PATH` (nvm, for example). If `npx` isn't found, give its full path (`which npx`).
 
 **Claude Code**
 
 ```bash
-claude mcp add a2a -- npx -y a2a-bridge-for-mcp-clients
+claude mcp add ptc -- npx -y pro-tool-call
 ```
 
 **Claude Desktop**: `~/Library/Application Support/Claude/claude_desktop_config.json`.
@@ -70,7 +83,7 @@ claude mcp add a2a -- npx -y a2a-bridge-for-mcp-clients
 ```json
 {
   "mcpServers": {
-    "a2a": { "command": "npx", "args": ["-y", "a2a-bridge-for-mcp-clients"] }
+    "ptc": { "command": "npx", "args": ["-y", "pro-tool-call"] }
   }
 }
 ```
@@ -80,7 +93,7 @@ claude mcp add a2a -- npx -y a2a-bridge-for-mcp-clients
 ```json
 {
   "servers": {
-    "a2a": { "type": "stdio", "command": "npx", "args": ["-y", "a2a-bridge-for-mcp-clients"] }
+    "ptc": { "type": "stdio", "command": "npx", "args": ["-y", "pro-tool-call"] }
   }
 }
 ```
@@ -88,15 +101,15 @@ claude mcp add a2a -- npx -y a2a-bridge-for-mcp-clients
 **Codex**: `~/.codex/config.toml`. Agent answers often take 20–30 s, so raise the tool timeout.
 
 ```toml
-[mcp_servers.a2a]
+[mcp_servers.ptc]
 command = "npx"
-args = ["-y", "a2a-bridge-for-mcp-clients"]
+args = ["-y", "pro-tool-call"]
 tool_timeout_sec = 300
 ```
 
 ### Installing globally or from source
 
-`npm install -g a2a-bridge-for-mcp-clients` installs two commands, `a2a-bridge-for-mcp-clients` and the shorter `a2a-bridge`. Use either one in place of `npx -y a2a-bridge-for-mcp-clients` above.
+`npm install -g pro-tool-call` installs two commands, `pro-tool-call` and the shorter `ptc`. Use either one in place of `npx -y pro-tool-call` above.
 
 From a checkout: `npm install && npm run build`, then use `node /absolute/path/to/dist/index.js`.
 
@@ -106,7 +119,7 @@ Each tool except `list_agents` takes an optional `agent` parameter. It lists the
 
 | Tool | Purpose |
 | --- | --- |
-| `ask_agent(agent?, target?, message, contextId?, taskId?, skill?, input?, site?)` | Sends a message and waits until the task finishes, needs input, or `A2A_BRIDGE_ASK_TIMEOUT_MS` elapses. Returns the answer plus `agent`/`target`/`route`/`skill`/`site`/`organization`/`account`/`contextId`/`taskId`/`trace`. |
+| `ask_agent(agent?, target?, message, contextId?, taskId?, skill?, input?, site?)` | Sends a message and waits until the task finishes, needs input, or `PTC_ASK_TIMEOUT_MS` elapses. Returns the answer plus `agent`/`target`/`route`/`skill`/`site`/`organization`/`account`/`contextId`/`taskId`/`trace`. |
 | `list_agents()` | Lists the configured agents with their skill names, sites and sign-in state (the site, and with a site identity provider such as Atlassian, its cloud id, organization and account). Reads saved sign-ins and fetches public agent cards; it never signs in or sends credentials. |
 | `list_agent_tasks(agent?, site?, unfinished?, refresh?, limit?)` | Lists the conversations this client started, newest first, kept across restarts: agent, site, title, `contextId`, and the last task's state, refreshed from the agent where a sign-in exists. |
 | `get_agent_skills(agent?, target?)` | Lists the agent's skills from its card (including an authenticated extended card), with the input schema of skills that take structured input. |
@@ -122,7 +135,7 @@ To continue a conversation, pass the same `agent` and `contextId`. To answer a t
 
 The agent owns its tasks' lifecycle and is asked for their current state; the bridge only keeps its own side, in a private file next to the credentials (`_sessions.json`, shared by all bridge processes, kept for 30 days, at most 500 conversations):
 
-- **Every conversation it starts is saved**: agent, site, routing (target, tenant, extension), the first 80 characters of the first message as a title (`A2A_BRIDGE_SESSION_TITLES=0` turns titles off: conversations are then listed by start time, and titles saved earlier are removed on the next write), and each task's last known state. Follow-ups, `get_agent_task` and `cancel_agent_task` reuse it after a restart too, on the same site only, and `list_agent_tasks` lists them. Each MCP client lists only the conversations it started.
+- **Every conversation it starts is saved**: agent, site, routing (target, tenant, extension), the first 80 characters of the first message as a title (`PTC_SESSION_TITLES=0` turns titles off: conversations are then listed by start time, and titles saved earlier are removed on the next write), and each task's last known state. Follow-ups, `get_agent_task` and `cancel_agent_task` reuse it after a restart too, on the same site only, and `list_agent_tasks` lists them. Each MCP client lists only the conversations it started.
 - **An answer goes to the waiting task**: a message with only the `contextId` of a conversation whose task waits for input (`input-required`, `auth-required`) is sent with that task's `taskId`, after the agent confirms (`GetTask`) that it still waits.
 - **Listing never signs in**: `list_agent_tasks` refreshes states with saved or refreshable credentials only; a site whose sign-in has lapsed is shown as not refreshed.
 - **An ended task is never resumed**: a message naming a task that completed, failed, was canceled or rejected starts a new task in the same conversation, as A2A requires.
@@ -155,11 +168,11 @@ The bridge reads the site's cloud id, the organization id and the account id (`s
 **Several sites.** Sign in to each one; each gets its own sign-in, and a site you've signed in to counts as one of the agent's sites (no profile change needed):
 
 ```bash
-a2a-bridge login rovo --site abc.atlassian.net
+ptc login rovo --site abc.atlassian.net
 ```
 
 ```bash
-a2a-bridge login rovo --site xyz.atlassian.net
+ptc login rovo --site xyz.atlassian.net
 ```
 
 Choose that site on Atlassian's consent screen. `login` checks that the site exists before opening the browser, then checks the token against it and drops a sign-in for another site. If a saved sign-in of the agent already belongs to the site (for example one made under a mistyped name), `login` reuses it instead of opening the browser. You can also list sites in the profile (`"sites": ["abc.atlassian.net", "xyz.atlassian.net"]`), for example to have them offered before you sign in; such a site signs in on first use. A sign-in made before sites existed counts as its site once the site is known (configured, or confirmed at `login`).
@@ -183,8 +196,8 @@ A2A has no core field for choosing a skill yet ([a2aproject/A2A#1989](https://gi
 
 ## Agent profiles
 
-Profiles live in `~/.config/a2a-bridge-for-mcp-clients/agents.json`. Use `A2A_BRIDGE_PROFILES` to point elsewhere. Without the file, only the built-in Rovo agent is loaded (the bridge says so in its log). The bridge never writes this file on its own: `a2a-bridge init` writes a starter one with the Rovo agent and the `terminalClients` list, and it never overwrites an existing file.
-`a2a-bridge agents` lists what's configured.
+Profiles live in `~/.config/pro-tool-call/agents.json`. Use `PTC_PROFILES` to point elsewhere. Without the file, only the built-in Rovo agent is loaded (the bridge says so in its log). The bridge never writes this file on its own: `ptc init` writes a starter one with the Rovo agent and the `terminalClients` list, and it never overwrites an existing file.
+`ptc agents` lists what's configured.
 
 ```json
 {
@@ -204,7 +217,7 @@ Profiles live in `~/.config/a2a-bridge-for-mcp-clients/agents.json`. Use `A2A_BR
 
     "keyed": {
       "cardUrl": "https://agent.example.com/.well-known/agent-card.json",
-      "auth": { "type": "header", "name": "X-Api-Key", "valueEnv": "A2A_BRIDGE_SECRET_KEYED" }
+      "auth": { "type": "header", "name": "X-Api-Key", "valueEnv": "PTC_SECRET_KEYED" }
     },
 
     "forge-app": {
@@ -216,7 +229,7 @@ Profiles live in `~/.config/a2a-bridge-for-mcp-clients/agents.json`. Use `A2A_BR
       "auth": {
         "type": "oauth",
         "clientId": "<3LO client id>",
-        "clientSecretEnv": "A2A_BRIDGE_SECRET_FORGE_APP",
+        "clientSecretEnv": "PTC_SECRET_FORGE_APP",
         "authorizationEndpoint": "https://auth.atlassian.com/authorize",
         "tokenEndpoint": "https://auth.atlassian.com/oauth/token",
         "scopes": ["read:agent:custom", "read:forge-app:jira", "offline_access"],
@@ -262,7 +275,7 @@ Profiles live in `~/.config/a2a-bridge-for-mcp-clients/agents.json`. Use `A2A_BR
 | `sites` | Optional: sites (hostnames such as `tenant.example.com`) to sign in to separately; sites signed in to with `login --site` are added automatically. See [Sites](#sites-one-agent-several-sign-ins). |
 | `siteIdentity` | Optional: `"atlassian"` to check which site each sign-in belongs to, allow bare site names and `{cloudId}`. The Rovo preset sets it. See [Site identity](#sites-one-agent-several-sign-ins). |
 
-Secrets never go in the profile file. `clientSecretEnv` and `valueEnv` name environment variables, and those names must start with `A2A_BRIDGE_SECRET_`. That way a hostile profile can't send arbitrary environment secrets to its endpoint.
+Secrets never go in the profile file. `clientSecretEnv` and `valueEnv` name environment variables, and those names must start with `PTC_SECRET_` (or `A2A_BRIDGE_SECRET_`, the prefix from before the rename). That way a hostile profile can't send arbitrary environment secrets to its endpoint.
 
 #### Agents without a public card
 
@@ -297,8 +310,8 @@ Forge app REST APIs are called with a pre-registered 3LO client (there is no dyn
    - **Permissions** → **Add Marketplace or custom app** → choose the site, then the Forge app and environment, and select the scopes its documentation maps to the A2A routes (e.g. `read:agent:custom`). Add the Forge product scope too: `read:forge-app:jira` for Jira (`read:forge-app:confluence` for Confluence). Repeat for each site;
    - **Authorization** → callback URL: the bridge's loopback listener `http://127.0.0.1:33418/callback` by default. If the console wants another form, set the same URL in the profile's `auth.redirectUri` (see [Callback URLs](#callback-urls));
    - copy the client ID into `clientId`, and keep the secret for the next step.
-3. **Provide the secret** in the environment variable that `clientSecretEnv` names (`A2A_BRIDGE_SECRET_FORGE_APP` above): in your shell for `login`, and in the `env` block of the bridge's entry in your MCP client's configuration. It is never written to disk, and it is only sent to the configured `tokenEndpoint`.
-4. **Sign in per site:** `a2a-bridge login forge-app --site abc.atlassian.net`, choosing that site on the consent screen. `offline_access` gives a refresh token; the bridge refreshes (and rotates) it on its own afterwards.
+3. **Provide the secret** in the environment variable that `clientSecretEnv` names (`PTC_SECRET_FORGE_APP` above): in your shell for `login`, and in the `env` block of the bridge's entry in your MCP client's configuration. It is never written to disk, and it is only sent to the configured `tokenEndpoint`.
+4. **Sign in per site:** `ptc login forge-app --site abc.atlassian.net`, choosing that site on the consent screen. `offline_access` gives a refresh token; the bridge refreshes (and rotates) it on its own afterwards.
 
 `audience=api.atlassian.com` and `prompt=consent` in `authorizeParams` are required by Atlassian's 3LO. Not yet verified against a live Forge app: which callback forms the developer console accepts, and whether these tokens name their site the way Rovo's do (if not, the configured site is shown as a label but not checked against the token).
 
@@ -380,7 +393,7 @@ A generic example, a static card naming an MCP server on another host:
 }
 ```
 
-or just as `"url": "https://mcp.atlassian.com/forge/<app-id>"`. Its `describe` tool can return a card that declares the binding with `"mcpUrl": "https://mcp.atlassian.com/forge/<app-id>"` and `"resultEnvelope": "content-json"`. `a2a-bridge login forge-tools --site abc.atlassian.net` signs in; pick the site on the consent screen.
+or just as `"url": "https://mcp.atlassian.com/forge/<app-id>"`. Its `describe` tool can return a card that declares the binding with `"mcpUrl": "https://mcp.atlassian.com/forge/<app-id>"` and `"resultEnvelope": "content-json"`. `ptc login forge-tools --site abc.atlassian.net` signs in; pick the site on the consent screen.
 
 ##### A2A tools next to direct tools
 
@@ -500,7 +513,7 @@ When the same MCP server runs as several instances (stage and production, or one
 
 With several sites, each tool also takes `bridge_sites`: a list of site labels or aliases, `tag:<tag>` (agent or site tags) or `all`. "Search the production sites" becomes `"bridge_sites": ["tag:prod"]`, which runs on prod-us and prod-eu but not on stage.
 
-- The calls run in parallel, at most 4 at a time per server (sites on separate servers don't wait for each other) and at most 10 sites per call, with the usual limits. The whole fan-out takes at most one request timeout (`A2A_BRIDGE_REQUEST_TIMEOUT_MS`); a site still running then is reported as timed out.
+- The calls run in parallel, at most 4 at a time per server (sites on separate servers don't wait for each other) and at most 10 sites per call, with the usual limits. The whole fan-out takes at most one request timeout (`PTC_REQUEST_TIMEOUT_MS`); a site still running then is reported as timed out.
 - **Any tool can run on several sites; writes are confirmed.** A tool the server marks `readOnlyHint: true` runs at once. Any other tool runs only after the user confirms ("Run create-annotation of mon on 3 sites: stage, prod-us, prod-eu?"); in a client that can't ask (no MCP elicitation) it is refused. `"fanOut": { "include": [...] }` lists tools that run without asking, for servers that don't mark their read-only tools; `"fanOut": { "exclude": [...] }` lists tools that never run on several sites (they get no `bridge_sites`); `"fanOut": false` turns it off for the agent.
 - Sites without a usable sign-in are signed in one at a time, so at most one browser window opens at once. If the client can ask, the user first confirms the sign-ins; skipped sites are reported as not run.
 - The result has one `<agent-answer site="...">` section per site, in profile order, sharing the usual size limit: each gets an equal share, and what short answers leave unused goes to longer ones. A site that fails gets a section with its error; the result is an error only if no site answered. Images, audio and files go in their site's section, sharing the 8 MiB for items equally. Structured content is keyed by site (`{ "prod-us": …, "prod-eu": … }`), sharing the 1 MiB, so tools that can fan out have no output schema.
@@ -511,9 +524,9 @@ With several sites, each tool also takes `bridge_sites`: a list of site labels o
 Besides the sites in the profile file, the user can add named sites of their own to a plain-mode agent, for example another region of the same server:
 
 - **From the chat:** `add_site` (agent, label, url, and optionally description, aliases and tags) and `remove_site` (agent, site label or alias). They are offered only to clients that support MCP elicitation, because the user must confirm each change: the confirmation shows the URL and everything that will be saved. After adding, the bridge signs in to the site (this may open a browser window) and lists its tools; the site can then be passed in `bridge_site` or chosen in `bridge_sites` by its tags.
-- **From the command line:** `a2a-bridge-for-mcp-clients sites add <agent> <label> --url <url> [--description <text>] [--alias <a>]... [--tag <t>]...` and `sites remove <agent> <label>`. Sign in afterwards with `login <agent> --site <label>`.
+- **From the command line:** `ptc sites add <agent> <label> --url <url> [--description <text>] [--alias <a>]... [--tag <t>]...` and `sites remove <agent> <label>`. Sign in afterwards with `login <agent> --site <label>`.
 
-Added sites are saved in their own file (`A2A_BRIDGE_USER_SITES`, by default `user-sites.json` in the bridge's config folder, mode 0600), never in the profile file, and merged into the profiles at startup. They are checked like the profile's sites (https URL, label and aliases free among all sites, at most 20 sites) and can't replace or shadow one. The URL must be plain ASCII, written as it is used. If the agent's auth is a header secret or OAuth set up in the profile (a client ID, endpoints or a resource), an added site must be on an origin the profile already names (its URLs, its own sites, or `allowedOrigins`), since it gets that credential; the confirmation names the server and the credential. With OAuth by discovery, any https server can be added. A saved site that no longer fits is skipped with a note in the log. Only added sites can be removed, together with their saved sign-in; a profile's site is left out of an environment instead (`"!mon:stage"`). `"userSites": false` in an agent's profile refuses added sites, for an administrator who ships a fixed list. Environments select added sites by label or tag like any other.
+Added sites are saved in their own file (`PTC_USER_SITES`, by default `user-sites.json` in the bridge's config folder, mode 0600), never in the profile file, and merged into the profiles at startup. They are checked like the profile's sites (https URL, label and aliases free among all sites, at most 20 sites) and can't replace or shadow one. The URL must be plain ASCII, written as it is used. If the agent's auth is a header secret or OAuth set up in the profile (a client ID, endpoints or a resource), an added site must be on an origin the profile already names (its URLs, its own sites, or `allowedOrigins`), since it gets that credential; the confirmation names the server and the credential. With OAuth by discovery, any https server can be added. A saved site that no longer fits is skipped with a note in the log. Only added sites can be removed, together with their saved sign-in; a profile's site is left out of an environment instead (`"!mon:stage"`). `"userSites": false` in an agent's profile refuses added sites, for an administrator who ships a fixed list. Environments select added sites by label or tag like any other.
 
 ##### Environments: which agents load where
 
@@ -532,7 +545,7 @@ A project or client environment should load only the agents and sites it uses: t
 
 Each is a comma-separated list of selectors: `<agent>`, `<agent>:<site>` (label or alias), `tag:<tag>` (agent or site tags), and `!<selector>` to exclude after the inclusions. Two environment variables choose what loads:
 
-| `A2A_BRIDGE_ENABLED` | `A2A_BRIDGE_ENV` | What loads |
+| `PTC_ENABLED` | `PTC_ENV` | What loads |
 | --- | --- | --- |
 | unset or `true` | unset | The `default` environment; without one, every agent |
 | unset or `true` | a name | That environment |
@@ -541,7 +554,7 @@ Each is a comma-separated list of selectors: `<agent>`, `<agent>:<site>` (label 
 
 The bridge's server instructions name the active environment and the others, so the model can say when a request may need another environment. Selectors that match nothing are logged at startup. If the default agent is inactive, the first active A2A agent becomes the default. The CLI (`login`, `logout`, `agents`) always sees every agent.
 
-**Where to set them.** Register the bridge once, at user level, and set the variables per project without touching that registration, where the client passes its environment on to MCP servers. In Claude Code it does: a project's `.claude/settings.json` (or `settings.local.json`) can say `{ "env": { "A2A_BRIDGE_ENV": "payments" } }`. Don't forward them with `${VAR}` in the registration, which only sees the shell Claude Code started from. Claude Desktop passes a server only its registration's `env`, so there the environment is set in `claude_desktop_config.json` and applies to every chat. Load each service either through the bridge or with its own connector, never both: the model would see two tool sets for it.
+**Where to set them.** Register the bridge once, at user level, and set the variables per project without touching that registration, where the client passes its environment on to MCP servers. In Claude Code it does: a project's `.claude/settings.json` (or `settings.local.json`) can say `{ "env": { "PTC_ENV": "payments" } }`. Don't forward them with `${VAR}` in the registration, which only sees the shell Claude Code started from. Claude Desktop passes a server only its registration's `env`, so there the environment is set in `claude_desktop_config.json` and applies to every chat. Load each service either through the bridge or with its own connector, never both: the model would see two tool sets for it.
 
 #### Finding an agent from one URL
 
@@ -557,13 +570,13 @@ What a card may do depends on where it came from:
 
 - A **static card** (step 1) may name a JSON-RPC endpoint or an MCP server on another origin than the profile's `url` only if that origin is listed in the profile's `allowedOrigins`; otherwise the connection is refused. Sign-in is discovered at that URL and bound to it; an `https` card can't name a cleartext URL, but a card on a loopback host may name an `https` one.
 - A **card fetched over MCP** (step 2) may only confirm the server it came from (and the A2A version spoken there). JSON-RPC interfaces it lists, and an MCP tools binding for another URL, are ignored and logged.
-- When a card refresh (`A2A_BRIDGE_CARD_TTL_MS`) finds that the binding changed (another URL, even on the same origin, another transport or authorization server), the bridge keeps the current connection and logs it; the saved sign-in stays bound to the URL it was made for.
+- When a card refresh (`PTC_CARD_TTL_MS`) finds that the binding changed (another URL, even on the same origin, another transport or authorization server), the bridge keeps the current connection and logs it; the saved sign-in stays bound to the URL it was made for.
 
 #### Callback URLs
 
 The callback URL registered with the provider and the profile's `auth.redirectUri` must match. The bridge supports:
 
-- **Loopback (default)**: `http://127.0.0.1:<port>/<path>`, `http://localhost:<port>/<path>` or `http://[::1]:<port>/<path>` ([RFC 8252](https://www.rfc-editor.org/rfc/rfc8252#section-7.3)). The bridge listens there itself, on loopback only; for `localhost` on both IPv4 and IPv6, since browsers may resolve it either way. Without `redirectUri` it is `http://127.0.0.1:<A2A_BRIDGE_CALLBACK_PORT>/callback`.
+- **Loopback (default)**: `http://127.0.0.1:<port>/<path>`, `http://localhost:<port>/<path>` or `http://[::1]:<port>/<path>` ([RFC 8252](https://www.rfc-editor.org/rfc/rfc8252#section-7.3)). The bridge listens there itself, on loopback only; for `localhost` on both IPv4 and IPv6, since browsers may resolve it either way. Without `redirectUri` it is `http://127.0.0.1:<PTC_CALLBACK_PORT>/callback`.
 - **Paste mode**, for providers that only accept https: set `redirectUri` to an https URL the provider accepts, ideally on a domain you control. After consent the browser lands there (the page may show an error, which is fine); `login` then asks you to paste the address from the address bar, checks its `state` and `iss`, and exchanges the code. The code alone is useless without the PKCE verifier (and the client secret). Paste mode only works in the terminal `login`; in a chat the bridge says to run it.
 
 A tunnel (ngrok and the like) is not needed and not recommended: it would expose the local listener to the internet during sign-in and let the tunnel provider see the authorization code.
@@ -651,7 +664,7 @@ An instruction is only a request to the receiving agent's model; whether Rovo ha
 - **Unknown `/…` or `@…` prefixes** are sent unchanged, since they may be the receiving agent's own commands.
 - **Aliases are unique across all profiles**, so an alias also selects its agent when `agent` is omitted.
 - **Target names are unique per receiving agent**: two targets that reach the same agent (one of its own, one routed to it from another profile) can't share a name, since conversations remember the target by name.
-- **Metadata is sent as-is** (up to 4 KB of JSON per object and per merge), so don't put secrets in it; secrets belong in `A2A_BRIDGE_SECRET_*` variables.
+- **Metadata is sent as-is** (up to 4 KB of JSON per object and per merge), so don't put secrets in it; secrets belong in `PTC_SECRET_*` variables.
 
 ## How it works
 
@@ -659,10 +672,10 @@ An instruction is only a request to the receiving agent's model; whether Rovo ha
 2. **OAuth discovery.** For OAuth agents, it reads RFC 9728 protected-resource metadata, then RFC 8414 authorization-server metadata, checking the issuer and resource. If that metadata is missing, it falls back to the card's `securitySchemes`, and to a generic card hint: a client registration endpoint (a URL ending in `/register`) that a card extension names in a `target_url` param, as Atlassian's cards do. A profile can also set the OAuth endpoints directly.
 3. **Sign-in.** Registers a public client via dynamic client registration, unless the profile names a pre-registered client. Then it runs authorization code + PKCE (S256), with a loopback redirect to `http://127.0.0.1:33418/callback`.
 4. **Streaming.** Uses `message/stream` (SSE) when the agent supports it. Streaming keeps each exchange in one request, which avoids per-conversation limits on asynchronous tasks (Rovo has one) and proxy timeouts. If the stream drops before the task settles, the bridge re-attaches with `SubscribeToTask` (`tasks/resubscribe` in v0.3) up to twice, then follows the task with `GetTask`. Otherwise it sends a non-blocking `message/send` and polls.
-5. **Credentials.** Keeps credentials per agent in `~/.config/a2a-bridge-for-mcp-clients/credentials/<agent>[@<site>].json` (mode 0600). They are bound to the agent's issuer, token endpoint and A2A endpoint, refreshed automatically, and retried once after a 401.
+5. **Credentials.** Keeps credentials per agent in `~/.config/pro-tool-call/credentials/<agent>[@<site>].json` (mode 0600). They are bound to the agent's issuer, token endpoint and A2A endpoint, refreshed automatically, and retried once after a 401.
 6. **Retries.** Reading or cancelling a task and fetching metadata are retried up to 3 times on network errors, 429 and 502–504, with exponential backoff and jitter, honouring `Retry-After`. Sending a message is retried only on 429 (rate limited, normally not processed) with the same `messageId`, so an agent can recognise a duplicate; other failures could repeat an action and are not retried. Token requests are never retried. No retry outlives the request timeout.
 7. **Tracing.** Each tool call runs in one [W3C Trace Context](https://www.w3.org/TR/trace-context/) trace: every A2A request carries a `traceparent` with its trace id and a fresh span id, and the answer's metadata shows `trace: <id>`, as do the bridge's log lines. A `traceparent` the MCP client sends in the request's `_meta` is continued.
-8. **Card refresh.** Agent cards are re-read in the background after `A2A_BRIDGE_CARD_TTL_MS`, while the current connection keeps serving. A card that now names another endpoint (any other URL, even on the same origin), transport or authorization server is not adopted until the MCP client restarts, and a saved sign-in is never replaced without an explicit `login`.
+8. **Card refresh.** Agent cards are re-read in the background after `PTC_CARD_TTL_MS`, while the current connection keeps serving. A card that now names another endpoint (any other URL, even on the same origin), transport or authorization server is not adopted until the MCP client restarts, and a saved sign-in is never replaced without an explicit `login`.
 
 The bridge logs only to stderr; stdout carries the MCP protocol.
 
@@ -672,29 +685,31 @@ Agents may create, edit and delete content with your permissions, and their answ
 
 ## Configuration (env)
 
+Each variable also works under its name from before the rename (`A2A_BRIDGE_` in place of `PTC_`), which is read when the `PTC_` one isn't set.
+
 | Variable | Default |
 | --- | --- |
-| `A2A_BRIDGE_PROFILES` | `$XDG_CONFIG_HOME/a2a-bridge-for-mcp-clients/agents.json` (missing file = Rovo only) |
-| `A2A_BRIDGE_CREDENTIALS_DIR` | `$XDG_CONFIG_HOME/a2a-bridge-for-mcp-clients/credentials` |
-| `A2A_BRIDGE_USER_SITES` | `$XDG_CONFIG_HOME/a2a-bridge-for-mcp-clients/user-sites.json` (sites added with `add_site` or `sites add`) |
-| `A2A_BRIDGE_CALLBACK_PORT` | `33418` (changing it re-registers dynamically registered clients) |
-| `A2A_BRIDGE_ASK_TIMEOUT_MS` | `180000` |
-| `A2A_BRIDGE_REQUEST_TIMEOUT_MS` | `120000` |
-| `A2A_BRIDGE_LOGIN_TIMEOUT_MS` | `300000` |
-| `A2A_BRIDGE_CARD_TTL_MS` | `3600000` (how long an agent card, and the endpoint and OAuth settings from it, is reused) |
-| `A2A_BRIDGE_SESSIONS_FILE` | `<credentials dir>/_sessions.json` (saved conversations) |
-| `A2A_BRIDGE_SESSION_TITLES` | on. `0` saves no message text in saved conversations (see [Conversations](#conversations-and-task-lifecycle)) |
-| `A2A_BRIDGE_LOG_PAYLOADS` | off. `1` logs every JSON-RPC request (or MCP tool call) sent to an agent; see [Inspecting what is sent](#inspecting-what-is-sent) |
-| `A2A_BRIDGE_ENABLED` | `true`. `false` loads no agents (see [Environments](#environments-which-agents-load-where)) |
-| `A2A_BRIDGE_ENV` | `default` if the profile defines it, else every agent loads |
-| `A2A_BRIDGE_SECRET_*` | Secrets referenced by profiles |
+| `PTC_PROFILES` | `$XDG_CONFIG_HOME/pro-tool-call/agents.json` (missing file = Rovo only) |
+| `PTC_CREDENTIALS_DIR` | `$XDG_CONFIG_HOME/pro-tool-call/credentials` |
+| `PTC_USER_SITES` | `$XDG_CONFIG_HOME/pro-tool-call/user-sites.json` (sites added with `add_site` or `sites add`) |
+| `PTC_CALLBACK_PORT` | `33418` (changing it re-registers dynamically registered clients) |
+| `PTC_ASK_TIMEOUT_MS` | `180000` |
+| `PTC_REQUEST_TIMEOUT_MS` | `120000` |
+| `PTC_LOGIN_TIMEOUT_MS` | `300000` |
+| `PTC_CARD_TTL_MS` | `3600000` (how long an agent card, and the endpoint and OAuth settings from it, is reused) |
+| `PTC_SESSIONS_FILE` | `<credentials dir>/_sessions.json` (saved conversations) |
+| `PTC_SESSION_TITLES` | on. `0` saves no message text in saved conversations (see [Conversations](#conversations-and-task-lifecycle)) |
+| `PTC_LOG_PAYLOADS` | off. `1` logs every JSON-RPC request (or MCP tool call) sent to an agent; see [Inspecting what is sent](#inspecting-what-is-sent) |
+| `PTC_ENABLED` | `true`. `false` loads no agents (see [Environments](#environments-which-agents-load-where)) |
+| `PTC_ENV` | `default` if the profile defines it, else every agent loads |
+| `PTC_SECRET_*` | Secrets referenced by profiles |
 
 ### Inspecting what is sent
 
-Set `A2A_BRIDGE_LOG_PAYLOADS=1` in the `env` block of the bridge's entry in your MCP client's configuration, and restart the client. The bridge then writes one line per JSON-RPC request to stderr, which the MCP client keeps in its log (Claude Desktop: `~/Library/Logs/Claude/mcp-server-<name>.log`):
+Set `PTC_LOG_PAYLOADS=1` in the `env` block of the bridge's entry in your MCP client's configuration, and restart the client. The bridge then writes one line per JSON-RPC request to stderr, which the MCP client keeps in its log (Claude Desktop: `~/Library/Logs/Claude/mcp-server-<name>.log`):
 
 ```text
-[a2a-bridge 98221d9b] rovo@abc.atlassian.net request: {"method":"message/stream","url":"https://…","headers":{},"params":{"message":{"role":"user","parts":[{"kind":"text","text":"@my-awesome-agent Use the my-awesome-agent agent …"}],"metadata":{"agentKey":"…"},…}}}
+[ptc 98221d9b] rovo@abc.atlassian.net request: {"method":"message/stream","url":"https://…","headers":{},"params":{"message":{"role":"user","parts":[{"kind":"text","text":"@my-awesome-agent Use the my-awesome-agent agent …"}],"metadata":{"agentKey":"…"},…}}}
 ```
 
 - **What is logged:** the method, the endpoint URL, routing headers (such as `A2A-Extensions`) and the full params: message text, data parts, `metadata`, `contextId` and `taskId`. The 8-character prefix is the start of the `trace:` id shown with the answer, so a line can be matched to its call. Lines are capped at 64 KB.
@@ -702,7 +717,22 @@ Set `A2A_BRIDGE_LOG_PAYLOADS=1` in the `env` block of the bridge's entry in your
 - **Profile `metadata` and `siteMetadata` are logged verbatim**, like the rest of the message. Never put secrets in them; header secrets belong in `auth.valueEnv`.
 - **Turn it off afterwards.** The log keeps your messages, which can contain confidential content, in a file the MCP client writes outside the bridge's private credentials folder.
 
-Commands: `a2a-bridge [serve]`, `agents`, `login [agent] [--site <host>]`, `logout [agent] [--site <host>]` (without `--site`, `logout` forgets all of the agent's sign-ins), `help` (also `--help`, `-h`: commands, MCP tools, files and environment variables) and `--version`.
+Commands: `ptc [serve]`, `agents`, `login [agent] [--site <host>]`, `logout [agent] [--site <host>]` (without `--site`, `logout` forgets all of the agent's sign-ins), `help` (also `--help`, `-h`: commands, MCP tools, files and environment variables) and `--version`.
+
+## Renamed from a2a-bridge-for-mcp-clients
+
+Up to version 0.5 this project was published as `a2a-bridge-for-mcp-clients`, with the command `a2a-bridge`. Nothing breaks on upgrade:
+
+- **The old package keeps working.** `npx -y a2a-bridge-for-mcp-clients` installs a thin package that runs `pro-tool-call`, and still
+  installs the `a2a-bridge` command. npm marks it deprecated; switch your client's entry to `npx -y pro-tool-call` when convenient.
+- **Environment variables:** `PTC_*` replaces `A2A_BRIDGE_*`, but every `A2A_BRIDGE_*` variable is still read when its `PTC_*` one
+  isn't set. Profiles may keep naming secrets `A2A_BRIDGE_SECRET_*`.
+- **Config folder:** `~/.config/pro-tool-call`. Until that exists, the bridge keeps using `~/.config/a2a-bridge-for-mcp-clients`
+  (and says so in its log), so your profile file, saved sign-ins and added sites stay. Rename the folder to move over.
+- **Unchanged on purpose:** the MCP tool names, the `a2a-bridge://` resource URIs and `ui://a2a-bridge/` view URIs (clients may
+  have kept them), the `tag:…:a2a-bridge-for-mcp-clients/mcp-tools-binding/v1` extension URI (agents declare it in their cards),
+  and the OAuth callback port. Consent screens show the new name, Pro-Tool-Call.
+- **The MCP Registry** entry is now `io.github.kelemen-marton/pro-tool-call`; the old entry is marked deprecated.
 
 ## Development
 
@@ -716,7 +746,7 @@ GitHub Actions (`.github/workflows/ci.yml`) runs the typecheck, the unit tests, 
 
 ## Releasing
 
-1. Bump `version` in `package.json` and both versions in `server.json` (a test checks they match). Date the version's heading in `CHANGELOG.md`.
+1. Bump `version` in `package.json`, both versions in `server.json`, and the `version` and `pro-tool-call` dependency in `legacy/package.json` (tests check they match). Date the version's heading in `CHANGELOG.md`.
 2. Merge that to `main`, then tag and push: `git tag v0.2.0 && git push origin v0.2.0`.
 3. The `Release` workflow checks the tag, versions and CHANGELOG, runs the tests, then:
    - publishes to npm with provenance through trusted publishing (no npm token is stored);
@@ -725,7 +755,11 @@ GitHub Actions (`.github/workflows/ci.yml`) runs the typecheck, the unit tests, 
 
 It skips any step whose result already exists, so a failed run can be re-run.
 
-One-time setup: on npmjs.com, add a trusted publisher for this package (GitHub Actions, repository `kelemen-marton/a2a-bridge-for-mcp-clients`, workflow `release.yml`, environment `release`), and then disallow token-based publishing. If npm only allows that for an existing package, publish the first version from your machine with `npm publish --access public`. The tag run then skips npm and completes the other steps.
+The first release under the new name also needs, once: rename the GitHub repository to `pro-tool-call` (GitHub redirects the old
+URLs), publish the first `pro-tool-call` version by hand so its trusted publisher can be added (below), and afterwards publish
+`legacy/` (see [legacy/README.md](legacy/README.md)), deprecate `a2a-bridge-for-mcp-clients` and mark its MCP Registry entry deprecated.
+
+One-time setup: on npmjs.com, add a trusted publisher for this package (GitHub Actions, repository `kelemen-marton/pro-tool-call`, workflow `release.yml`, environment `release`), and then disallow token-based publishing. If npm only allows that for an existing package, publish the first version from your machine with `npm publish --access public`. The tag run then skips npm and completes the other steps.
 
 ## Trademarks
 

@@ -124,12 +124,12 @@ describe('router: activation', () => {
     assert.equal(describeActivation(a, all), undefined);
   });
 
-  it('loads the default environment when A2A_BRIDGE_ENV is unset', () => {
+  it('loads the default environment when PTC_ENV is unset', () => {
     const all = profiles({ default: 'rovo', payments: 'tag:prod, other' });
     const a = activate(all, { A2A_BRIDGE_ENABLED: 'TRUE' });
     assert.deepEqual(loaded(a), { rovo: 'all' });
     assert.equal(a.environment, 'default');
-    assert.match(describeActivation(a, all)!, /^Environment: default \(the default; set A2A_BRIDGE_ENV to choose another\)\. Other environments in the profile: payments\./);
+    assert.match(describeActivation(a, all)!, /^Environment: default \(the default; set PTC_ENV to choose another\)\. Other environments in the profile: payments\./);
   });
 
   it('loads the named environment, case-insensitively', () => {

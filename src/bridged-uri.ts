@@ -5,6 +5,7 @@
  *
  * Agent names and site labels or hostnames contain no `/`, and `_` (the agent without sites) is neither.
  */
+/** Kept from before the rename (`a2a-bridge`), so resource URIs clients saved keep working. */
 export const BRIDGE_SCHEME = 'a2a-bridge://';
 const NO_SITE = '_';
 

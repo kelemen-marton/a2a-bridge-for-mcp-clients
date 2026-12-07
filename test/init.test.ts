@@ -51,7 +51,7 @@ describe('a2a-bridge init', () => {
         );
       });
     try {
-      const file = join(dir, 'cfg', 'a2a-bridge-for-mcp-clients', 'agents.json');
+      const file = join(dir, 'cfg', 'pro-tool-call', 'agents.json');
       const first = await run('init');
       assert.equal(first.code, 0, first.stderr);
       assert.equal(first.stdout, '', 'stdout stays empty');

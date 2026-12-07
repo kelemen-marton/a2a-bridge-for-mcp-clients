@@ -1,0 +1,27 @@
+{
+  "name": "a2a-bridge-for-mcp-clients",
+  "version": "0.5.0",
+  "description": "Renamed to pro-tool-call. This package runs pro-tool-call and keeps the a2a-bridge command, so existing setups keep working.",
+  "type": "module",
+  "bin": {
+    "a2a-bridge-for-mcp-clients": "bin/a2a-bridge.js",
+    "a2a-bridge": "bin/a2a-bridge.js"
+  },
+  "files": [
+    "bin/*.js"
+  ],
+  "dependencies": {
+    "pro-tool-call": "^0.5.0"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "license": "MIT",
+  "author": "Márton Kelemen",
+  "homepage": "https://github.com/kelemen-marton/pro-tool-call#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kelemen-marton/pro-tool-call.git",
+    "directory": "legacy"
+  }
+}

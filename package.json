@@ -1,8 +1,8 @@
 {
-  "name": "a2a-bridge-for-mcp-clients",
+  "name": "pro-tool-call",
   "version": "0.5.0",
-  "description": "Local stdio MCP server that lets MCP clients talk to any A2A agent, with a built-in Atlassian Rovo preset",
-  "mcpName": "io.github.kelemen-marton/a2a-bridge-for-mcp-clients",
+  "description": "Local MCP gateway: one connection from your MCP client to every site, agent and protocol (many tenants per server, A2A agents as tools), with a built-in Atlassian Rovo preset",
+  "mcpName": "io.github.kelemen-marton/pro-tool-call",
   "keywords": [
     "mcp",
     "mcp-server",
@@ -10,24 +10,26 @@
     "a2a",
     "agent2agent",
     "agents",
+    "mcp-gateway",
+    "multi-tenant",
     "oauth",
     "atlassian",
     "rovo"
   ],
-  "homepage": "https://github.com/kelemen-marton/a2a-bridge-for-mcp-clients#readme",
+  "homepage": "https://github.com/kelemen-marton/pro-tool-call#readme",
   "bugs": {
-    "url": "https://github.com/kelemen-marton/a2a-bridge-for-mcp-clients/issues"
+    "url": "https://github.com/kelemen-marton/pro-tool-call/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/kelemen-marton/a2a-bridge-for-mcp-clients.git"
+    "url": "git+https://github.com/kelemen-marton/pro-tool-call.git"
   },
   "license": "MIT",
   "author": "Márton Kelemen",
   "type": "module",
   "bin": {
-    "a2a-bridge-for-mcp-clients": "dist/index.js",
-    "a2a-bridge": "dist/index.js"
+    "pro-tool-call": "dist/index.js",
+    "ptc": "dist/index.js"
   },
   "files": [
     "dist/*.js"

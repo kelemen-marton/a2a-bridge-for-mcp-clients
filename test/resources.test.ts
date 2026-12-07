@@ -51,11 +51,13 @@ describe('what the bridge forwards', () => {
   const profiles = (relay?: Record<string, unknown>, mcpMode = 'plain') =>
     [...parseProfiles({ agents: { mon: { url: 'https://mon.example.com/mcp', mcpMode, auth: { type: 'none' }, ...(relay ? { relay } : {}) } } }).agents.values()];
 
-  it('offers resources, prompts and completions only for agents that opt in', () => {
-    assert.deepEqual(relayCapabilities(profiles()), {});
-    assert.deepEqual(relayCapabilities(profiles({ sampling: true })), {});
+  it('offers resources, prompts and completions only for agents that opt in, and reading views unless they are off', () => {
+    // Views (MCP Apps) are forwarded by default, and the client reads them as resources.
+    assert.deepEqual(relayCapabilities(profiles()), { resources: {} });
+    assert.deepEqual(relayCapabilities(profiles({ apps: false })), {});
+    assert.deepEqual(relayCapabilities(profiles({ sampling: true, apps: false })), {});
     assert.deepEqual(relayCapabilities(profiles({ resources: true })), { resources: { subscribe: true, listChanged: true }, completions: {} });
-    assert.deepEqual(relayCapabilities(profiles({ prompts: true })), { prompts: { listChanged: true }, completions: {} });
+    assert.deepEqual(relayCapabilities(profiles({ prompts: true })), { resources: {}, prompts: { listChanged: true }, completions: {} });
   });
 
   it('labels a resource with its site and drops what it shouldn’t pass on', () => {
@@ -264,7 +266,7 @@ describe('plain MCP mode: resources, prompts and completions end to end', () => 
 });
 
 describe('plain MCP mode without relay', () => {
-  it('offers no resources or prompts', async () => {
+  it('offers no resources beyond reading views, and no prompts', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'a2a-resources-'));
     try {
       const config = loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: dir });
@@ -273,7 +275,9 @@ describe('plain MCP mode without relay', () => {
       const client = new Client({ name: 't', version: '0' });
       await Promise.all([createServer(config, profiles, { plainStartup: false }).connect(serverTransport), client.connect(clientTransport)]);
       const caps = client.getServerCapabilities();
-      assert.equal(caps?.resources, undefined);
+      // The SDK adds listChanged once handlers are installed; the bridge itself asks for nothing more.
+      assert.equal(caps?.resources?.subscribe, undefined);
+      assert.deepEqual((await client.listResources()).resources, []);
       assert.equal(caps?.prompts, undefined);
       assert.equal(caps?.completions, undefined);
       await client.close();

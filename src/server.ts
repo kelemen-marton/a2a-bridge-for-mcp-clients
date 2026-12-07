@@ -2,7 +2,7 @@
 import { dirname } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { ListToolsRequestSchema, SetLevelRequestSchema, type CallToolResult, type ListToolsResult, type LoggingLevel } from '@modelcontextprotocol/sdk/types.js';
-import { keepViewsToTheirAgents } from './apps.ts';
+import { forwardsApps, keepViewsToTheirAgents } from './apps.ts';
 import { z } from 'zod';
 import { ask, followTask, isSettled, isTaskNotFound, type NormalisedTask, type Routing } from './a2a.ts';
 import { planRoute, resolveAddressing, targetFor, type Addressed, type RouteKind } from './addressing.ts';
@@ -526,7 +526,7 @@ export function createServer(
 
   // When views are forwarded, the tools list keeps them to their own agent's tools: the SDK installs its
   // tools/list handler with the first tool, so that handler is wrapped as it is installed.
-  if (plainProfiles.some((p) => p.relay?.apps)) {
+  if (plainProfiles.some(forwardsApps)) {
     const install = server.server.setRequestHandler.bind(server.server);
     server.server.setRequestHandler = ((schema: unknown, handler: (...args: unknown[]) => unknown) =>
       install(

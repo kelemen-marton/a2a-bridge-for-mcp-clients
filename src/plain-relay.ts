@@ -52,11 +52,12 @@ export const forwardsPrompts = (profile: AgentProfile): boolean => profile.mcpMo
 
 /** What the bridge offers the client for the active agents: nothing unless some agent opts in. */
 export function relayCapabilities(profiles: readonly AgentProfile[]): ServerCapabilities {
-  // Views are read as resources, so an agent that forwards them needs resources/read too.
-  const resources = profiles.some((p) => forwardsResources(p) || forwardsApps(p));
+  const resources = profiles.some(forwardsResources);
+  // Views are read as resources, so agents that may forward them need resources/read (and nothing more).
+  const views = profiles.some(forwardsApps);
   const prompts = profiles.some(forwardsPrompts);
   return {
-    ...(resources ? { resources: { subscribe: true, listChanged: true } } : {}),
+    ...(resources ? { resources: { subscribe: true, listChanged: true } } : views ? { resources: {} } : {}),
     ...(prompts ? { prompts: { listChanged: true } } : {}),
     ...(resources || prompts ? { completions: {} } : {}),
   };

@@ -8,7 +8,7 @@ import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
 import { assertSecureUrl } from './http.ts';
 import { A2A_METHODS, TOOL_NAME, toolNames, type ToolMap } from './mcp-tools.ts';
-import { MAX_PLAIN_TOOLS } from './tool-limits.ts';
+import { MAX_PLAIN_TOOLS } from './answers.ts';
 import { ATLASSIAN_SITES, isEndpointTemplate, matchSite, normaliseSite, sampleEndpoint, SITE_IDENTITY_KINDS, siteIdentityHook, type SiteIdentityKind } from './sites.ts';
 
 export const DEFAULT_AGENT = 'rovo';
@@ -285,10 +285,11 @@ const RelaySchema = z
     /** Forward the sites' prompts (with completions for their arguments). */
     prompts: z.boolean().optional(),
     /**
-     * Forward the tools' MCP Apps views (a prototype): `true` to clients that declare they render them,
-     * `"always"` also to clients that don't say, unless they are known to run in a terminal.
+     * Where the tools' MCP Apps views go (a prototype): `"if-declared"` to clients that declare they render
+     * them, `"always"` also to clients that don't say unless they are known to run in a terminal, `false`
+     * nowhere. Unset, it is `"if-declared"` until the user agrees to `"always"` when asked.
      */
-    apps: z.union([z.boolean(), z.literal('always')]).optional(),
+    apps: z.union([z.literal(false), z.enum(['if-declared', 'always'])]).optional(),
   })
   .strict();
 
@@ -486,7 +487,7 @@ export interface AgentProfile {
   /** Plain MCP mode's additions to the forwarded content types. */
   forwardedContent?: { mimeTypes: string[] };
   /** Plain MCP mode's opt-in relays. */
-  relay?: { sampling?: boolean; resources?: boolean; prompts?: boolean; apps?: boolean | 'always' };
+  relay?: { sampling?: boolean; resources?: boolean; prompts?: boolean; apps?: false | 'if-declared' | 'always' };
   streaming?: boolean;
   auth: AuthConfig;
   quirks: { streamDeltasWithoutAppend?: boolean };

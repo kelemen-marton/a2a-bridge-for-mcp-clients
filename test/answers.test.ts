@@ -1,6 +1,7 @@
 /**
  * The plain-mode tool limit: 256 by default, raised per agent when the user approves forwarding
- * every tool a server lists (asked once, answer kept), or set by the profile's forwardedTools.max.
+ * every tool a server lists (asked once, answer kept), or set by the profile's forwardedTools.max;
+ * kept with the user's other answers about the agent.
  */
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -12,6 +13,7 @@ import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import { loadConfig, type Config } from '../src/config.ts';
 import { DEFAULT_PLAIN_TOOLS, MAX_PLAIN_TOOLS, PlainAgent, planTools, toolCacheFile, toolLimitQuestion } from '../src/plain.ts';
 import { parseProfiles, type AgentProfile } from '../src/profiles.ts';
+import { AgentAnswers } from '../src/answers.ts';
 import { PrivateJsonFile } from '../src/store.ts';
 
 let logged = '';
@@ -35,7 +37,7 @@ describe('plain MCP mode: the tool limit', () => {
     config = loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: dir, A2A_BRIDGE_USER_SITES: join(dir, 'user-sites.json') });
   });
   beforeEach(async () => {
-    await rm(join(dir, '_tool-limits.json'), { force: true });
+    await rm(join(dir, '_answers.json'), { force: true });
     logged = '';
   });
   after(() => rm(dir, { recursive: true, force: true }));
@@ -86,7 +88,7 @@ describe('plain MCP mode: the tool limit', () => {
     assert.match(asked[0]!, /lists 280 tools, more than the 256 .* 24 tools are left out/);
     assert.equal(agent.exposedNames.length, 280);
     assert.equal(agent.toolLimit, 280);
-    assert.deepEqual(JSON.parse(await readFile(join(dir, '_tool-limits.json'), 'utf8')), { big: { approved: 280 } });
+    assert.deepEqual(JSON.parse(await readFile(join(dir, '_answers.json'), 'utf8')), { big: { approved: 280 } });
     assert.match(logged, /big: the user approved forwarding up to 280 tools/);
 
     const again = await start(280, true);
@@ -94,11 +96,18 @@ describe('plain MCP mode: the tool limit', () => {
     assert.equal(again.agent.exposedNames.length, 280);
   });
 
+  it('keeps the answer about views when the user answers about the limit', async () => {
+    await new AgentAnswers(config).set('big', { views: 'always', declined: 270 });
+    const { agent } = await start(280, true);
+    assert.equal(agent.appsSetting, 'always');
+    assert.deepEqual(JSON.parse(await readFile(join(dir, '_answers.json'), 'utf8')), { big: { views: 'always', approved: 280 } });
+  });
+
   it('keeps the limit when the user declines, and asks again only when the server lists more', async () => {
     const { agent, asked } = await start(280, false);
     assert.equal(asked.length, 1);
     assert.equal(agent.exposedNames.length, DEFAULT_PLAIN_TOOLS);
-    assert.deepEqual(JSON.parse(await readFile(join(dir, '_tool-limits.json'), 'utf8')), { big: { declined: 280 } });
+    assert.deepEqual(JSON.parse(await readFile(join(dir, '_answers.json'), 'utf8')), { big: { declined: 280 } });
     assert.equal((await start(280, true)).asked.length, 0);
     const more = await start(290, true);
     assert.equal(more.asked.length, 1);
@@ -116,7 +125,7 @@ describe('plain MCP mode: the tool limit', () => {
     assert.equal(asked.length, 1);
     assert.equal(agent.exposedNames.length, DEFAULT_PLAIN_TOOLS);
     assert.match(logged, /big: the client can't be asked whether to forward all 280 tools; forwardedTools\.max in the profile raises the limit/);
-    await assert.rejects(readFile(join(dir, '_tool-limits.json'), 'utf8'), { code: 'ENOENT' });
+    await assert.rejects(readFile(join(dir, '_answers.json'), 'utf8'), { code: 'ENOENT' });
   });
 
   it('approves at most the ceiling', async () => {

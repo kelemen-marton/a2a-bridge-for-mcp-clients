@@ -4,7 +4,7 @@
  * several sites put the routing script in front; the script itself, run against a stand-in window.
  */
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
@@ -12,7 +12,7 @@ import { after, before, describe, it, mock } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { ElicitRequestSchema, type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js';
-import { APP_MIME_TYPE, APPS_EXTENSION, bridgedView, clientRendersApps, parseViewUri, toolUi, viewScript, viewUri, withViewScript } from '../src/apps.ts';
+import { APP_MIME_TYPE, APPS_EXTENSION, appsSetting, bridgedView, clientRendersApps, forwardsApps, parseViewUri, toolUi, viewScript, viewUri, withViewScript } from '../src/apps.ts';
 import { loadConfig } from '../src/config.ts';
 import { planTools } from '../src/plain.ts';
 import { parseProfiles } from '../src/profiles.ts';
@@ -45,11 +45,22 @@ describe('MCP Apps: the parts', () => {
     assert.equal(clientRendersApps(RENDERS as never, 'claude-code', true), true, 'a declaration wins over the name');
   });
 
-  it('accepts relay.apps true, false and "always", nothing else', () => {
+  it('accepts relay.apps "if-declared", "always" and false, nothing else', () => {
     const profile = (apps: unknown) => ({ agents: { a: { mcpTools: { url: 'https://example.com/mcp' }, mcpMode: 'plain', auth: { type: 'none' }, relay: { apps } } } });
     assert.equal(parseProfiles(profile('always')).agents.get('a')?.relay?.apps, 'always');
-    assert.equal(parseProfiles(profile(true)).agents.get('a')?.relay?.apps, true);
-    assert.throws(() => parseProfiles(profile('sometimes')));
+    assert.equal(parseProfiles(profile('if-declared')).agents.get('a')?.relay?.apps, 'if-declared');
+    assert.equal(parseProfiles(profile(false)).agents.get('a')?.relay?.apps, false);
+    for (const wrong of [true, 'sometimes']) assert.throws(() => parseProfiles(profile(wrong)), String(wrong));
+  });
+
+  it('forwards views where declared unless the profile or the user says otherwise', () => {
+    const plain = (relay?: unknown) => parseProfiles({ agents: { a: { mcpTools: { url: 'https://example.com/mcp' }, mcpMode: 'plain', auth: { type: 'none' }, ...(relay ? { relay } : {}) } } }).agents.get('a')!;
+    assert.equal(forwardsApps(plain()), true);
+    assert.equal(forwardsApps(plain({ apps: false })), false);
+    assert.equal(appsSetting(plain()), 'if-declared');
+    assert.equal(appsSetting(plain(), 'always'), 'always', 'the user agreed');
+    assert.equal(appsSetting(plain({ apps: 'if-declared' }), 'always'), 'if-declared', 'the profile wins');
+    assert.equal(appsSetting(plain({ apps: 'always' })), 'always');
   });
 
   it('reads a tool’s view link and visibility, including the older key', () => {
@@ -68,7 +79,7 @@ describe('MCP Apps: the parts', () => {
   });
 
   it('leaves view-only tools out unless views are forwarded', () => {
-    const profile = parseProfiles({ agents: { mon: { url: 'https://mon.example.com/mcp', mcpMode: 'plain', auth: { type: 'none' }, relay: { apps: true } } } }).agents.get('mon')!;
+    const profile = parseProfiles({ agents: { mon: { url: 'https://mon.example.com/mcp', mcpMode: 'plain', auth: { type: 'none' }, } } }).agents.get('mon')!;
     const tools: Tool[] = [
       { name: 'shown', inputSchema: { type: 'object' } },
       { name: 'view-only', inputSchema: { type: 'object' }, _meta: { ui: { visibility: ['app'] } } },
@@ -178,26 +189,55 @@ describe('MCP Apps: end to end', () => {
     await rm(dir, { recursive: true, force: true });
   });
 
-  async function open(renders: boolean, apps: boolean | 'always' = true, name = 'apps-test'): Promise<void> {
+  /** The questions about views the client was asked, and how it answers them. */
+  let viewQuestions: string[] = [];
+  let viewsAnswer: 'accept' | 'decline' = 'decline';
+  let credentials = '';
+
+  async function open(renders: boolean, apps?: false | 'if-declared' | 'always', name = 'apps-test', { keepAnswers = false } = {}): Promise<void> {
     await client?.close();
-    const config = loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: dir, A2A_BRIDGE_USER_SITES: join(dir, 'user-sites.json') });
-    const relay = { apps, resources: true };
+    // A fresh credentials directory, so an answer still being saved by the last session lands elsewhere.
+    if (!keepAnswers) credentials = await mkdtemp(join(dir, 'credentials-'));
+    viewQuestions = [];
+    const config = loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: credentials, A2A_BRIDGE_USER_SITES: join(dir, 'user-sites.json') });
+    const relay = { ...(apps === undefined ? {} : { apps }), resources: true };
     const profiles = parseProfiles({
       agents: {
         one: { mcpTools: { url: server.url }, mcpMode: 'plain', auth: { type: 'none' }, relay },
         multi: { mcpTools: { url: server.url }, mcpMode: 'plain', auth: { type: 'none' }, relay, sites: { eu: {}, us: {} } },
-        plain: { mcpTools: { url: server.url }, mcpMode: 'plain', auth: { type: 'none' } },
+        plain: { mcpTools: { url: server.url }, mcpMode: 'plain', auth: { type: 'none' }, relay: { apps: false } },
       },
     });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     client = new Client({ name, version: '0' }, { capabilities: { elicitation: { form: {} }, ...(renders ? RENDERS : {}) } });
-    client.setRequestHandler(ElicitRequestSchema, async () => ({ action: 'accept', content: { bridge_site: 'eu' } }));
+    client.setRequestHandler(ElicitRequestSchema, async (request) => {
+      if (!request.params.message.includes('interactive views')) return { action: 'accept', content: { bridge_site: 'eu' } };
+      viewQuestions.push(request.params.message);
+      return { action: viewsAnswer };
+    });
     await Promise.all([createServer(config, profiles, { plainStartup: false }).connect(serverTransport), client.connect(clientTransport)]);
     await client.callTool({ name: 'one__connect', arguments: {} });
     await client.callTool({ name: 'plain__connect', arguments: {} });
     for (const site of ['eu', 'us']) await client.callTool({ name: 'multi__connect', arguments: { bridge_site: site } });
   }
   const tools = async () => new Map((await client.listTools()).tools.map((t) => [t.name, t]));
+  /** Waits until both agents with views have their answer saved. */
+  async function saved(views: string): Promise<void> {
+    for (let i = 0; i < 100; i++) {
+      const all = JSON.parse(await readFile(join(credentials, '_answers.json'), 'utf8').catch(() => '{}')) as Record<string, { views?: string }>;
+      if (all['one']?.views === views && all['multi']?.views === views) return;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.fail(`answers not saved as ${views}: ${await readFile(join(credentials, '_answers.json'), 'utf8').catch(() => 'no file')}; asked ${viewQuestions.length}`);
+  }
+  /** The answer to a question is saved before the list changes, so the test waits for the list. */
+  async function until(check: (listed: Map<string, Tool>) => boolean): Promise<Map<string, Tool>> {
+    for (let i = 0; ; i++) {
+      const listed = await tools();
+      if (check(listed) || i === 100) return listed;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  }
   const text = (r: CallToolResult) => r.content.map((c) => (c.type === 'text' ? c.text : '')).join('\n');
 
   it('links one site’s views as they are, with view-only tools under the server’s names', async () => {
@@ -264,12 +304,57 @@ describe('MCP Apps: end to end', () => {
     assert.ok(!resources.some((uri) => uri.includes('ui://')));
   });
 
-  it('forwards no views for an agent that does not opt in', async () => {
+  it('forwards no views for an agent whose profile turns them off', async () => {
     await open(true, false);
     const listed = await tools();
     assert.equal(listed.get('one__chart')?._meta, undefined);
     assert.ok(!listed.has('chart'));
     await assert.rejects(client.readResource({ uri: 'ui://a2a-bridge/one/ui://notes/chart.html' }), /Unknown resource/);
+  });
+
+  it('after signing in, asks once whether to show views in a client that did not declare them, and keeps the answer', async () => {
+    viewsAnswer = 'accept';
+    await open(false, undefined, 'MCP Apps Host');
+    await saved('always');
+    let listed = await until((l) => l.get('one__chart')?._meta !== undefined);
+    assert.deepEqual(listed.get('one__chart')?._meta, { ui: { resourceUri: 'ui://a2a-bridge/one/ui://notes/chart.html' } });
+    assert.ok(listed.has('chart-data'), 'view-only tools come with the views');
+    assert.equal(viewQuestions.length, 2, 'one question per agent with views (one and multi), none for the agent that turns them off');
+    assert.match(viewQuestions[0]!, /^The MCP server of agent (one|multi) shows the results of 1 tool in interactive views \(MCP Apps\):\n- chart: /);
+    assert.match(viewQuestions[0]!, /MCP Apps Host did not say whether it can show such views\. Show them for (one|multi) from now on/);
+    assert.match(viewQuestions[0]!, /relay\.apps/);
+    // The answer is kept: the next session neither asks nor needs to.
+    await open(false, undefined, 'MCP Apps Host', { keepAnswers: true });
+    listed = await tools();
+    assert.ok(listed.get('one__chart')?._meta);
+    assert.deepEqual(viewQuestions, []);
+  });
+
+  it('keeps views to clients that declare them when the user declines', async () => {
+    viewsAnswer = 'decline';
+    await open(false, undefined, 'MCP Apps Host');
+    await saved('if-declared');
+    assert.equal((await tools()).get('one__chart')?._meta, undefined);
+    await open(false, undefined, 'MCP Apps Host', { keepAnswers: true });
+    assert.deepEqual(viewQuestions, [], 'not asked again');
+    // A client that declares views still gets them.
+    await open(true, undefined, 'MCP Apps Host', { keepAnswers: true });
+    assert.ok((await tools()).get('one__chart')?._meta);
+  });
+
+  it('asks nothing where the answer would change nothing, or the profile decides', async () => {
+    viewsAnswer = 'accept';
+    const cases: Array<[string, boolean, 'if-declared' | undefined, string]> = [
+      ['the client declares views: it gets them anyway', true, undefined, 'apps-test'],
+      ['a terminal client never gets them', false, undefined, 'claude-code'],
+      ['the profile decides', false, 'if-declared', 'MCP Apps Host'],
+    ];
+    for (const [why, renders, apps, name] of cases) {
+      await open(renders, apps, name);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.deepEqual(viewQuestions, [], why);
+    }
+    assert.equal((await tools()).get('one__chart')?._meta, undefined);
   });
 
   it('with "always", forwards views to a client that does not declare them, but not to a terminal client', async () => {

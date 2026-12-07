@@ -58,7 +58,12 @@ export function clientRendersApps(capabilities: ClientCapabilities | undefined, 
   return always && !!clientName && !TERMINAL_CLIENTS.test(clientName);
 }
 
-export const forwardsApps = (profile: AgentProfile): boolean => profile.mcpMode === 'plain' && (profile.relay?.apps === true || profile.relay?.apps === 'always');
+/** Whether an agent's views may be forwarded at all: plain mode, unless its profile sets `relay.apps` to false. */
+export const forwardsApps = (profile: AgentProfile): boolean => profile.mcpMode === 'plain' && profile.relay?.apps !== false;
+
+/** Where an agent's views go: its profile's `relay.apps`, else the user's answer, else to clients that declare them. */
+export const appsSetting = (profile: AgentProfile, answered?: 'if-declared' | 'always'): 'if-declared' | 'always' =>
+  profile.relay?.apps || answered || 'if-declared';
 
 /** A tool's view link and visibility (`_meta.ui`, or the older `_meta["ui/resourceUri"]`), or undefined. */
 export function toolUi(tool: Tool): ToolUi | undefined {

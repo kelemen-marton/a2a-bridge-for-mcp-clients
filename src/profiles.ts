@@ -8,6 +8,7 @@ import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
 import { assertSecureUrl } from './http.ts';
 import { A2A_METHODS, TOOL_NAME, toolNames, type ToolMap } from './mcp-tools.ts';
+import { MAX_PLAIN_TOOLS } from './tool-limits.ts';
 import { ATLASSIAN_SITES, isEndpointTemplate, matchSite, normaliseSite, sampleEndpoint, SITE_IDENTITY_KINDS, siteIdentityHook, type SiteIdentityKind } from './sites.ts';
 
 export const DEFAULT_AGENT = 'rovo';
@@ -225,6 +226,8 @@ const ForwardedToolsSchema = z
     exclude: z.array(z.string().regex(TOOL_NAME, 'must be an MCP tool name')).min(1).max(200).optional(),
     /** Replaces the agent name in `<prefix>__<tool>`. */
     prefix: z.string().regex(/^[A-Za-z0-9_-]{1,40}$/, 'must be 1-40 letters, digits, _ or -').optional(),
+    /** Tools forwarded at most, instead of the default (and without asking the user for more). */
+    max: z.number().int().min(1).max(MAX_PLAIN_TOOLS).optional(),
   })
   .strict();
 

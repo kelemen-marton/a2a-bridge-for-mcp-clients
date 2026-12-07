@@ -41,9 +41,9 @@ import { SignInRequiredError, withoutSignIn } from './oauth.ts';
 import { describeSiteFacets, findSite, type AgentProfile } from './profiles.ts';
 import { PrivateJsonFile } from './store.ts';
 import { oneLine } from './text.ts';
+import { DEFAULT_PLAIN_TOOLS, MAX_PLAIN_TOOLS, ToolLimits, type ToolLimitAnswer } from './tool-limits.ts';
 
-/** Tools forwarded per agent at most. */
-export const MAX_PLAIN_TOOLS = 100;
+export { DEFAULT_PLAIN_TOOLS, MAX_PLAIN_TOOLS } from './tool-limits.ts';
 /** A forwarded description is cut to this many characters. */
 export const MAX_DESCRIPTION_CHARS = 2_000;
 /** A tool whose input schema is larger than this is not forwarded. */
@@ -188,7 +188,11 @@ function cleanCached(raw: Tool): { cleaned: ReturnType<typeof cleanTool>; defini
   return entry;
 }
 
-export function planTools(profile: AgentProfile, lists: readonly SiteTools[]): { tools: Exposed[]; notes: string[] } {
+export function planTools(
+  profile: AgentProfile,
+  lists: readonly SiteTools[],
+  limit: number = profile.forwardedTools?.max ?? DEFAULT_PLAIN_TOOLS,
+): { tools: Exposed[]; notes: string[]; dropped: Exposed[] } {
   const prefix = prefixOf(profile);
   const reserved = connectToolName(profile);
   const multi = takesSite(profile);
@@ -228,8 +232,10 @@ export function planTools(profile: AgentProfile, lists: readonly SiteTools[]): {
   }
   const missing = profile.forwardedTools?.include?.filter((n) => !byName.has(n) && !notes.some((note) => note.startsWith(`${n} `)));
   if (lists.length && missing?.length) notes.push(`forwardedTools.include names ${missing.join(', ')}, which no site offers`);
-  if (order.length > MAX_PLAIN_TOOLS) notes.push(`${order.length - MAX_PLAIN_TOOLS} tools are not forwarded: at most ${MAX_PLAIN_TOOLS} per agent (${order.slice(MAX_PLAIN_TOOLS).join(', ')})`);
-  return { tools: order.slice(0, MAX_PLAIN_TOOLS).map((n) => byName.get(n)!.exposed), notes };
+  const cap = Math.min(limit, MAX_PLAIN_TOOLS);
+  if (order.length > cap) notes.push(`${order.length - cap} tools are not forwarded: at most ${cap} per agent (${order.slice(cap).join(', ')})`);
+  const exposed = order.map((n) => byName.get(n)!.exposed);
+  return { tools: exposed.slice(0, cap), notes, dropped: exposed.slice(cap) };
 }
 
 /** The input schema the MCP client sees: the server's, plus `bridge_site` for agents with several sites. */
@@ -682,6 +688,36 @@ interface CachedList {
 }
 const CachedTools = z.array(ToolSchema).max(2_000);
 
+/** The tool lines a question about the tool limit shows at most, in characters (each tool on its own line). */
+const MAX_LIMIT_QUESTION_LIST_CHARS = 16_000;
+
+/**
+ * The question to the user when a server lists more tools than an agent's limit: which tools are left
+ * out, one per line with the first line of its description, and what forwarding them costs.
+ */
+export function toolLimitQuestion(agent: string, offered: number, limit: number, dropped: readonly Exposed[]): string {
+  const approve = Math.min(offered, MAX_PLAIN_TOOLS);
+  const lines: string[] = [];
+  let size = 0;
+  for (const exposed of dropped) {
+    const description = exposed.tool.description ? oneLine(exposed.tool.description, 120) : '';
+    const line = `- ${exposed.upstream}${description ? `: ${description}` : ''}`;
+    if (size + line.length > MAX_LIMIT_QUESTION_LIST_CHARS) break;
+    lines.push(line);
+    size += line.length + 1;
+  }
+  if (lines.length < dropped.length) lines.push(`- … and ${dropped.length - lines.length} more`);
+  return (
+    `The MCP server of agent ${agent} lists ${offered} tools, more than the ${limit} the bridge forwards per agent, so ${plural(dropped.length, 'tool')} ${dropped.length === 1 ? 'is' : 'are'} left out:\n` +
+    `${lines.join('\n')}\n\n` +
+    `Forward ${approve === offered ? `all ${offered}` : `the first ${approve}, the most the bridge forwards,`} for ${agent} from now on? ` +
+    'Every forwarded tool’s name, description and input schema goes to the model, so more tools take more of its context and can make it pick tools less well; ' +
+    'some clients handle long tool lists poorly; and the descriptions are the server’s own words. ' +
+    `If you decline, ${agent} keeps ${limit} tools, and you are asked again only when its server lists more. ` +
+    'The profile can set the limit instead, with forwardedTools.max.'
+  );
+}
+
 /** Where a site's last tool list is kept: names, descriptions and schemas, never credentials. */
 export function toolCacheFile(config: Config, agent: string, site: string | undefined): string {
   // A subdirectory: `<agent>@<host>.json` in the credentials directory is a saved sign-in.
@@ -891,10 +927,26 @@ export class PlainAgent {
   readonly #relist = new Map<string, NodeJS.Timeout>();
   /** Log messages passed on in the current second, per site. */
   readonly #logCount = new Map<string, { second: number; count: number }>();
+  readonly #limits: ToolLimits;
+  /** What the user answered when the server listed more tools than the limit. */
+  #limitAnswer: ToolLimitAnswer = {};
+  /** The question about the limit, while it waits for the user. */
+  #limitQuestion: Promise<void> | undefined;
 
   constructor(profile: AgentProfile, deps: PlainDeps) {
     this.profile = profile;
     this.#deps = deps;
+    this.#limits = new ToolLimits(deps.config);
+  }
+
+  /** Tools forwarded at most: the profile's `forwardedTools.max`, else what the user approved, else the default. */
+  get toolLimit(): number {
+    return this.profile.forwardedTools?.max ?? Math.max(DEFAULT_PLAIN_TOOLS, this.#limitAnswer.approved ?? 0);
+  }
+
+  /** The question about the tool limit, while it waits (for tests). */
+  get limitQuestion(): Promise<void> | undefined {
+    return this.#limitQuestion;
   }
 
   /** The sites to list: the profile's, or the one sign-in of an agent without sites. */
@@ -914,6 +966,7 @@ export class PlainAgent {
   async start({ listInBackground = true }: { listInBackground?: boolean } = {}): Promise<void> {
     // The connect tool is there from the first tools/list; the cached lists follow.
     this.#syncConnect();
+    this.#limitAnswer = await this.#limits.get(this.profile.name).catch(() => ({}));
     for (const site of this.#sites) {
       const cached = await this.#cache(site).load().catch(() => undefined);
       const tools = CachedTools.safeParse(cached?.tools);
@@ -1066,7 +1119,7 @@ export class PlainAgent {
   /** Brings the registered tools in line with the current lists. */
   #sync(): void {
     const ordered = this.#sites.map((s) => this.#lists.get(s ?? '')).filter((l): l is SiteTools => l !== undefined);
-    const { tools, notes } = planTools(this.profile, ordered);
+    const { tools, notes, dropped } = planTools(this.profile, ordered, this.toolLimit);
     for (const note of notes) {
       if (this.#logged.has(note)) continue;
       this.#logged.add(note);
@@ -1104,6 +1157,38 @@ export class PlainAgent {
     }
     this.#exposed = next;
     this.#syncConnect();
+    if (dropped.length) this.#askForLimit(tools.length + dropped.length, dropped);
+  }
+
+  /**
+   * The server lists more tools than the limit: the user is asked whether to forward them all, unless the
+   * profile sets the limit, the limit is already the most the bridge forwards, or the user declined as
+   * many tools before. The answer is kept for this agent.
+   */
+  #askForLimit(offered: number, dropped: Exposed[]): void {
+    const limit = this.toolLimit;
+    if (this.profile.forwardedTools?.max !== undefined || this.#limitQuestion || limit >= MAX_PLAIN_TOOLS) return;
+    if ((this.#limitAnswer.declined ?? 0) >= offered) return;
+    const name = this.profile.name;
+    this.#limitQuestion = (async () => {
+      const yes = await this.#deps.confirm(toolLimitQuestion(name, offered, limit, dropped));
+      if (yes === undefined) {
+        const note = `the client can't be asked whether to forward all ${offered} tools; forwardedTools.max in the profile raises the limit`;
+        if (!this.#logged.has(note)) {
+          this.#logged.add(note);
+          log(`${name}: ${note}`);
+        }
+        return;
+      }
+      this.#limitAnswer = yes ? { approved: Math.min(offered, MAX_PLAIN_TOOLS) } : { ...this.#limitAnswer, declined: offered };
+      log(`${name}: ${yes ? `the user approved forwarding up to ${this.#limitAnswer.approved} tools` : `the user declined forwarding ${offered} tools; the limit stays ${limit}`}`);
+      await this.#limits.set(name, this.#limitAnswer).catch((err: unknown) => log(`${name}: could not save the tool limit: ${errorMessage(err)}`));
+    })()
+      .catch((err: unknown) => log(`${name}: could not ask about the tool limit: ${oneLine(errorMessage(err), 300)}`))
+      .finally(() => {
+        this.#limitQuestion = undefined;
+        if (this.#limitAnswer.approved !== undefined && this.toolLimit > limit) this.#sync();
+      });
   }
 
   /** The connect tool stays while a site has no tool list. */

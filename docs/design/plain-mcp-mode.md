@@ -48,7 +48,7 @@ The mode decides which server gets the user's credentials and which tools a mode
 
 ### Which tools are forwarded
 
-- By default, every tool the server lists except the A2A set, up to 100 tools per agent. Over the cap, the rest are skipped and logged.
+- By default, every tool the server lists except the A2A set, up to 256 tools per agent. Over the cap, the rest are skipped and logged, and the user is asked whether to forward them all; an approved limit (at most 1,024) is kept per agent, and `forwardedTools.max` sets it in the profile.
 - The profile's `forwardedTools` object holds the plain mode settings:
 
   ```json

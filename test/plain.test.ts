@@ -20,6 +20,7 @@ import {
   exposedName,
   exposedSchema,
   forwardResult,
+  DEFAULT_PLAIN_TOOLS,
   MAX_DESCRIPTION_CHARS,
   MAX_PLAIN_TOOLS,
   MAX_SCHEMA_BYTES,
@@ -158,11 +159,17 @@ describe('plain MCP mode: the tool plan', () => {
     assert.match(notes.join('\n'), /kb__connect is the bridge's own connect tool/);
   });
 
-  it(`forwards at most ${MAX_PLAIN_TOOLS} tools`, () => {
-    const many = Array.from({ length: MAX_PLAIN_TOOLS + 5 }, (_, i) => tool(`t${i}`));
-    const { tools, notes } = planTools(plainProfile(), [{ tools: many }]);
-    assert.equal(tools.length, MAX_PLAIN_TOOLS);
-    assert.match(notes.join('\n'), /5 tools are not forwarded: at most 100 per agent \(t100, t101, t102, t103, t104\)/);
+  it(`forwards at most ${DEFAULT_PLAIN_TOOLS} tools by default, and never more than ${MAX_PLAIN_TOOLS}`, () => {
+    const many = Array.from({ length: DEFAULT_PLAIN_TOOLS + 5 }, (_, i) => tool(`t${i}`));
+    const { tools, notes, dropped } = planTools(plainProfile(), [{ tools: many }]);
+    assert.equal(tools.length, DEFAULT_PLAIN_TOOLS);
+    assert.match(notes.join('\n'), /5 tools are not forwarded: at most 256 per agent \(t256, t257, t258, t259, t260\)/);
+    assert.deepEqual(dropped.map((t) => t.upstream), ['t256', 't257', 't258', 't259', 't260']);
+    // An approved limit, or the profile's, replaces the default; the ceiling stays.
+    assert.equal(planTools(plainProfile(), [{ tools: many }], 300).tools.length, DEFAULT_PLAIN_TOOLS + 5);
+    assert.equal(planTools(plainProfile({ forwardedTools: { max: 10 } }), [{ tools: many }]).tools.length, 10);
+    const huge = Array.from({ length: MAX_PLAIN_TOOLS + 1 }, (_, i) => tool(`t${i}`));
+    assert.equal(planTools(plainProfile(), [{ tools: huge }], 5_000).tools.length, MAX_PLAIN_TOOLS);
   });
 
   it('cuts long descriptions, cleans titles, drops large schemas and schema ids', () => {

@@ -4,6 +4,7 @@
  * Rovo out of the box, plus any agents defined in the profile file.
  *
  *   <command>                                run the MCP server (default)
+ *   <command> init                           write a starter profile file (never overwrites one)
  *   <command> agents                         list the configured agents
  *   <command> login [agent] [--site <host>]  sign in to an OAuth agent ahead of time
  *   <command> logout [agent] [--site <host>] forget an agent's stored credentials (all its sites without --site)
@@ -11,6 +12,7 @@
  *   <command> help | --help | -h             show the help page
  *   <command> --version | -v                 print the version
  */
+import { existsSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { addSavedSites, connect, type Bridge } from './bridge.ts';
@@ -18,6 +20,7 @@ import { credentialsFile, loadConfig, type Config } from './config.ts';
 import { formatError } from './format.ts';
 import { signInPrompt } from './oauth.ts';
 import { helpText } from './help.ts';
+import { initProfiles } from './init.ts';
 import { log } from './log.ts';
 import { APP_NAME, CLI_NAME, VERSION } from './meta.ts';
 import { activate, describeActivation } from './activation.ts';
@@ -149,6 +152,12 @@ async function main(argv: string[]): Promise<void> {
     return;
   }
   const config = loadConfig();
+  // Before the profiles are read: init writes the file they come from.
+  if (first === 'init') {
+    await initProfiles(config.profilesFile);
+    log(`Wrote ${config.profilesFile}: the Rovo agent and the terminal clients that show no MCP Apps views. Edit it to add agents; see the README.`);
+    return;
+  }
   const profiles = await loadProfiles(config.profilesFile);
   for (const note of await mergeUserSites(config, profiles)) log(note);
   await addSavedSites(config, profiles);
@@ -162,6 +171,7 @@ async function main(argv: string[]): Promise<void> {
       const activation = activate(profiles);
       for (const warning of activation.warnings) log(`Environment ${activation.environment}: ${warning}`);
       if (activation.disabled) log(`No agents are loaded: ${activation.disabled}`);
+      if (!existsSync(config.profilesFile)) log(`No profile file at ${config.profilesFile}, so only the built-in Rovo agent is loaded; "${CLI_NAME} init" writes a starter file to edit.`);
       const activationNote = describeActivation(activation, profiles);
       await createServer(config, activation.profiles, activationNote ? { activationNote } : {}).connect(new StdioServerTransport());
       const loaded = [...activation.profiles.agents.keys()];

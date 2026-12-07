@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import type { McpServer, RegisteredTool } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { RequestHandlerExtra } from '@modelcontextprotocol/sdk/shared/protocol.js';
 import {
+  type ReadResourceResult,
   CreateMessageResultSchema,
   CreateMessageResultWithToolsSchema,
   ElicitResultSchema,
@@ -29,6 +30,7 @@ import {
   type Tool,
 } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
+import { appCalls, appsSetting, userDecidesApps, bridgedView, bridgedViewFile, clientRendersApps, forwardsApps, modelSees, SITE_META_KEY, toolUi, viewScript, viewUri, type ToolUi } from './apps.ts';
 import type { Bridge } from './bridge.ts';
 import { bridgedUri } from './bridged-uri.ts';
 import type { Config } from './config.ts';
@@ -41,9 +43,9 @@ import { SignInRequiredError, withoutSignIn } from './oauth.ts';
 import { describeSiteFacets, findSite, type AgentProfile } from './profiles.ts';
 import { PrivateJsonFile } from './store.ts';
 import { oneLine } from './text.ts';
-import { DEFAULT_PLAIN_TOOLS, MAX_PLAIN_TOOLS, ToolLimits, type ToolLimitAnswer } from './tool-limits.ts';
+import { AgentAnswers, DEFAULT_PLAIN_TOOLS, MAX_PLAIN_TOOLS, type AgentAnswer } from './answers.ts';
 
-export { DEFAULT_PLAIN_TOOLS, MAX_PLAIN_TOOLS } from './tool-limits.ts';
+export { DEFAULT_PLAIN_TOOLS, MAX_PLAIN_TOOLS } from './answers.ts';
 /** A forwarded description is cut to this many characters. */
 export const MAX_DESCRIPTION_CHARS = 2_000;
 /** A tool whose input schema is larger than this is not forwarded. */
@@ -73,6 +75,8 @@ export interface PlainTool {
   /** The server's output schema, when it is small enough to forward. */
   outputSchema?: Json;
   annotations?: Tool['annotations'];
+  /** The tool's MCP Apps view and visibility, when it has them. */
+  ui?: ToolUi;
 }
 
 /** The tools one site's server listed, and the A2A tools its profile or card names (hidden). */
@@ -139,6 +143,7 @@ export function cleanTool(tool: Tool): { tool: PlainTool } | { skipped: string }
       )
     : undefined;
   const description = tool.description ? cleanUntrusted(tool.description).trim() : '';
+  const ui = toolUi(tool);
   let outputSchema: Json | undefined;
   if (isObject(tool.outputSchema)) {
     outputSchema = { ...tool.outputSchema };
@@ -156,6 +161,7 @@ export function cleanTool(tool: Tool): { tool: PlainTool } | { skipped: string }
       inputSchema: schema,
       ...(outputSchema ? { outputSchema } : {}),
       ...(annotations && Object.keys(annotations).length ? { annotations } : {}),
+      ...(ui ? { ui } : {}),
     },
   };
 }
@@ -192,6 +198,7 @@ export function planTools(
   profile: AgentProfile,
   lists: readonly SiteTools[],
   limit: number = profile.forwardedTools?.max ?? DEFAULT_PLAIN_TOOLS,
+  apps = false,
 ): { tools: Exposed[]; notes: string[]; dropped: Exposed[] } {
   const prefix = prefixOf(profile);
   const reserved = connectToolName(profile);
@@ -207,6 +214,10 @@ export function planTools(
       const { cleaned, definition = '' } = cleanCached(raw);
       if ('skipped' in cleaned) {
         notes.push(`${raw.name}${where} is not forwarded: ${cleaned.skipped}`);
+        continue;
+      }
+      if (!apps && !modelSees(cleaned.tool.ui)) {
+        notes.push(`${raw.name}${where} is not forwarded: it is for MCP Apps views only, which ${forwardsApps(profile) ? 'the client does not render' : 'this agent does not forward (relay.apps)'}`);
         continue;
       }
       const known = byName.get(raw.name);
@@ -718,6 +729,26 @@ export function toolLimitQuestion(agent: string, offered: number, limit: number,
   );
 }
 
+/**
+ * The question to the user when a server offers views (MCP Apps) and the client didn't declare it shows
+ * them: which tools have views, what showing them means, and what happens if the client can't.
+ */
+export function viewsQuestion(agent: string, client: string, withViews: readonly Exposed[]): string {
+  const lines = withViews.slice(0, 50).map((e) => `- ${e.upstream}${e.tool.description ? `: ${oneLine(e.tool.description, 120)}` : ''}`);
+  if (withViews.length > lines.length) lines.push(`- … and ${withViews.length - lines.length} more`);
+  return (
+    `The MCP server of agent ${agent} shows the results of ${plural(withViews.length, 'tool')} in interactive views (MCP Apps):
+` +
+    `${lines.join('\n')}
+
+` +
+    `${oneLine(client, 100)} did not say whether it can show such views. Show them for ${agent} from now on, in clients that don’t say? ` +
+    'A view is the server’s own web page: the client shows it in its sandbox, under the rules the server declares, and it can call this agent’s tools. ' +
+    'If a client can’t show views, it lists a few extra tools meant only for them. Clients that say they show views get them either way, and terminal clients never do. ' +
+    'The profile can decide instead, with relay.apps ("always" or "never").'
+  );
+}
+
 /** Where a site's last tool list is kept: names, descriptions and schemas, never credentials. */
 export function toolCacheFile(config: Config, agent: string, site: string | undefined): string {
   // A subdirectory: `<agent>@<host>.json` in the credentials directory is a saved sign-in.
@@ -738,6 +769,10 @@ export interface PlainDeps {
   logLevel?(): LoggingLevel | undefined;
   /** What the MCP client supports (known once it has connected). */
   clientCapabilities?(): ClientCapabilities | undefined;
+  /** The MCP client's name (`clientInfo.name`, known once it has connected). */
+  clientName?(): string | undefined;
+  /** Clients that render no views, by part of their name (the profile file's `terminalClients`). */
+  terminalClients?: readonly string[];
   /** A site's resources or prompts changed (forwarded with `relay`). */
   resourcesChanged?(): void;
   promptsChanged?(): void;
@@ -918,6 +953,8 @@ export class PlainAgent {
   /** Each site's tool list as last written to (or read from) its cache file. */
   readonly #cached = new Map<string, string>();
   readonly #registered = new Map<string, { tool: RegisteredTool; signature: string }>();
+  /** Tools listed again under the server's own names for an agent's views (one site only), by name. */
+  readonly #aliases = new Map<string, { tool: RegisteredTool; signature: string }>();
   #exposed = new Map<string, Exposed>();
   #connect: RegisteredTool | undefined;
   readonly #logged = new Set<string>();
@@ -927,21 +964,78 @@ export class PlainAgent {
   readonly #relist = new Map<string, NodeJS.Timeout>();
   /** Log messages passed on in the current second, per site. */
   readonly #logCount = new Map<string, { second: number; count: number }>();
-  readonly #limits: ToolLimits;
-  /** What the user answered when the server listed more tools than the limit. */
-  #limitAnswer: ToolLimitAnswer = {};
+  readonly #answers: AgentAnswers;
+  /** What the user answered about this agent: its tool limit, and where its views go. */
+  #answer: AgentAnswer = {};
   /** The question about the limit, while it waits for the user. */
   #limitQuestion: Promise<void> | undefined;
+  /** The question about views, while it waits for the user. */
+  #viewsQuestion: Promise<void> | undefined;
 
   constructor(profile: AgentProfile, deps: PlainDeps) {
     this.profile = profile;
     this.#deps = deps;
-    this.#limits = new ToolLimits(deps.config);
+    this.#answers = new AgentAnswers(deps.config);
   }
 
   /** Tools forwarded at most: the profile's `forwardedTools.max`, else what the user approved, else the default. */
   get toolLimit(): number {
-    return this.profile.forwardedTools?.max ?? Math.max(DEFAULT_PLAIN_TOOLS, this.#limitAnswer.approved ?? 0);
+    return this.profile.forwardedTools?.max ?? Math.max(DEFAULT_PLAIN_TOOLS, this.#answer.approved ?? 0);
+  }
+
+  /** Where this agent's views go: its profile's `relay.apps`, else the user's answer, else to clients that declare them. */
+  get appsSetting(): 'if-declared' | 'always' {
+    return appsSetting(this.profile, this.#answer.views);
+  }
+
+  /** Whether this agent's views are forwarded: the profile doesn't turn them off, and the client renders views (or may, with `"always"`). */
+  get appsActive(): boolean {
+    return forwardsApps(this.profile) && clientRendersApps(this.#deps.clientCapabilities?.(), this.#deps.clientName?.(), this.appsSetting === 'always', this.#deps.terminalClients);
+  }
+
+  /** The tools a view of this agent may call: its forwarded tools and their names for views (none unless views are forwarded). */
+  get viewCallable(): string[] {
+    return this.appsActive ? [...this.#exposed.keys(), ...this.#aliases.keys()] : [];
+  }
+
+  /** The client has connected: what it supports decides whether views are forwarded. */
+  clientConnected(): void {
+    if (forwardsApps(this.profile)) this.#sync();
+  }
+
+  /**
+   * A view of this agent's server, read from the first site (the default first) that offers a tool
+   * linking to it and has a usable sign-in. With several sites, the view gets the script that routes its
+   * calls; with one, it is served as it is.
+   */
+  async readView(upstream: string): Promise<ReadResourceResult> {
+    if (!this.appsActive) throw new McpError(ErrorCode.InvalidParams, `Unknown resource: ${oneLine(upstream, 300)}`);
+    const linking = [...this.#exposed.values()].filter((e) => e.tool.ui?.resourceUri === upstream);
+    if (!linking.length) throw new McpError(ErrorCode.InvalidParams, `No tool of ${this.profile.name} shows the view ${oneLine(upstream, 300)}`);
+    const offering = new Set(linking.flatMap((e) => (e.sites.length ? e.sites : [undefined])));
+    const sites = this.#sites.filter((s) => offering.has(s)).sort((a, b) => Number(b === this.profile.defaultSite) - Number(a === this.profile.defaultSite));
+    let last: unknown;
+    for (const site of sites) {
+      try {
+        const client = await this.siteClient(site, { signIn: false });
+        const result = await client.use((c, t) => c.readResource({ uri: upstream }, t));
+        return bridgedView(this.profile.name, upstream, result, takesSite(this.profile) ? viewScript(this.profile.name, prefixOf(this.profile)) : undefined);
+      } catch (err) {
+        last = err;
+      }
+    }
+    throw last instanceof McpError ? last : new McpError(ErrorCode.InternalError, `Could not read the view ${oneLine(upstream, 300)}: ${oneLine(errorMessage(last), 300)}`);
+  }
+
+  /**
+   * A `ui://` file of one site that a view reads (its script, say), passed to the view as it is. Only
+   * while views are forwarded: such files are never listed, and they are not text for the model.
+   */
+  async readViewFile(site: string | undefined, upstream: string): Promise<ReadResourceResult> {
+    if (!this.appsActive || !upstream.startsWith('ui://') || !this.#sites.includes(site)) throw new McpError(ErrorCode.InvalidParams, `Unknown resource: ${oneLine(upstream, 300)}`);
+    const client = await this.siteClient(site, { signIn: false });
+    const result = await client.use((c, t) => c.readResource({ uri: upstream }, t));
+    return bridgedViewFile((uri) => bridgedUri(this.profile.name, site, uri), upstream, result);
   }
 
   /** The question about the tool limit, while it waits (for tests). */
@@ -966,7 +1060,7 @@ export class PlainAgent {
   async start({ listInBackground = true }: { listInBackground?: boolean } = {}): Promise<void> {
     // The connect tool is there from the first tools/list; the cached lists follow.
     this.#syncConnect();
-    this.#limitAnswer = await this.#limits.get(this.profile.name).catch(() => ({}));
+    this.#answer = await this.#answers.get(this.profile.name).catch(() => ({}));
     for (const site of this.#sites) {
       const cached = await this.#cache(site).load().catch(() => undefined);
       const tools = CachedTools.safeParse(cached?.tools);
@@ -1066,8 +1160,11 @@ export class PlainAgent {
       .catch(() => undefined);
   }
 
-  /** Lists one site's tools (checking the sign-in is for that site), caches them and updates the client's list. */
-  async refresh(site: string | undefined): Promise<number> {
+  /**
+   * Lists one site's tools (checking the sign-in is for that site), caches them and updates the client's
+   * list. `afterSignIn` (the connect tool, an added site) may ask the user whether to show the server's views.
+   */
+  async refresh(site: string | undefined, { afterSignIn = false }: { afterSignIn?: boolean } = {}): Promise<number> {
     const bridge = await this.#bridge(site);
     await bridge.identify();
     if (!bridge.plain) throw new Error(`${this.profile.name}: not in plain MCP mode`);
@@ -1083,6 +1180,7 @@ export class PlainAgent {
         .catch((err: unknown) => log(`${this.profile.name}: could not cache its tool list: ${errorMessage(err)}`));
     }
     this.#sync();
+    if (afterSignIn) this.#askForViews();
     return tools.length;
   }
 
@@ -1090,7 +1188,7 @@ export class PlainAgent {
   async addSite(site: string): Promise<number> {
     this.#resetConnect();
     this.#sync();
-    return this.refresh(site);
+    return this.refresh(site, { afterSignIn: true });
   }
 
   /** A site was removed from the profile: its tools and cached list go. */
@@ -1119,7 +1217,8 @@ export class PlainAgent {
   /** Brings the registered tools in line with the current lists. */
   #sync(): void {
     const ordered = this.#sites.map((s) => this.#lists.get(s ?? '')).filter((l): l is SiteTools => l !== undefined);
-    const { tools, notes, dropped } = planTools(this.profile, ordered, this.toolLimit);
+    const apps = this.appsActive;
+    const { tools, notes, dropped } = planTools(this.profile, ordered, this.toolLimit, apps);
     for (const note of notes) {
       if (this.#logged.has(note)) continue;
       this.#logged.add(note);
@@ -1136,7 +1235,8 @@ export class PlainAgent {
       const schema = exposedSchema(this.profile, exposed);
       const description = exposedDescription(this.profile, exposed);
       const outputSchema = forwardsOutputSchema(this.profile, exposed) ? exposed.tool.outputSchema : undefined;
-      const signature = JSON.stringify([schema, description, exposed.tool.title, exposed.tool.annotations, outputSchema]);
+      const meta = apps ? this.#toolMeta(exposed.tool.ui) : undefined;
+      const signature = JSON.stringify([schema, description, exposed.tool.title, exposed.tool.annotations, outputSchema, meta]);
       const current = this.#registered.get(exposed.name);
       if (current?.signature === signature) continue;
       current?.tool.remove();
@@ -1150,14 +1250,66 @@ export class PlainAgent {
           // Shown as it is too; the bridge checks only that structured content is an object.
           ...(outputSchema ? { outputSchema: z.looseObject({}).meta(outputSchema) } : {}),
           ...(exposed.tool.annotations ? { annotations: exposed.tool.annotations } : {}),
+          ...(meta ? { _meta: meta } : {}),
         },
         (args, extra) => this.#call(exposed.name, args, extra),
       );
       this.#registered.set(exposed.name, { tool, signature });
     }
     this.#exposed = next;
+    this.#syncAliases(apps ? tools : []);
     this.#syncConnect();
     if (dropped.length) this.#askForLimit(tools.length + dropped.length, dropped);
+  }
+
+  /** A forwarded tool's `_meta.ui`: its view under the bridge's URI, and its visibility. */
+  #toolMeta(ui: ToolUi | undefined): Record<string, unknown> | undefined {
+    if (!ui) return undefined;
+    return { ui: { ...(ui.resourceUri ? { resourceUri: viewUri(this.profile.name, ui.resourceUri) } : {}), ...(ui.visibility ? { visibility: ui.visibility } : {}) } };
+  }
+
+  /**
+   * An agent with one site whose tools have views: the tools views may call are listed again under the
+   * server's own names, visible to views only, since a view served as it is calls them by those names.
+   * A name the bridge or another agent already uses is skipped and logged.
+   */
+  #syncAliases(tools: readonly Exposed[]): void {
+    const wanted = !takesSite(this.profile) && tools.some((t) => t.tool.ui?.resourceUri) ? tools.filter((t) => appCalls(t.tool.ui)) : [];
+    const next = new Map(wanted.map((t) => [t.upstream, t]));
+    for (const [name, entry] of this.#aliases) {
+      if (!next.has(name)) {
+        entry.tool.remove();
+        this.#aliases.delete(name);
+      }
+    }
+    for (const exposed of wanted) {
+      const name = exposed.upstream;
+      const schema = exposedSchema(this.profile, exposed);
+      const signature = JSON.stringify([schema, exposed.tool.description]);
+      const current = this.#aliases.get(name);
+      if (current?.signature === signature) continue;
+      current?.tool.remove();
+      this.#aliases.delete(name);
+      if (!/^[A-Za-z0-9_-]{1,64}$/.test(name)) continue;
+      try {
+        const tool = this.#deps.server.registerTool(
+          name,
+          {
+            description: `For the views (MCP Apps) of agent ${this.profile.name} only: ${exposed.name}, under the server's own name.`,
+            inputSchema: z.looseObject({}).meta(schema),
+            _meta: { ui: { visibility: ['app'] } },
+          },
+          (args, extra) => this.#call(exposed.name, args, extra),
+        );
+        this.#aliases.set(name, { tool, signature });
+      } catch {
+        const note = `${name} is not offered to its views under its own name: the name is taken`;
+        if (!this.#logged.has(note)) {
+          this.#logged.add(note);
+          log(`${this.profile.name}: ${note}`);
+        }
+      }
+    }
   }
 
   /**
@@ -1168,7 +1320,7 @@ export class PlainAgent {
   #askForLimit(offered: number, dropped: Exposed[]): void {
     const limit = this.toolLimit;
     if (this.profile.forwardedTools?.max !== undefined || this.#limitQuestion || limit >= MAX_PLAIN_TOOLS) return;
-    if ((this.#limitAnswer.declined ?? 0) >= offered) return;
+    if ((this.#answer.declined ?? 0) >= offered) return;
     const name = this.profile.name;
     this.#limitQuestion = (async () => {
       const yes = await this.#deps.confirm(toolLimitQuestion(name, offered, limit, dropped));
@@ -1180,15 +1332,57 @@ export class PlainAgent {
         }
         return;
       }
-      this.#limitAnswer = yes ? { approved: Math.min(offered, MAX_PLAIN_TOOLS) } : { ...this.#limitAnswer, declined: offered };
-      log(`${name}: ${yes ? `the user approved forwarding up to ${this.#limitAnswer.approved} tools` : `the user declined forwarding ${offered} tools; the limit stays ${limit}`}`);
-      await this.#limits.set(name, this.#limitAnswer).catch((err: unknown) => log(`${name}: could not save the tool limit: ${errorMessage(err)}`));
+      const { approved: _, declined: __, ...rest } = this.#answer;
+      this.#answer = yes ? { ...rest, approved: Math.min(offered, MAX_PLAIN_TOOLS) } : { ...this.#answer, declined: offered };
+      log(`${name}: ${yes ? `the user approved forwarding up to ${this.#answer.approved} tools` : `the user declined forwarding ${offered} tools; the limit stays ${limit}`}`);
+      await this.#answers.set(name, this.#answer).catch((err: unknown) => log(`${name}: could not save the tool limit: ${errorMessage(err)}`));
     })()
       .catch((err: unknown) => log(`${name}: could not ask about the tool limit: ${oneLine(errorMessage(err), 300)}`))
       .finally(() => {
         this.#limitQuestion = undefined;
-        if (this.#limitAnswer.approved !== undefined && this.toolLimit > limit) this.#sync();
+        if (this.#answer.approved !== undefined && this.toolLimit > limit) this.#sync();
       });
+  }
+
+  /**
+   * Right after a sign-in, when the server offers views that this client didn't declare it renders but
+   * may: the user is asked once whether to show them in clients that don't say (`"always"`), unless the
+   * profile decided (`relay.apps` "always" or "never"). Either answer is kept for this agent, so it is
+   * not asked again.
+   */
+  #askForViews(): void {
+    if (!forwardsApps(this.profile) || !userDecidesApps(this.profile) || this.#answer.views || this.#viewsQuestion) return;
+    const caps = this.#deps.clientCapabilities?.();
+    const clientName = this.#deps.clientName?.();
+    // Only where the answer changes something: not in clients that say what they render, nor in terminals.
+    if (clientRendersApps(caps, clientName) || !clientRendersApps(caps, clientName, true, this.#deps.terminalClients)) return;
+    const withViews = [...this.#exposed.values()].filter((e) => e.tool.ui?.resourceUri);
+    if (!withViews.length) return;
+    const name = this.profile.name;
+    this.#viewsQuestion = (async () => {
+      const yes = await this.#deps.confirm(viewsQuestion(name, clientName ?? 'Your client', withViews));
+      if (yes === undefined) {
+        const note = `the client can't be asked whether to show the server's MCP Apps views; "relay": { "apps": "always" } in the profile shows them`;
+        if (!this.#logged.has(note)) {
+          this.#logged.add(note);
+          log(`${name}: ${note}`);
+        }
+        return;
+      }
+      this.#answer = { ...this.#answer, views: yes ? 'always' : 'if-declared' };
+      log(`${name}: ${yes ? 'the user agreed to show its MCP Apps views in clients that don\'t declare them' : 'the user declined its MCP Apps views in clients that don\'t declare them'}`);
+      await this.#answers.set(name, this.#answer).catch((err: unknown) => log(`${name}: could not save the answer about views: ${errorMessage(err)}`));
+      if (yes) this.#sync();
+    })()
+      .catch((err: unknown) => log(`${name}: could not ask about views: ${oneLine(errorMessage(err), 300)}`))
+      .finally(() => {
+        this.#viewsQuestion = undefined;
+      });
+  }
+
+  /** The question about views while it waits for the user (for tests). */
+  get viewsQuestion(): Promise<void> | undefined {
+    return this.#viewsQuestion;
   }
 
   /** The connect tool stays while a site has no tool list. */
@@ -1223,7 +1417,7 @@ export class PlainAgent {
           const given = args[SITE_ARG];
           site = typeof given === 'string' ? findSite(this.profile, given) : multi ? await this.#deps.askForSite(this.profile, this.profile.sites) : this.profile.sites[0];
           if (typeof given === 'string' && !site) throw new Error(`Agent ${this.profile.name} has no site ${oneLine(given, 100)}. Its sites: ${this.profile.sites.join(', ')}.`);
-          const count = await this.refresh(site);
+          const count = await this.refresh(site, { afterSignIn: true });
           const names = this.exposedNames;
           return {
             content: [
@@ -1283,7 +1477,7 @@ export class PlainAgent {
       } finally {
         progress?.stop();
       }
-      return forwardResult(result, {
+      const forwarded = forwardResult(result, {
         agent: this.profile.name,
         tool: exposed.upstream,
         ...(site ? { site: siteText(this.profile, site) } : {}),
@@ -1292,6 +1486,9 @@ export class PlainAgent {
         outputSchema: forwardsOutputSchema(this.profile, exposed),
         bridgeUri: this.profile.relay?.resources ? (uri: string) => bridgedUri(this.profile.name, site, uri) : undefined,
       });
+      // A view opened for this result learns its site from here, so its own calls go to the same site.
+      if (site && takesSite(this.profile) && exposed.tool.ui?.resourceUri && this.appsActive) forwarded._meta = { ...forwarded._meta, [SITE_META_KEY]: site };
+      return forwarded;
     } catch (err) {
       return this.#deps.errorResult(err, this.profile, site);
     }

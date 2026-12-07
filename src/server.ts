@@ -1,7 +1,8 @@
 /** The MCP server: one ask_agent tool (plus skills, get and cancel) over the configured A2A agents. */
 import { dirname } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { SetLevelRequestSchema, type CallToolResult, type LoggingLevel } from '@modelcontextprotocol/sdk/types.js';
+import { ListToolsRequestSchema, SetLevelRequestSchema, type CallToolResult, type ListToolsResult, type LoggingLevel } from '@modelcontextprotocol/sdk/types.js';
+import { forwardsApps, keepViewsToTheirAgents } from './apps.ts';
 import { z } from 'zod';
 import { ask, followTask, isSettled, isTaskNotFound, type NormalisedTask, type Routing } from './a2a.ts';
 import { planRoute, resolveAddressing, targetFor, type Addressed, type RouteKind } from './addressing.ts';
@@ -523,6 +524,26 @@ export function createServer(
     },
   );
 
+  // When views are forwarded, the tools list keeps them to their own agent's tools: the SDK installs its
+  // tools/list handler with the first tool, so that handler is wrapped as it is installed.
+  if (plainProfiles.some(forwardsApps)) {
+    if (!profiles.terminalClients) {
+      log('the profile file sets no terminalClients, so no client counts as a terminal client: with relay.apps "always", every client that does not declare MCP Apps gets views; see the README for a list to start from');
+    }
+    const install = server.server.setRequestHandler.bind(server.server);
+    server.server.setRequestHandler = ((schema: unknown, handler: (...args: unknown[]) => unknown) =>
+      install(
+        schema as never,
+        (schema === ListToolsRequestSchema
+          ? async (...args: unknown[]) => {
+              const result = (await handler(...args)) as ListToolsResult;
+              const owned = [...plainAgents.values()].flatMap((a) => a.viewCallable);
+              return owned.length ? keepViewsToTheirAgents(result, new Set(owned)) : result;
+            }
+          : handler) as never,
+      )) as typeof server.server.setRequestHandler;
+  }
+
   // When the client goes, so do the sites' MCP sessions and standing streams.
   server.server.onclose = () => {
     for (const entry of bridges.values()) void entry.bridge.then((b) => b.close()).catch(() => undefined);
@@ -1012,6 +1033,8 @@ export function createServer(
       getBridge,
       logLevel: () => logLevel,
       clientCapabilities: () => server.server.getClientCapabilities(),
+      clientName: () => server.server.getClientVersion()?.name,
+      ...(profiles.terminalClients ? { terminalClients: profiles.terminalClients } : {}),
       askForSite: (p, sites) => askForSite(p, sites, SITE_ARG),
       confirm,
       resourcesChanged: () => void server.server.sendResourceListChanged().catch(() => undefined),
@@ -1028,6 +1051,14 @@ export function createServer(
   }
   if (Object.keys(relayed).length) {
     new RelayRouter({ agents: plainAgents, askForSite: (p, sites) => askForSite(p, sites, SITE_ARG) }).register(server.server, relayed);
+  }
+  // Whether views are forwarded depends on the client, known once it has connected.
+  if (plainAgents.size) {
+    const previous = server.server.oninitialized;
+    server.server.oninitialized = () => {
+      previous?.();
+      for (const agent of plainAgents.values()) agent.clientConnected();
+    };
   }
   // The sites are listed once the client has said what it supports: a site's session tells the site
   // which of the client's capabilities (elicitation, sampling) the bridge can pass on.

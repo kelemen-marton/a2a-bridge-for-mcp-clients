@@ -29,6 +29,7 @@ import {
   type ResourceTemplate,
   type ServerCapabilities,
 } from '@modelcontextprotocol/sdk/types.js';
+import { forwardsApps, parseViewUri } from './apps.ts';
 import { bridgedUri, parseBridgedUri } from './bridged-uri.ts';
 import { cleanUntrusted, MAX_ANSWER_CHARS, untrustedText } from './format.ts';
 import { errorMessage } from './http.ts';
@@ -52,9 +53,11 @@ export const forwardsPrompts = (profile: AgentProfile): boolean => profile.mcpMo
 /** What the bridge offers the client for the active agents: nothing unless some agent opts in. */
 export function relayCapabilities(profiles: readonly AgentProfile[]): ServerCapabilities {
   const resources = profiles.some(forwardsResources);
+  // Views are read as resources, so agents that may forward them need resources/read (and nothing more).
+  const views = profiles.some(forwardsApps);
   const prompts = profiles.some(forwardsPrompts);
   return {
-    ...(resources ? { resources: { subscribe: true, listChanged: true } } : {}),
+    ...(resources ? { resources: { subscribe: true, listChanged: true } } : views ? { resources: {} } : {}),
     ...(prompts ? { prompts: { listChanged: true } } : {}),
     ...(resources || prompts ? { completions: {} } : {}),
   };
@@ -66,7 +69,7 @@ const description = (site: string | undefined, text: string | undefined): string
   return site ? `[${site}]${body ? ` ${body}` : ''}` : body || undefined;
 };
 
-/** A site's resource as the client sees it: the bridge's URI, cleaned text, no icons or _meta (MCP Apps aren't forwarded). */
+/** A site's resource as the client sees it: the bridge's URI, cleaned text, no icons or _meta (views are served by readView). */
 export function bridgedResource(agent: string, site: string | undefined, r: Resource): Resource {
   const text = description(site, r.description);
   return {
@@ -181,18 +184,42 @@ export class RelayRouter {
       server.setRequestHandler(ListResourcesRequestSchema, async (req) => {
         const { items, nextCursor } = await this.#page(req.params?.cursor, forwardsResources, async (client, site, agent, cursor) => {
           const list = await client.use((c, t) => c.listResources(cursor ? { cursor } : {}, t));
-          return { items: list.resources.map((r) => bridgedResource(agent.profile.name, site, r)), nextCursor: list.nextCursor };
+          // Views (ui://) are left out: they are for the client to render, reached through their tools.
+          const resources = list.resources.filter((r) => !r.uri.startsWith('ui://'));
+          return { items: resources.map((r) => bridgedResource(agent.profile.name, site, r)), nextCursor: list.nextCursor };
         });
         return { resources: items, ...(nextCursor ? { nextCursor } : {}) };
       });
       server.setRequestHandler(ListResourceTemplatesRequestSchema, async (req) => {
         const { items, nextCursor } = await this.#page(req.params?.cursor, forwardsResources, async (client, site, agent, cursor) => {
           const list = await client.use((c, t) => c.listResourceTemplates(cursor ? { cursor } : {}, t));
-          return { items: list.resourceTemplates.map((r) => bridgedTemplate(agent.profile.name, site, r)), nextCursor: list.nextCursor };
+          const templates = list.resourceTemplates.filter((t) => !t.uriTemplate.startsWith('ui://'));
+          return { items: templates.map((r) => bridgedTemplate(agent.profile.name, site, r)), nextCursor: list.nextCursor };
         });
         return { resourceTemplates: items, ...(nextCursor ? { nextCursor } : {}) };
       });
       server.setRequestHandler(ReadResourceRequestSchema, async (req) => {
+        const view = parseViewUri(req.params.uri);
+        if (view) {
+          const agent = this.#deps.agents.get(view.agent);
+          if (!agent) throw new McpError(ErrorCode.InvalidParams, `Unknown resource: ${oneLine(req.params.uri, 300)}`);
+          return agent.readView(view.upstream);
+        }
+        // A view's own files: under the bridge's URI from a multi-site view's script, or under the
+        // server's URI from a view served as it is (then only one agent with one site may take it).
+        const bridged = parseBridgedUri(req.params.uri);
+        if (bridged?.upstream.startsWith('ui://') || req.params.uri.startsWith('ui://')) {
+          if (bridged) {
+            const agent = this.#deps.agents.get(bridged.agent);
+            if (!agent?.appsActive) throw new McpError(ErrorCode.InvalidParams, `Unknown resource: ${oneLine(req.params.uri, 300)}`);
+            return agent.readViewFile(bridged.site, bridged.upstream);
+          }
+          const single = [...this.#deps.agents.values()].filter((a) => a.appsActive && !takesSite(a.profile));
+          if (single.length !== 1) {
+            throw new McpError(ErrorCode.InvalidParams, `Unknown resource: ${oneLine(req.params.uri, 300)}${single.length ? ': several agents could serve it' : ''}`);
+          }
+          return single[0]!.readViewFile(single[0]!.sites[0], req.params.uri);
+        }
         const { agent, site, upstream, client } = await this.#resourceSite(req.params.uri);
         const result = await client.use((c, t) => c.readResource({ uri: upstream }, t));
         return bridgedContents(agent.profile.name, site, result, agent.profile.forwardedContent?.mimeTypes ?? []);

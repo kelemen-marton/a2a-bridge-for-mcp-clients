@@ -51,6 +51,28 @@ const BREAKER_STALE_MS = 10_000;
 const PRIVATE_DIR = 0o700;
 const isPosix = process.platform !== 'win32';
 
+/** Errors Windows gives while another handle has the target open (a reader, a virus scanner): they pass. */
+const BUSY = new Set(['EPERM', 'EACCES', 'EBUSY']);
+
+/**
+ * Renames `from` to `to`, retrying for up to about two seconds while the target is busy. On Windows a
+ * rename over a file another process is reading fails for a moment; elsewhere these errors are final.
+ */
+export async function renameWhenFree(
+  from: string,
+  to: string,
+  { move = rename, retries = isPosix ? 0 : 20, delayMs = 100 }: { move?: (a: string, b: string) => Promise<void>; retries?: number; delayMs?: number } = {},
+): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await move(from, to);
+    } catch (err) {
+      if (attempt >= retries || !BUSY.has((err as NodeJS.ErrnoException).code ?? '')) throw err;
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+}
+
 /** A JSON file readable by the current user only: atomic writes, a cross-process lock. */
 export interface PrivateJsonFileOptions {
   /** Make an existing parent directory private too (true for the credentials directory). */
@@ -102,7 +124,7 @@ export class PrivateJsonFile<T> {
     const tmp = `${this.file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
     try {
       await writeFile(tmp, `${JSON.stringify(value, null, 2)}\n`, { mode: PRIVATE_FILE, flag: 'wx' });
-      await rename(tmp, this.file);
+      await renameWhenFree(tmp, this.file);
     } catch (err) {
       await rm(tmp, { force: true });
       throw err;

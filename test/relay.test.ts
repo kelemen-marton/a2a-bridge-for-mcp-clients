@@ -178,7 +178,8 @@ describe('plain MCP mode: relay end to end', () => {
     server = await startRelayServer();
     dir = await mkdtemp(join(tmpdir(), 'a2a-relay-'));
     config = loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: dir, A2A_BRIDGE_USER_SITES: join(dir, 'user-sites.json') });
-    const profiles = parseProfiles({ agents: { relay: { mcpTools: { url: server.url }, mcpMode: 'plain', auth: { type: 'none' } } } });
+    // apps "never": the fixture's view would add a question of its own after signing in (see apps.test.ts).
+    const profiles = parseProfiles({ agents: { relay: { mcpTools: { url: server.url }, mcpMode: 'plain', auth: { type: 'none' }, relay: { apps: 'never' } } } });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     client = new Client({ name: 'relay-test', version: '0' });
     client.setNotificationHandler(LoggingMessageNotificationSchema, (n) => void logs.push(n.params));

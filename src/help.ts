@@ -48,6 +48,7 @@ const table = (rows: ReadonlyArray<[string, string]>, indent = '  '): string => 
 export function helpText(config?: Config): string {
   const commands: Array<[string, string]> = [
     ['[serve]', 'run the MCP server on stdio (what MCP clients start)'],
+    ['init', 'write a starter profile file (the Rovo agent and the terminal clients list); never overwrites one'],
     ['agents', 'list the configured agents and their sites'],
     ['login [agent] [--site <host>]', 'sign in ahead of time; --site adds or renews a site'],
     ['logout [agent] [--site <host>]', 'forget saved sign-ins (all of the agent\'s sites without --site)'],

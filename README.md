@@ -183,7 +183,7 @@ A2A has no core field for choosing a skill yet ([a2aproject/A2A#1989](https://gi
 
 ## Agent profiles
 
-Profiles live in `~/.config/a2a-bridge-for-mcp-clients/agents.json`. Use `A2A_BRIDGE_PROFILES` to point elsewhere.
+Profiles live in `~/.config/a2a-bridge-for-mcp-clients/agents.json`. Use `A2A_BRIDGE_PROFILES` to point elsewhere. Without the file, only the built-in Rovo agent is loaded (the bridge says so in its log). The bridge never writes this file on its own: `a2a-bridge init` writes a starter one with the Rovo agent and the `terminalClients` list, and it never overwrites an existing file.
 `a2a-bridge agents` lists what's configured.
 
 ```json

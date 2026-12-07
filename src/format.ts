@@ -205,7 +205,7 @@ export function formatError(err: unknown, ctx: ErrorContext = {}): string {
   const message = err instanceof Error ? err.message : String(err);
   const who = ctx.agent ? `agent "${ctx.agent}"` : 'the agent';
   const Who = who[0]!.toUpperCase() + who.slice(1);
-  const cmd = ctx.command ?? 'a2a-bridge';
+  const cmd = ctx.command ?? 'ptc';
   const target = `${ctx.agent ? ` ${ctx.agent}` : ''}${ctx.site ? ` --site ${ctx.site}` : ''}`;
   if (err instanceof Error && err.name === 'BindingChangedError') {
     return `${message}\n\nTo accept the change, run \`${cmd} login${target}\`.`;
@@ -218,7 +218,7 @@ export function formatError(err: unknown, ctx: ErrorContext = {}): string {
   }
   if (err instanceof HttpError && err.status === 401) {
     if (ctx.authType === 'header') {
-      return `${message}\n\n${Who} rejected the API key. Check the A2A_BRIDGE_SECRET_* variable named in its profile.`;
+      return `${message}\n\n${Who} rejected the API key. Check the secret variable (PTC_SECRET_*) named in its profile.`;
     }
     if (ctx.authType === 'none') {
       return `${message}\n\n${Who} requires authentication; add an \`auth\` section to its profile.`;

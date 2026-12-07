@@ -20,8 +20,8 @@ describe('MCP server', () => {
   it('identifies itself with a machine name and a display title', async () => {
     const client = await connectClient();
     const info = client.getServerVersion();
-    assert.equal(info?.name, 'a2a-bridge-for-mcp-clients');
-    assert.equal(info?.title, 'A2A Bridge for MCP Clients');
+    assert.equal(info?.name, 'pro-tool-call');
+    assert.equal(info?.title, 'Pro-Tool-Call');
     assert.match(info?.version ?? '', /^\d+\.\d+\.\d+$/);
     assert.match(info?.icons?.[0]?.src ?? '', /^data:image\/svg\+xml;base64,/);
     assert.match(client.getInstructions() ?? '', /Available agents:\n- rovo \(default\)/);
@@ -63,17 +63,18 @@ describe('MCP server', () => {
     assert.deepEqual(TOOLS.map((t) => t.name), tools.map((t) => t.name));
     const help = helpText(loadConfig({ XDG_CONFIG_HOME: '/cfg' }));
     for (const tool of tools) assert.match(help, new RegExp(`^  ${tool.name}\\(`, 'm'));
-    assert.match(help, /^Usage: a2a-bridge <command> \[options\]$/m);
+    assert.match(help, /^Usage: ptc <command> \[options\]$/m);
     assert.match(help, /login \[agent\] \[--site <host>\]/);
-    assert.ok(help.includes(join('/cfg', 'a2a-bridge-for-mcp-clients', 'agents.json')));
+    assert.ok(help.includes(join('/cfg', 'pro-tool-call', 'agents.json')));
     await client.close();
   });
 
   it('lists every configuration variable in server.json for the MCP Registry', async () => {
     const { readFile } = await import('node:fs/promises');
-    // Variables are read in config.ts, and in activation.ts for the environment.
+    // Variables are read in config.ts, and in activation.ts for the environment, as setting(env, '<name>') (or positiveInt, flag): PTC_<name>.
     const config = (await Promise.all(['config', 'activation'].map((f) => readFile(new URL(`../src/${f}.ts`, import.meta.url), 'utf8')))).join('\n');
-    const fromCode = [...new Set(config.match(/A2A_BRIDGE_[A-Z_]+[A-Z]/g))].sort();
+    const fromCode = [...new Set([...config.matchAll(/(?:setting|positiveInt|flag)\(env, '([A-Z_]+)'/g)].map((m) => `PTC_${m[1]}`))].sort();
+    assert.ok(fromCode.length >= 10, fromCode.join(', '));
     const server = JSON.parse(await readFile(new URL('../server.json', import.meta.url), 'utf8')) as {
       packages: Array<{ environmentVariables: Array<{ name: string }> }>;
     };

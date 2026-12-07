@@ -22,21 +22,22 @@ export const TOOLS: ReadonlyArray<{ name: string; params: string; summary: strin
 ];
 
 const ENV: ReadonlyArray<[string, string]> = [
-  ['A2A_BRIDGE_PROFILES', 'profile file (default: <config dir>/agents.json; missing = Rovo only)'],
-  ['A2A_BRIDGE_CREDENTIALS_DIR', 'saved sign-ins (default: <config dir>/credentials)'],
-  ['A2A_BRIDGE_USER_SITES', 'sites added by the user (default: <config dir>/user-sites.json)'],
-  ['A2A_BRIDGE_ENABLED', 'false loads no agents (default: true)'],
-  ['A2A_BRIDGE_ENV', 'the profile environment to load (default: default, else every agent)'],
-  ['A2A_BRIDGE_CALLBACK_PORT', 'OAuth loopback port (default: 33418)'],
-  ['A2A_BRIDGE_ASK_TIMEOUT_MS', 'how long ask_agent waits (default: 180000)'],
-  ['A2A_BRIDGE_REQUEST_TIMEOUT_MS', 'per HTTP request (default: 120000)'],
-  ['A2A_BRIDGE_LOGIN_TIMEOUT_MS', 'browser sign-in (default: 300000)'],
-  ['A2A_BRIDGE_CARD_TTL_MS', 'how long an agent card is reused (default: 3600000)'],
-  ['A2A_BRIDGE_SESSIONS_FILE', 'saved conversations (default: <credentials dir>/_sessions.json)'],
-  ['A2A_BRIDGE_SESSION_TITLES', 'save the first 80 characters of each conversation as its title; 0 turns it off (default: on)'],
-  ['A2A_BRIDGE_LOG_PAYLOADS', 'log every request sent to an agent, without credentials, to stderr (default: off)'],
-  ['A2A_BRIDGE_SECRET_*', 'secrets named by profiles (clientSecretEnv, valueEnv)'],
+  ['PTC_PROFILES', 'profile file (default: <config dir>/agents.json; missing = Rovo only)'],
+  ['PTC_CREDENTIALS_DIR', 'saved sign-ins (default: <config dir>/credentials)'],
+  ['PTC_USER_SITES', 'sites added by the user (default: <config dir>/user-sites.json)'],
+  ['PTC_ENABLED', 'false loads no agents (default: true)'],
+  ['PTC_ENV', 'the profile environment to load (default: default, else every agent)'],
+  ['PTC_CALLBACK_PORT', 'OAuth loopback port (default: 33418)'],
+  ['PTC_ASK_TIMEOUT_MS', 'how long ask_agent waits (default: 180000)'],
+  ['PTC_REQUEST_TIMEOUT_MS', 'per HTTP request (default: 120000)'],
+  ['PTC_LOGIN_TIMEOUT_MS', 'browser sign-in (default: 300000)'],
+  ['PTC_CARD_TTL_MS', 'how long an agent card is reused (default: 3600000)'],
+  ['PTC_SESSIONS_FILE', 'saved conversations (default: <credentials dir>/_sessions.json)'],
+  ['PTC_SESSION_TITLES', 'save the first 80 characters of each conversation as its title; 0 turns it off (default: on)'],
+  ['PTC_LOG_PAYLOADS', 'log every request sent to an agent, without credentials, to stderr (default: off)'],
+  ['PTC_SECRET_*', 'secrets named by profiles (clientSecretEnv, valueEnv)'],
   ['XDG_CONFIG_HOME', 'base of the config dir (default: ~/.config)'],
+  ['A2A_BRIDGE_*', 'the names before the rename; each is read when its PTC_ variable is not set'],
 ];
 
 const table = (rows: ReadonlyArray<[string, string]>, indent = '  '): string => {

@@ -16,7 +16,7 @@ import { existsSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { addSavedSites, connect, type Bridge } from './bridge.ts';
-import { credentialsFile, loadConfig, type Config } from './config.ts';
+import { APP_DIR_NAME, configDir, credentialsFile, LEGACY_APP_DIR_NAME, loadConfig, type Config } from './config.ts';
 import { formatError } from './format.ts';
 import { signInPrompt } from './oauth.ts';
 import { helpText } from './help.ts';
@@ -171,6 +171,10 @@ async function main(argv: string[]): Promise<void> {
       const activation = activate(profiles);
       for (const warning of activation.warnings) log(`Environment ${activation.environment}: ${warning}`);
       if (activation.disabled) log(`No agents are loaded: ${activation.disabled}`);
+      const dir = configDir();
+      if (dir.endsWith(LEGACY_APP_DIR_NAME)) {
+        log(`Using the config folder from before the rename, ${dir}; rename it to ${APP_DIR_NAME} (in the same parent folder) when convenient.`);
+      }
       if (!existsSync(config.profilesFile)) log(`No profile file at ${config.profilesFile}, so only the built-in Rovo agent is loaded; "${CLI_NAME} init" writes a starter file to edit.`);
       const activationNote = describeActivation(activation, profiles);
       await createServer(config, activation.profiles, activationNote ? { activationNote } : {}).connect(new StdioServerTransport());

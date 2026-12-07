@@ -1,8 +1,28 @@
 /** Runtime configuration from environment variables; every value has a working default. */
+import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
-export const APP_DIR_NAME = 'a2a-bridge-for-mcp-clients';
+export const APP_DIR_NAME = 'pro-tool-call';
+/** The config directory's name before the rename; still used while the new one doesn't exist. */
+export const LEGACY_APP_DIR_NAME = 'a2a-bridge-for-mcp-clients';
+
+/** Prefix of every setting's environment variable: `PTC_CALLBACK_PORT`, `PTC_SECRET_…`. */
+export const ENV_PREFIX = 'PTC_';
+/** The prefix before the rename (`A2A_BRIDGE_CALLBACK_PORT`), still read when the new variable isn't set. */
+export const LEGACY_ENV_PREFIX = 'A2A_BRIDGE_';
+
+/**
+ * A setting from the environment: `PTC_<name>`, else `A2A_BRIDGE_<name>`. An empty variable counts as unset.
+ * `variable` names the one that was read (or the new name when neither is set), for error messages.
+ */
+export function setting(env: NodeJS.ProcessEnv, name: string): { value: string | undefined; variable: string } {
+  for (const variable of [`${ENV_PREFIX}${name}`, `${LEGACY_ENV_PREFIX}${name}`]) {
+    const value = env[variable];
+    if (value !== undefined && value !== '') return { value, variable };
+  }
+  return { value: undefined, variable: `${ENV_PREFIX}${name}` };
+}
 
 export interface Config {
   /** JSON file with agent profiles; missing file means "Rovo only". */
@@ -28,44 +48,52 @@ export interface Config {
 }
 
 function positiveInt(env: NodeJS.ProcessEnv, name: string, fallback: number, max = Number.MAX_SAFE_INTEGER): number {
-  const raw = env[name];
-  if (raw === undefined || raw === '') return fallback;
+  const { value: raw, variable } = setting(env, name);
+  if (raw === undefined) return fallback;
   const value = Number(raw);
   if (!Number.isInteger(value) || value <= 0 || value > max) {
-    throw new Error(`${name} must be a positive integer${max < Number.MAX_SAFE_INTEGER ? ` <= ${max}` : ''}, got "${raw}"`);
+    throw new Error(`${variable} must be a positive integer${max < Number.MAX_SAFE_INTEGER ? ` <= ${max}` : ''}, got "${raw}"`);
   }
   return value;
 }
 
 function flag(env: NodeJS.ProcessEnv, name: string, fallback = false): boolean {
-  const raw = (env[name] ?? '').trim().toLowerCase();
+  const { value: given, variable } = setting(env, name);
+  const raw = (given ?? '').trim().toLowerCase();
   if (raw === '') return fallback;
   if (raw === '0' || raw === 'false' || raw === 'no' || raw === 'off') return false;
   if (raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on') return true;
-  throw new Error(`${name} must be 1/true/yes/on or 0/false/no/off, got "${env[name]}"`);
+  throw new Error(`${variable} must be 1/true/yes/on or 0/false/no/off, got "${given}"`);
 }
 
-export function configDir(env: NodeJS.ProcessEnv = process.env): string {
-  return join(env['XDG_CONFIG_HOME'] || join(homedir(), '.config'), APP_DIR_NAME);
+/**
+ * `<XDG_CONFIG_HOME or ~/.config>/pro-tool-call`. Until that directory exists, the one from before the rename
+ * (`a2a-bridge-for-mcp-clients`) is used if it does, so an upgrade keeps the profile file and the saved sign-ins.
+ */
+export function configDir(env: NodeJS.ProcessEnv = process.env, exists: (path: string) => boolean = existsSync): string {
+  const base = env['XDG_CONFIG_HOME'] || join(homedir(), '.config');
+  const dir = join(base, APP_DIR_NAME);
+  const legacy = join(base, LEGACY_APP_DIR_NAME);
+  return !exists(dir) && exists(legacy) ? legacy : dir;
 }
 
-export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
-  const dir = configDir(env);
-  const credentialsDir = env['A2A_BRIDGE_CREDENTIALS_DIR'] || join(dir, 'credentials');
+export function loadConfig(env: NodeJS.ProcessEnv = process.env, exists: (path: string) => boolean = existsSync): Config {
+  const dir = configDir(env, exists);
+  const credentialsDir = setting(env, 'CREDENTIALS_DIR').value || join(dir, 'credentials');
   return {
-    profilesFile: env['A2A_BRIDGE_PROFILES'] || join(dir, 'agents.json'),
+    profilesFile: setting(env, 'PROFILES').value || join(dir, 'agents.json'),
     credentialsDir,
-    callbackPort: positiveInt(env, 'A2A_BRIDGE_CALLBACK_PORT', 33418, 65535),
-    askTimeoutMs: positiveInt(env, 'A2A_BRIDGE_ASK_TIMEOUT_MS', 180_000),
-    requestTimeoutMs: positiveInt(env, 'A2A_BRIDGE_REQUEST_TIMEOUT_MS', 120_000),
-    loginTimeoutMs: positiveInt(env, 'A2A_BRIDGE_LOGIN_TIMEOUT_MS', 300_000),
-    cardTtlMs: positiveInt(env, 'A2A_BRIDGE_CARD_TTL_MS', 3_600_000),
+    callbackPort: positiveInt(env, 'CALLBACK_PORT', 33418, 65535),
+    askTimeoutMs: positiveInt(env, 'ASK_TIMEOUT_MS', 180_000),
+    requestTimeoutMs: positiveInt(env, 'REQUEST_TIMEOUT_MS', 120_000),
+    loginTimeoutMs: positiveInt(env, 'LOGIN_TIMEOUT_MS', 300_000),
+    cardTtlMs: positiveInt(env, 'CARD_TTL_MS', 3_600_000),
     // In the private credentials directory; `_` keeps it apart from agent names.
-    sessionsFile: env['A2A_BRIDGE_SESSIONS_FILE'] || join(credentialsDir, '_sessions.json'),
-    logPayloads: flag(env, 'A2A_BRIDGE_LOG_PAYLOADS'),
-    sessionTitles: flag(env, 'A2A_BRIDGE_SESSION_TITLES', true),
+    sessionsFile: setting(env, 'SESSIONS_FILE').value || join(credentialsDir, '_sessions.json'),
+    logPayloads: flag(env, 'LOG_PAYLOADS'),
+    sessionTitles: flag(env, 'SESSION_TITLES', true),
     // Next to the default profile, never next to a profile file an administrator may share.
-    userSitesFile: env['A2A_BRIDGE_USER_SITES'] || join(dir, 'user-sites.json'),
+    userSitesFile: setting(env, 'USER_SITES').value || join(dir, 'user-sites.json'),
   };
 }
 

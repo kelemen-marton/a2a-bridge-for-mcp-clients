@@ -24,6 +24,7 @@ import { fillEndpoint, sampleEndpoint, type SiteIdentityHook } from './sites.ts'
 import { oneLine } from './text.ts';
 
 /** The URI of the MCP tools binding extension: an RFC 4151 tag, an identifier rather than a link. */
+/** Agents declare this URI in their cards, so it keeps the project's old name for good. */
 export const MCP_TOOLS_EXTENSION = 'tag:kelemen-marton.github.io,2026:a2a-bridge-for-mcp-clients/mcp-tools-binding/v1';
 
 /** How long one static card probe may take. */

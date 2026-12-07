@@ -33,7 +33,7 @@ describe('dynamic client registration', () => {
         },
       });
       await assert.rejects(session.login(), /stop before the browser/);
-      assert.equal(registration?.['client_name'], 'A2A Bridge for MCP Clients');
+      assert.equal(registration?.['client_name'], 'Pro-Tool-Call');
       assert.equal(registration?.['token_endpoint_auth_method'], 'none');
       assert.deepEqual(registration?.['grant_types'], ['authorization_code', 'refresh_token']);
       assert.equal(registration?.['scope'], 'read:me offline_access');

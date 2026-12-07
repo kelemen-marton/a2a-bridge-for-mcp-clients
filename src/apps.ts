@@ -21,7 +21,10 @@ import { trustedOrigins, type AgentProfile } from './profiles.ts';
 
 export const APPS_EXTENSION = 'io.modelcontextprotocol/ui';
 export const APP_MIME_TYPE = 'text/html;profile=mcp-app';
-/** Where the bridge's views live: `ui://a2a-bridge/<agent>/<the server's ui:// URI>`. */
+/**
+ * Where the bridge's views live: `ui://a2a-bridge/<agent>/<the server's ui:// URI>`. The `a2a-bridge` name is kept
+ * from before the rename, like the `a2a-bridge://` resource scheme: clients may have kept these URIs.
+ */
 export const VIEW_PREFIX = 'ui://a2a-bridge/';
 /** A view's HTML at most. */
 export const MAX_VIEW_BYTES = 4 * 1024 * 1024;

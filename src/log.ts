@@ -7,6 +7,6 @@ import { currentTrace } from './trace.ts';
  */
 export function log(...args: unknown[]): void {
   const trace = currentTrace();
-  const prefix = trace ? `[a2a-bridge ${trace.traceId.slice(0, 8)}]` : '[a2a-bridge]';
+  const prefix = trace ? `[ptc ${trace.traceId.slice(0, 8)}]` : '[ptc]';
   console.error(prefix, ...args.map((a) => (typeof a === 'string' ? cleanText(a) : a)));
 }

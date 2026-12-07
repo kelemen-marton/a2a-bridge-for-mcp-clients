@@ -128,7 +128,7 @@ describe('passing a site’s requests on', () => {
     await first;
     const sent = r.sent[0]!.params;
     assert.equal(sent['includeContext'], 'none');
-    assert.match(sent['systemPrompt'] as string, /^This request comes from agent mon, site eu, through the A2A bridge\..*\n\nBe brief\.$/s);
+    assert.match(sent['systemPrompt'] as string, /^This request comes from agent mon, site eu, through Pro-Tool-Call\..*\n\nBe brief\.$/s);
     await assert.rejects(relay.sample({ ...params, tools: [{ name: 't', inputSchema: { type: 'object' } }] }, new AbortController().signal), /does not support tools/);
   });
 });
@@ -222,7 +222,7 @@ describe('plain MCP mode: elicitation and sampling end to end', () => {
     assert.equal(result.isError, undefined, text);
     assert.match(text, /"text":"Short\."/);
     assert.equal(sampled[0]!.includeContext, 'none');
-    assert.match(sampled[0]!.systemPrompt!, /^This request comes from agent relay, through the A2A bridge\./);
+    assert.match(sampled[0]!.systemPrompt!, /^This request comes from agent relay, through Pro-Tool-Call\./);
   });
 
   it('tells a site of an agent that doesn’t opt in that sampling isn’t supported', async () => {

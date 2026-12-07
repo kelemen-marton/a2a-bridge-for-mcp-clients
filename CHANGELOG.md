@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Renamed to **Pro-Tool-Call**: the npm package is `pro-tool-call`, with the commands `pro-tool-call` and `ptc`, and the MCP Registry entry is `io.github.kelemen-marton/pro-tool-call`. Nothing breaks on upgrade:
+  - `a2a-bridge-for-mcp-clients` becomes a thin, deprecated package that runs `pro-tool-call` and keeps the `a2a-bridge` command;
+  - environment variables are `PTC_*`, and each `A2A_BRIDGE_*` one is still read when its `PTC_*` one isn't set; secrets may be named `PTC_SECRET_*` or `A2A_BRIDGE_SECRET_*`;
+  - the config folder is `~/.config/pro-tool-call`, and `~/.config/a2a-bridge-for-mcp-clients` is used while the new one doesn't exist (the log says so);
+  - tool names, the `a2a-bridge://` and `ui://a2a-bridge/` URIs, the MCP tools binding extension URI and the callback port are unchanged.
+- The README leads with what sets the project apart: many sites per server, A2A and plain MCP behind one connection, and local, safe defaults.
+
 ## [0.5.0] - 2026-12-07
 
 ### Added

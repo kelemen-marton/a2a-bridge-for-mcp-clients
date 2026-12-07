@@ -117,7 +117,7 @@ describe('formatError', () => {
 
   it('gives API-key and unauthenticated agents fitting 401 advice', () => {
     const err = new HttpError('https://a2a', 401, '');
-    assert.match(formatError(err, { agent: 'keyed', authType: 'header' }), /Agent "keyed" rejected the API key\. Check the A2A_BRIDGE_SECRET_/);
+    assert.match(formatError(err, { agent: 'keyed', authType: 'header' }), /Agent "keyed" rejected the API key\. Check the secret variable \(PTC_SECRET_\*\)/);
     assert.match(formatError(err, { agent: 'open', authType: 'none' }), /Agent "open" requires authentication/);
     assert.doesNotMatch(formatError(err, { agent: 'keyed', authType: 'header' }), /login/);
   });
@@ -131,10 +131,10 @@ describe('loadConfig', () => {
   it('has working defaults', () => {
     const config = loadConfig({ HOME: '/home/u', XDG_CONFIG_HOME: '/cfg' });
     // join(): the expected paths use the platform's separator (\\ on Windows).
-    assert.equal(config.profilesFile, join('/cfg', 'a2a-bridge-for-mcp-clients', 'agents.json'));
-    assert.equal(config.credentialsDir, join('/cfg', 'a2a-bridge-for-mcp-clients', 'credentials'));
+    assert.equal(config.profilesFile, join('/cfg', 'pro-tool-call', 'agents.json'));
+    assert.equal(config.credentialsDir, join('/cfg', 'pro-tool-call', 'credentials'));
     assert.equal(config.callbackPort, 33418);
-    assert.equal(credentialsFile(config, 'rovo'), join('/cfg', 'a2a-bridge-for-mcp-clients', 'credentials', 'rovo.json'));
+    assert.equal(credentialsFile(config, 'rovo'), join('/cfg', 'pro-tool-call', 'credentials', 'rovo.json'));
   });
 
   it('reads overrides and validates numbers', () => {

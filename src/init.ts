@@ -1,5 +1,5 @@
 /**
- * `a2a-bridge init`: writes a starter profile file, which the user then edits. The bridge never writes the
+ * `ptc init`: writes a starter profile file, which the user then edits. The bridge never writes the
  * profile file on its own (an administrator may ship it, and without one the built-in Rovo agent is used),
  * so this is the one way it is created for the user, and only when they ask and no file is there yet.
  */

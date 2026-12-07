@@ -12,7 +12,7 @@ import { after, before, describe, it, mock } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { ElicitRequestSchema, type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js';
-import { APP_MIME_TYPE, APPS_EXTENSION, appsSetting, bridgedView, clientRendersApps, DEFAULT_TERMINAL_CLIENTS, forwardsApps, isTerminalClient, userDecidesApps, parseViewUri, toolUi, viewScript, viewUri, withViewScript } from '../src/apps.ts';
+import { APP_MIME_TYPE, APPS_EXTENSION, appsSetting, bridgedView, clientRendersApps, forwardsApps, isTerminalClient, userDecidesApps, parseViewUri, toolUi, viewScript, viewUri, withViewScript } from '../src/apps.ts';
 import { loadConfig } from '../src/config.ts';
 import { planTools } from '../src/plain.ts';
 import { parseProfiles } from '../src/profiles.ts';
@@ -24,6 +24,9 @@ before(() => {
 });
 
 const RENDERS = { extensions: { [APPS_EXTENSION]: { mimeTypes: [APP_MIME_TYPE] } } };
+
+/** The README's list to start from, as an admin would copy it into the profile file. */
+const TERMINALS = ['claude-code', 'codex', 'gemini-cli', 'qwen-code', 'opencode', 'crush', 'aider', 'cursor-agent'];
 
 describe('MCP Apps: the parts', () => {
   it('knows a client renders views only when it declares the extension with the MCP Apps type', () => {
@@ -37,21 +40,21 @@ describe('MCP Apps: the parts', () => {
     assert.equal(clientRendersApps({}, 'MCP Apps Host', true), true);
     assert.equal(clientRendersApps(undefined, 'some-host', true), true);
     assert.equal(clientRendersApps({}, 'MCP Apps Host'), false, 'not without "always"');
-    for (const name of ['claude-code', 'codex-mcp-client', 'gemini-cli-mcp-client', 'opencode', 'Qwen-Code']) assert.equal(clientRendersApps({}, name, true), false, name);
+    for (const name of ['claude-code', 'codex-mcp-client', 'gemini-cli-mcp-client', 'opencode', 'Qwen-Code']) assert.equal(clientRendersApps({}, name, true, TERMINALS), false, name);
     assert.equal(clientRendersApps({}, undefined, true), false, 'a client without a name');
     // A client that declares extensions has said what it renders, "always" or not.
     assert.equal(clientRendersApps({ extensions: {} } as never, 'some-host', true), false);
     assert.equal(clientRendersApps({ extensions: { [APPS_EXTENSION]: { mimeTypes: ['text/html'] } } } as never, 'some-host', true), false);
-    assert.equal(clientRendersApps(RENDERS as never, 'claude-code', true), true, 'a declaration wins over the name');
+    assert.equal(clientRendersApps(RENDERS as never, 'claude-code', true, TERMINALS), true, 'a declaration wins over the name');
   });
 
-  it('takes the terminal clients from the profile file, replacing the starting list', () => {
-    assert.ok(DEFAULT_TERMINAL_CLIENTS.includes('claude-code'));
-    assert.equal(isTerminalClient('Claude-Code'), true, 'case ignored');
+  it('takes the terminal clients only from the profile file', () => {
+    assert.equal(isTerminalClient('Claude-Code', TERMINALS), true, 'case ignored');
     assert.equal(isTerminalClient('new-agent-cli', ['New-Agent']), true, 'part of the name');
-    assert.equal(isTerminalClient('claude-code', ['new-agent']), false, 'the list replaces the starting one');
+    assert.equal(isTerminalClient('claude-code', ['new-agent']), false, 'only what the list names');
+    assert.equal(isTerminalClient('claude-code'), false, 'no list, no terminal clients: the bridge keeps none of its own');
     assert.equal(clientRendersApps({}, 'new-agent-cli', true, ['new-agent']), false);
-    assert.equal(clientRendersApps({}, 'claude-code', true, []), true, 'an empty list turns the check off');
+    assert.equal(clientRendersApps({}, 'claude-code', true), true, 'without a list, "always" reaches every client that says nothing');
     const file = (terminalClients?: unknown) => ({ agents: { a: { mcpTools: { url: 'https://example.com/mcp' }, mcpMode: 'plain', auth: { type: 'none' } } }, ...(terminalClients ? { terminalClients } : {}) });
     assert.deepEqual(parseProfiles(file([' new-agent '])).terminalClients, ['new-agent']);
     assert.equal(parseProfiles(file()).terminalClients, undefined);
@@ -216,7 +219,7 @@ describe('MCP Apps: end to end', () => {
     renders: boolean,
     apps?: 'always' | 'if-declared' | 'never',
     name = 'apps-test',
-    { keepAnswers = false, terminalClients }: { keepAnswers?: boolean; terminalClients?: string[] } = {},
+    { keepAnswers = false, terminalClients = TERMINALS }: { keepAnswers?: boolean; terminalClients?: string[] | null } = {},
   ): Promise<void> {
     await client?.close();
     // A fresh credentials directory, so an answer still being saved by the last session lands elsewhere.
@@ -373,7 +376,7 @@ describe('MCP Apps: end to end', () => {
     const cases: Array<[string, boolean, 'always' | 'never' | undefined, string, string[]?]> = [
       ['the client declares views: it gets them anyway', true, undefined, 'apps-test'],
       ['a terminal client never gets them', false, undefined, 'claude-code'],
-      ['a terminal client the profile file names', false, undefined, 'MCP Apps Host', ['apps host']],
+      ['a terminal client the profile file names', false, undefined, 'MCP Apps Host', [...TERMINALS, 'apps host']],
       ['"always" in the profile', false, 'always', 'MCP Apps Host'],
       ['"never" in the profile', false, 'never', 'MCP Apps Host'],
     ];
@@ -385,6 +388,15 @@ describe('MCP Apps: end to end', () => {
     }
   });
 
+  it('without terminalClients in the profile file, treats a terminal client like any other', async () => {
+    viewsAnswer = 'decline';
+    await open(false, undefined, 'claude-code', { terminalClients: null });
+    await saved('if-declared');
+    assert.equal(viewQuestions.length, 2, 'asked, since nothing says it runs in a terminal');
+    await open(false, 'always', 'claude-code', { terminalClients: null });
+    assert.ok((await tools()).get('one__chart')?._meta);
+  });
+
   it('with "always", forwards views to a client that does not declare them, but not to a terminal client', async () => {
     await open(false, 'always', 'MCP Apps Host');
     let listed = await tools();
@@ -393,8 +405,8 @@ describe('MCP Apps: end to end', () => {
     const view = await client.readResource({ uri: 'ui://a2a-bridge/multi/ui://notes/chart.html' });
     assert.match((view.contents[0] as { text: string }).text, /var PREFIX = "multi__"/);
 
-    for (const [name, terminalClients] of [['claude-code', undefined], ['MCP Apps Host', ['apps host']]] as const) {
-      await open(false, 'always', name, terminalClients ? { terminalClients: [...terminalClients] } : {});
+    for (const [name, terminalClients] of [['claude-code', TERMINALS], ['MCP Apps Host', ['apps host']]] as const) {
+      await open(false, 'always', name, { terminalClients: [...terminalClients] });
       listed = await tools();
       assert.equal(listed.get('one__chart')?._meta, undefined, name);
       assert.ok(!listed.has('chart-data'));

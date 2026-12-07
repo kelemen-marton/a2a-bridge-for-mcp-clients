@@ -527,6 +527,9 @@ export function createServer(
   // When views are forwarded, the tools list keeps them to their own agent's tools: the SDK installs its
   // tools/list handler with the first tool, so that handler is wrapped as it is installed.
   if (plainProfiles.some(forwardsApps)) {
+    if (!profiles.terminalClients) {
+      log('the profile file sets no terminalClients, so no client counts as a terminal client: with relay.apps "always", every client that does not declare MCP Apps gets views; see the README for a list to start from');
+    }
     const install = server.server.setRequestHandler.bind(server.server);
     server.server.setRequestHandler = ((schema: unknown, handler: (...args: unknown[]) => unknown) =>
       install(

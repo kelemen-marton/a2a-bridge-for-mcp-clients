@@ -433,7 +433,8 @@ const FileSchema = z
     environments: z.record(z.string(), z.string().max(2000)).optional(),
     /**
      * MCP clients that run in a terminal and render no MCP Apps views, matched (case-insensitively, as a
-     * part of the name) against the client's `clientInfo.name`. Replaces the bridge's starting list.
+     * part of the name) against the client's `clientInfo.name`. Kept only here: without it, no client counts
+     * as one (see the README for a list to start from).
      */
     terminalClients: z.array(z.string().trim().min(1).max(100)).max(200).optional(),
   })

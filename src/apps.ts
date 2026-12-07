@@ -38,27 +38,23 @@ export interface ToolUi {
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 /**
- * The terminal clients the bridge starts with, when the profile file sets no `terminalClients`: parts of
- * the `clientInfo.name` of Claude Code, Codex, Gemini CLI, Qwen Code, opencode, Crush, Aider and Cursor's
- * CLI agent. They render no views, so `"always"` doesn't send them any.
+ * Whether a client is a terminal client, which renders no views: its name contains one of the entries of
+ * the profile file's `terminalClients` (case ignored). The list is kept only there; without it, no client is one.
  */
-export const DEFAULT_TERMINAL_CLIENTS: readonly string[] = ['claude-code', 'codex', 'gemini-cli', 'qwen-code', 'opencode', 'crush', 'aider', 'cursor-agent'];
-
-/** Whether a client is a terminal client: its name contains one of the list's entries (case ignored). */
-export const isTerminalClient = (clientName: string, terminalClients: readonly string[] = DEFAULT_TERMINAL_CLIENTS): boolean =>
+export const isTerminalClient = (clientName: string, terminalClients: readonly string[] = []): boolean =>
   terminalClients.some((part) => clientName.toLowerCase().includes(part.toLowerCase()));
 
 /**
  * Whether the MCP client renders views. A client that declares the extension says so with the MCP Apps
  * HTML type, and one that declares other extensions but not this one doesn't render them. Some hosts
  * render views without declaring anything: with `always` those get views too, unless the client is a
- * terminal client.
+ * terminal client (`terminalClients`).
  */
 export function clientRendersApps(
   capabilities: ClientCapabilities | undefined,
   clientName?: string,
   always = false,
-  terminalClients: readonly string[] = DEFAULT_TERMINAL_CLIENTS,
+  terminalClients: readonly string[] = [],
 ): boolean {
   const extensions = (capabilities as { extensions?: unknown } | undefined)?.extensions;
   if (isObject(extensions)) {

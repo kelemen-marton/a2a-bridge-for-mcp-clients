@@ -17,7 +17,7 @@
  */
 import { ErrorCode, McpError, type ClientCapabilities, type ReadResourceResult, type Tool } from '@modelcontextprotocol/sdk/types.js';
 import { BRIDGE_SCHEME } from './bridged-uri.ts';
-import type { AgentProfile } from './profiles.ts';
+import { trustedOrigins, type AgentProfile } from './profiles.ts';
 
 export const APPS_EXTENSION = 'io.modelcontextprotocol/ui';
 export const APP_MIME_TYPE = 'text/html;profile=mcp-app';
@@ -226,4 +226,24 @@ export function bridgedView(agent: string, upstream: string, result: ReadResourc
       },
     ],
   };
+}
+
+/**
+ * Why an agent's views are held back, or undefined when they may be forwarded. A host passes a view's
+ * requests to the bridge like any other, so a view can read every forwarded resource and call its agent's
+ * tools on every site: views are forwarded only while no other agent forwards resources, and while every
+ * site the user added is on an origin the profile names. A profile's own `"always"` accepts both.
+ */
+export function viewsHeldBack(profile: AgentProfile, agents: Iterable<AgentProfile>): string | undefined {
+  if (profile.relay?.apps === 'always') return undefined;
+  const sharing = [...agents].filter((a) => a.name !== profile.name && a.mcpMode === 'plain' && a.relay?.resources === true).map((a) => a.name);
+  if (sharing.length) {
+    return `its views could read the resources of agent${sharing.length > 1 ? 's' : ''} ${sharing.join(', ')}, which forward${sharing.length > 1 ? '' : 's'} them`;
+  }
+  const trusted = trustedOrigins(profile);
+  const added = [...(profile.namedSites?.values() ?? [])].filter((site) => site.userAdded && site.url && !trusted.includes(new URL(site.url).origin)).map((site) => site.label);
+  if (added.length) {
+    return `its views could use its tools on every site, and site${added.length > 1 ? 's' : ''} ${added.join(', ')} ${added.length > 1 ? 'were' : 'was'} added on an origin the profile doesn't name`;
+  }
+  return undefined;
 }

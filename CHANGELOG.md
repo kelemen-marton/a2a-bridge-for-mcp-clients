@@ -70,6 +70,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Security
 
+- A client passes a view's requests to the bridge like the model's, so a view can read every forwarded resource and call its agent's tools on every site. An agent's views are now held back, with a log line, while another agent forwards resources or while it has a user-added site on an origin its profile doesn't name; `"relay": { "apps": "always" }` in its profile forwards them anyway.
 - Views can't take the bridge's tool names or another agent's: a server's own tool names listed again for its views never include `add_site`, `remove_site`, the A2A tools or a name with `__`, whatever registers first.
 - An added site takes its agent's header secret or OAuth client only on an origin the profile names (its URLs, its own sites, `allowedOrigins`); elsewhere it is refused when added and again before connecting.
 - An added site's URL must be plain ASCII and unchanged by the URL parser, so the confirmation can't show one host while the bridge connects to another. The confirmation names the server's host and the credential it gets. Site descriptions are one line of text.

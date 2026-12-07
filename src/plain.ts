@@ -30,7 +30,7 @@ import {
   type Tool,
 } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { appCalls, appsSetting, userDecidesApps, bridgedView, bridgedViewFile, clientRendersApps, forwardsApps, modelSees, SITE_META_KEY, toolUi, viewScript, viewUri, type ToolUi } from './apps.ts';
+import { appCalls, appsSetting, userDecidesApps, viewsHeldBack, bridgedView, bridgedViewFile, clientRendersApps, forwardsApps, modelSees, SITE_META_KEY, toolUi, viewScript, viewUri, type ToolUi } from './apps.ts';
 import type { Bridge } from './bridge.ts';
 import { bridgedUri } from './bridged-uri.ts';
 import type { Config } from './config.ts';
@@ -806,6 +806,8 @@ export interface PlainDeps {
   clientName?(): string | undefined;
   /** Clients that render no views, by part of their name (the profile file's `terminalClients`). */
   terminalClients?: readonly string[];
+  /** Every plain agent's profile, to tell whether views must be held back (see `viewsHeldBack`). */
+  agents?(): Iterable<AgentProfile>;
   /** A site's resources or prompts changed (forwarded with `relay`). */
   resourcesChanged?(): void;
   promptsChanged?(): void;
@@ -1023,9 +1025,20 @@ export class PlainAgent {
     return appsSetting(this.profile, this.#answer.views);
   }
 
-  /** Whether this agent's views are forwarded: the profile doesn't turn them off, and the client renders views (or may, with `"always"`). */
+  /**
+   * Whether this agent's views are forwarded: the profile doesn't turn them off, the client renders views
+   * (or may, with `"always"`), and nothing holds them back (see `viewsHeldBack`).
+   */
   get appsActive(): boolean {
-    return forwardsApps(this.profile) && clientRendersApps(this.#deps.clientCapabilities?.(), this.#deps.clientName?.(), this.appsSetting === 'always', this.#deps.terminalClients);
+    if (!forwardsApps(this.profile)) return false;
+    if (!clientRendersApps(this.#deps.clientCapabilities?.(), this.#deps.clientName?.(), this.appsSetting === 'always', this.#deps.terminalClients)) return false;
+    const heldBack = this.#viewsHeldBack();
+    if (heldBack) this.#note(`its views (MCP Apps) are not forwarded: ${heldBack}. "relay": { "apps": "always" } in its profile forwards them anyway`);
+    return !heldBack;
+  }
+
+  #viewsHeldBack(): string | undefined {
+    return viewsHeldBack(this.profile, this.#deps.agents?.() ?? []);
   }
 
   /** The tools a view of this agent may call: its forwarded tools and their names for views (none unless views are forwarded). */
@@ -1410,7 +1423,7 @@ export class PlainAgent {
    * not asked again.
    */
   #askForViews(): void {
-    if (!forwardsApps(this.profile) || !userDecidesApps(this.profile) || this.#answer.views || this.#viewsQuestion) return;
+    if (!forwardsApps(this.profile) || !userDecidesApps(this.profile) || this.#answer.views || this.#viewsQuestion || this.#viewsHeldBack()) return;
     const caps = this.#deps.clientCapabilities?.();
     const clientName = this.#deps.clientName?.();
     // Only where the answer changes something: not in clients that say what they render, nor in terminals.

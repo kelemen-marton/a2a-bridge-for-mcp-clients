@@ -13,7 +13,7 @@ All notable changes to this project are documented here. The format follows
   - environment variables are `PTC_*`, and each `A2A_BRIDGE_*` one is still read when its `PTC_*` one isn't set; secrets may be named `PTC_SECRET_*` or `A2A_BRIDGE_SECRET_*`;
   - the config folder is `~/.config/pro-tool-call`, and `~/.config/a2a-bridge-for-mcp-clients` is used while the new one doesn't exist (the log says so);
   - tool names, the `a2a-bridge://` and `ui://a2a-bridge/` URIs, the MCP tools binding extension URI and the callback port are unchanged.
-- A new icon, a `ptc` monogram: the t crossbar is the wire into a hub that fans out as the c (`assets/icon.svg`, `assets/icon.png`, and the icon the server reports).
+- A new icon, a `ptc` monogram in which the t crossbar is the wire into a hub that fans out as the c. It lives in the new `branding/` folder, which replaces `assets/`, with `make_icon.py`, which generates `icon.svg` and `icon.png`.
 - The README leads with what sets the project apart: many sites per server, A2A and plain MCP behind one connection, and local, safe defaults.
 
 ## [0.5.0] - 2026-12-07

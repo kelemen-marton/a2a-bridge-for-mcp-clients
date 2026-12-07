@@ -1,4 +1,4 @@
-<img src="assets/icon.svg" alt="" width="96" align="right">
+<img src="branding/icon.svg" alt="" width="96" align="right">
 
 # Pro-Tool-Call
 

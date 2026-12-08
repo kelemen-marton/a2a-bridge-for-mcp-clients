@@ -142,6 +142,25 @@ describe('router: activation', () => {
     assert.match(describeActivation(a, all)!, /^Environment: payments \(A2A_BRIDGE_ENV\)\. Other environments in the profile: default\./);
   });
 
+  it('loads every agent and site with PTC_ENV=all, even with a default environment', () => {
+    const all = profiles({ default: 'rovo', payments: 'tag:prod, other' });
+    for (const value of ['all', ' ALL ']) {
+      const a = activate(all, { PTC_ENV: value });
+      assert.deepEqual(loaded(a), { rovo: 'all', other: 'all', mon: 'stage,prod-us,prod-eu' });
+      assert.equal(a.profiles.defaultAgent, 'rovo');
+      assert.equal(a.environment, 'all');
+      assert.equal(a.disabled, undefined);
+      assert.match(describeActivation(a, all)!, /^Environment: all, every agent and site in the profile \(PTC_ENV\)\. Other environments in the profile: default, payments\./);
+    }
+    // Without environments, too; PTC_ENABLED=false still wins.
+    assert.deepEqual(loaded(activate(profiles(), { PTC_ENV: 'all' })), { rovo: 'all', other: 'all', mon: 'stage,prod-us,prod-eu' });
+    assert.equal(activate(all, { PTC_ENABLED: 'false', PTC_ENV: 'all' }).profiles.agents.size, 0);
+  });
+
+  it('refuses a profile that defines an environment named all', () => {
+    assert.throws(() => profiles({ all: 'rovo' }), /the environment name "all" is reserved: PTC_ENV=all loads every agent and site/);
+  });
+
   it('loads nothing when disabled, for an unknown environment, or an invalid switch', () => {
     const all = profiles({ default: 'rovo' });
     const off = activate(all, { A2A_BRIDGE_ENABLED: 'false', A2A_BRIDGE_ENV: 'default' });

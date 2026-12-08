@@ -26,7 +26,7 @@ const ENV: ReadonlyArray<[string, string]> = [
   ['PTC_CREDENTIALS_DIR', 'saved sign-ins (default: <config dir>/credentials)'],
   ['PTC_USER_SITES', 'sites added by the user (default: <config dir>/user-sites.json)'],
   ['PTC_ENABLED', 'false loads no agents (default: true)'],
-  ['PTC_ENV', 'the profile environment to load (default: default, else every agent)'],
+  ['PTC_ENV', 'the profile environment to load, or all for every agent (default: default, else every agent)'],
   ['PTC_CALLBACK_PORT', 'OAuth loopback port (default: 33418)'],
   ['PTC_ASK_TIMEOUT_MS', 'how long ask_agent waits (default: 180000)'],
   ['PTC_REQUEST_TIMEOUT_MS', 'per HTTP request (default: 120000)'],

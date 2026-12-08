@@ -142,6 +142,7 @@ describe('profile edits: instances add', () => {
     await assert.rejects(edit(['nobody', 'x', '--yes'], 'instances'), /no agent nobody .*agents add first/);
     await assert.rejects(edit(['filesystem', 'Bad', '--yes'], 'instances'), /instance name "Bad"/);
     await assert.rejects(edit(['filesystem', '--yes'], 'instances'), /either an instance name or --environment/);
+    await assert.rejects(edit(['filesystem', '--environment', 'all', '--yes'], 'instances'), /"all" is reserved/);
     // An environment that already picks a named instance can't also have its own.
     await edit(['filesystem', 'inbox', '--yes'], 'instances');
     await writeFile(file, JSON.stringify({ ...(await read()), environments: { work: 'filesystem:inbox' } }));

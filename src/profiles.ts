@@ -454,6 +454,9 @@ export const AGENT_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 /** Environment names, as `PTC_ENV` gives them. */
 export const ENVIRONMENT_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
+/** `PTC_ENV=all` loads every agent and site, even with a default environment, so no profile can define it. */
+export const ALL_ENVIRONMENT = 'all';
+
 const FileSchema = z
   .object({
     default: z.string().regex(AGENT_NAME).optional(),
@@ -1030,6 +1033,7 @@ export function parseProfiles(raw: unknown, source = 'profiles'): Profiles {
   let environmentInstances: Record<string, Record<string, LocalInstance>> | undefined;
   for (const [env, definition] of Object.entries(parsed.data.environments ?? {})) {
     if (!ENVIRONMENT_NAME.test(env)) throw new Error(`Invalid ${source}: environment names must be lowercase letters, digits, - and _ (got "${env}")`);
+    if (env === ALL_ENVIRONMENT) throw new Error(`Invalid ${source}: the environment name "${ALL_ENVIRONMENT}" is reserved: PTC_ENV=${ALL_ENVIRONMENT} loads every agent and site`);
     (environments ??= {})[env] = typeof definition === 'string' ? definition : definition.select;
     if (typeof definition === 'string' || !definition.instances) continue;
     for (const agent of Object.keys(definition.instances)) {

@@ -48,17 +48,49 @@ export interface LocalTransportOptions {
   exists?: (path: string) => boolean;
 }
 
-/** Process groups of local servers still running, stopped at once if the bridge exits without closing them. */
-const running = new Map<number, (pid: number) => void>();
-let exitHook = false;
-function track(pid: number, stop: (pid: number) => void): void {
-  running.set(pid, stop);
-  if (exitHook) return;
-  exitHook = true;
+/** Local servers still running, by process id: how to signal each one's process group. */
+const running = new Map<number, (signal: NodeJS.Signals) => void>();
+let hooked = false;
+function track(pid: number, signal: (signal: NodeJS.Signals) => void): void {
+  running.set(pid, signal);
+  if (hooked) return;
+  hooked = true;
   // Only synchronous work is possible here: the groups get SIGTERM, with no time left for SIGKILL.
   process.once('exit', () => {
-    for (const [p, s] of running) s(p);
+    for (const send of running.values()) send('SIGTERM');
   });
+  // Node runs no 'exit' handlers when a signal ends it, and the servers' process groups don't get the signal:
+  // stop them first, then exit as the signal would have.
+  for (const [name, code] of [
+    ['SIGTERM', 143],
+    ['SIGINT', 130],
+    ['SIGHUP', 129],
+  ] as const) {
+    process.once(name, () => void stopLocalServers().finally(() => process.exit(code)));
+  }
+}
+
+/** Whether a process still runs. */
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Stops every local server still running and what each started: SIGTERM to their process groups, then SIGKILL
+ * to the groups after `graceMs` at most. For shutting down: the bridge exits when this resolves.
+ */
+export async function stopLocalServers(graceMs: number = STOP_GRACE_MS): Promise<void> {
+  const groups = [...running];
+  for (const [, send] of groups) send('SIGTERM');
+  const deadline = Date.now() + graceMs;
+  while (groups.some(([pid]) => alive(pid)) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+  // What a server started may still run after the server itself has gone.
+  for (const [, send] of groups) send('SIGKILL');
 }
 
 /** Splits a stream into lines, each cut at `maxBytes`; what comes after a cut, up to the line's end, is dropped. */
@@ -216,11 +248,15 @@ export class LocalProcessTransport implements Transport {
     this.#log(`${this.#opts.label}: starting ${describeRun(run)}`);
 
     const reader = new MessageReader(this.#opts.maxMessageBytes);
+    let broken = false;
     child.stdout!.on('data', (chunk: Buffer) => {
+      // After a protocol error, nothing more the server writes is read: it is being stopped.
+      if (broken) return;
       let messages: JSONRPCMessage[];
       try {
         messages = reader.push(chunk);
       } catch (err) {
+        broken = true;
         this.#failure = `it broke the protocol: ${(err as Error).message}`;
         this.onerror?.(new Error(`${this.#opts.label}: ${(err as Error).message}; stopping it`));
         void this.close();
@@ -247,11 +283,15 @@ export class LocalProcessTransport implements Transport {
         resolve();
         this.onclose?.();
       });
+      // A program that never started emits no 'exit': it is over all the same.
+      child.once('error', () => {
+        if (child.pid === undefined) resolve();
+      });
     });
 
     await new Promise<void>((resolve, reject) => {
       child.once('spawn', () => {
-        if (child.pid !== undefined) track(child.pid, (pid) => this.#signal(pid, 'SIGTERM'));
+        if (child.pid !== undefined) track(child.pid, (signal) => this.#signal(child.pid!, signal));
         resolve();
       });
       child.once('error', (err: NodeJS.ErrnoException) => {
@@ -267,9 +307,8 @@ export class LocalProcessTransport implements Transport {
     if (!stdin || this.#closed) throw new Error(`${this.#opts.label}: the server is not running`);
     const data = serializeMessage(message);
     await new Promise<void>((resolve, reject) => {
-      const ok = stdin.write(data, (err) => (err ? reject(err) : undefined));
-      if (ok) resolve();
-      else stdin.once('drain', resolve);
+      // The callback runs once the data is handed on, so a full pipe holds the sender back.
+      stdin.write(data, (err) => (err ? reject(err) : resolve()));
     });
   }
 
@@ -284,18 +323,20 @@ export class LocalProcessTransport implements Transport {
     const pid = child.pid;
     child.stdin?.end();
     this.#signal(pid, 'SIGTERM');
-    const kill = setTimeout(() => this.#signal(pid, 'SIGKILL'), STOP_GRACE_MS);
-    kill.unref();
+    // What the server started gets SIGKILL too, even when the server itself has already exited; the timer keeps
+    // a bridge that is shutting down alive until then.
+    setTimeout(() => this.#signal(pid, 'SIGKILL'), STOP_GRACE_MS);
     await this.#exited;
-    clearTimeout(kill);
   }
 
   #signal(pid: number, signal: NodeJS.Signals): void {
     try {
       if (this.#platform === 'win32') {
         // taskkill ends the whole tree; it has no gentler form for console programs.
+        // By its full path: a bare name is looked up in the current folder first.
+        const taskkill = win32.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe');
         if (signal === 'SIGTERM')
-          spawn('taskkill', ['/T', '/F', '/PID', String(pid)], {
+          spawn(taskkill, ['/T', '/F', '/PID', String(pid)], {
             stdio: 'ignore',
             windowsHide: true,
           }).on('error', () => undefined);

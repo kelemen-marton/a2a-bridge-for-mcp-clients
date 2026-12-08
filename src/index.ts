@@ -211,7 +211,11 @@ async function main(argv: string[]): Promise<void> {
       if (!existsSync(config.profilesFile)) log(`No profile file at ${config.profilesFile}, so only the built-in Rovo agent is loaded; "${CLI_NAME} init" writes a starter file to edit.`);
       const activationNote = describeActivation(activation, profiles);
       const served = activation.profiles;
-      await createServer(config, served, activationNote ? { activationNote } : {}).connect(new StdioServerTransport());
+      const server = createServer(config, served, activationNote ? { activationNote } : {});
+      await server.connect(new StdioServerTransport());
+      // The SDK's transport doesn't notice the client going away: closing the server ends the agents'
+      // connections and stops the local servers, after which nothing keeps the process running.
+      process.stdin.once('end', () => void server.close().catch(() => undefined));
       const loaded = [...served.agents.keys()];
       log(
         `${APP_NAME} ${VERSION} ready on stdio with agents: ${loaded.join(', ') || 'none'}` +

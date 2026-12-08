@@ -5,7 +5,8 @@
  * the opt-in; and no process left once the client has gone.
  */
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -146,4 +147,57 @@ describe('local servers end to end', () => {
     await client.close();
     assert.ok(await gone(grandchild));
   });
+});
+
+describe('local servers with the real binary', () => {
+  /** Starts `src/index.ts serve` on a profile with one local server; returns it with the server's and its child's pids. */
+  async function started(): Promise<{ bridge: ReturnType<typeof spawn>; pids: number[] }> {
+    const file = join(dir, 'agents.json');
+    await writeFile(file, JSON.stringify({ agents: { fx: { mcpMode: 'plain', mcpTools: { command: process.execPath, args: [FIXTURE] } } } }), { mode: 0o600 });
+    const env: NodeJS.ProcessEnv = { ...process.env, PTC_PROFILES: file, PTC_CREDENTIALS_DIR: join(dir, 'credentials') };
+    delete env.PTC_ENV;
+    delete env.A2A_BRIDGE_ENV;
+    const bridge = spawn(process.execPath, [fileURLToPath(new URL('../src/index.ts', import.meta.url)), 'serve'], { env, stdio: ['pipe', 'pipe', 'ignore'] });
+    let buffer = '';
+    const waiting = new Map<number, (m: { result?: CallToolResult; error?: unknown }) => void>();
+    bridge.stdout!.on('data', (d: Buffer) => {
+      buffer += d.toString();
+      for (let i = buffer.indexOf('\n'); i >= 0; i = buffer.indexOf('\n')) {
+        const m = JSON.parse(buffer.slice(0, i));
+        buffer = buffer.slice(i + 1);
+        waiting.get(m.id)?.(m);
+      }
+    });
+    let id = 0;
+    const request = (method: string, params: unknown) =>
+      new Promise<{ result?: CallToolResult; error?: unknown }>((resolve) => {
+        waiting.set(++id, resolve);
+        bridge.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+      });
+    await request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '0' } });
+    bridge.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
+    for (let i = 0; i < 100; i++) {
+      const r = await request('tools/call', { name: 'fx__whoami', arguments: {} });
+      if (r.result && !r.result.isError) {
+        const server = JSON.parse(answer(r.result)).pid as number;
+        const child = Number(answer((await request('tools/call', { name: 'fx__grandchild', arguments: {} })).result!));
+        return { bridge, pids: [server, child] };
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    throw new Error('the local server did not start');
+  }
+
+  for (const [how, stop] of [
+    ['the client closes stdin', (b: ReturnType<typeof spawn>) => b.stdin!.end()],
+    ['the client sends SIGTERM', (b: ReturnType<typeof spawn>) => b.kill('SIGTERM')],
+  ] as const) {
+    it(`stops the servers and what they started, and exits, when ${how}`, { skip: !posix && 'signals and process groups are POSIX' }, async () => {
+      const { bridge, pids } = await started();
+      const exited = new Promise((r) => bridge.once('exit', r));
+      stop(bridge);
+      await exited;
+      for (const pid of pids) assert.ok(await gone(pid), `process ${pid} stopped`);
+    });
+  }
 });

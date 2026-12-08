@@ -467,7 +467,8 @@ export class PlainMcpClient {
       const delay = restarts.delayMs;
       if (delay > 0) {
         log(`${this.#label}: starting the server again in ${Math.ceil(delay / 1000)} s`);
-        await new Promise((resolve) => setTimeout(resolve, delay));
+        await new Promise((resolve) => setTimeout(resolve, delay).unref());
+        if (this.#closed) throw new Error(`${this.#label}: the connection was closed`);
       }
     }
     const capabilities = this.#events.capabilities?.() ?? {};

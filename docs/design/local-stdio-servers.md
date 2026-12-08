@@ -143,7 +143,7 @@ ptc instances add filesystem --environment forge-dev -- ~/Projects/forge
 - Everything after `--` is stored as given, one array item per word; the shell has already split it, and the bridge never runs a shell.
 - Each command reads the profile file, applies the change, validates the whole file with the same schema the server uses, shows the change, and writes it only after the user confirms (or with `--yes`). The previous file is kept as `agents.json.bak`, and the new one keeps its mode.
 - They refuse to write a profile file the user doesn't own, the same rule that decides whether local servers run at all (see below), and refuse a name that already exists unless `--replace` is given.
-- `ptc agents list` shows each local agent with the command line every environment resolves it to.
+- `ptc agents list` (or `ptc agents`) shows each local agent with the command line every environment resolves it to.
 
 ### Onboarding, compared
 

@@ -1054,7 +1054,7 @@ export function defaultProfiles(): Profiles {
 }
 
 /** The real file system and user, for the ownership check of local servers. */
-const realOwnership = (): OwnershipDeps => ({
+export const realOwnership = (): OwnershipDeps => ({
   stat,
   uid: typeof process.getuid === 'function' ? process.getuid() : undefined,
   platform: process.platform,

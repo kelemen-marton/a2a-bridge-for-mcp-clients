@@ -585,6 +585,22 @@ A plain-mode agent can also be a program on your machine, started over stdio, in
 
 A local agent runs one instance per environment: its own parameters, a named instance (`agent:instance`), or one the environment defines inline. An instance's `args` are added after the agent's, or replace them with `"inheritArgs": false`; `env` and `secretEnv` are merged; `cwd` is replaced. Local servers load only from a profile file that you own and that, with its folder, only you can change; on Windows, set `PTC_LOCAL_SERVERS=1` instead. They can't be added from the chat. A server gets only `HOME`, `PATH` and the few other variables the MCP SDK passes by default, plus its own `env` and `secretEnv`. Its stderr goes to Pro-Tool-Call's log (at most 20 lines a second), never to the client. A server that exits is started again on the next call, after 1, 2, 4, … seconds; after 5 failures within 10 minutes it stays stopped until Pro-Tool-Call restarts, and its tools answer with the reason. With `"relay": { "roots": true }`, a local server gets the client's roots (its open folders) and hears when they change; the filesystem server, for one, can take its allowed folders from them. Clients such as Claude Desktop start Pro-Tool-Call with a short `PATH`: if a command like `npx` isn't found, give its absolute path (`/opt/homebrew/bin/npx`). On Windows, batch files such as `npx.cmd` run through `cmd.exe`.
 
+The same entries can be written from the command line. Each command shows the change, writes it only after you confirm (or with `--yes`), keeps the previous file as `agents.json.bak`, and refuses a profile file you don't own. Everything after `--` is stored as given:
+
+```bash
+pro-tool-call agents add filesystem --description "Local files." -- npx -y @modelcontextprotocol/server-filesystem ~/Projects
+```
+
+```bash
+pro-tool-call instances add filesystem inbox -- ~/Downloads
+```
+
+```bash
+pro-tool-call instances add filesystem --environment forge-dev -- ~/Projects/forge
+```
+
+`--var NAME=value`, `--secret-var NAME=PTC_SECRET_…` and `--cwd` set the server's environment and folder, `--no-inherit-args` replaces the agent's parameters instead of adding to them, and `--replace` replaces an existing agent or instance. `pro-tool-call agents list` shows the command line each environment runs.
+
 #### Finding an agent from one URL
 
 With `url` instead of `cardUrl`, `endpoint` or `mcpTools`, the bridge works out the rest. It tries, in order:

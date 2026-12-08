@@ -5,7 +5,9 @@
  *
  *   <command>                                run the MCP server (default)
  *   <command> init                           write a starter profile file (never overwrites one)
- *   <command> agents                         list the configured agents
+ *   <command> agents [list]                  list the configured agents
+ *   <command> agents add <agent> ... -- <command> [args...]  add a local MCP server to the profile file
+ *   <command> instances add <agent> ...      add an instance of a local server (named, or an environment's own)
  *   <command> login [agent] [--site <host>]  sign in to an OAuth agent ahead of time
  *   <command> logout [agent] [--site <host>] forget an agent's stored credentials (all its sites without --site)
  *   <command> sites add|remove <agent> <label> ...  add or remove a named site of a plain MCP agent
@@ -21,6 +23,7 @@ import { formatError } from './format.ts';
 import { signInPrompt } from './oauth.ts';
 import { helpText } from './help.ts';
 import { initProfiles } from './init.ts';
+import { addInstance, addLocalAgent, editProfileFile, parseLocalOptions } from './profile-edit.ts';
 import { log } from './log.ts';
 import { APP_NAME, CLI_NAME, VERSION } from './meta.ts';
 import { activate, checkEnvironments, describeActivation, describeLocalServers } from './activation.ts';
@@ -135,6 +138,28 @@ async function askSiteHost(bridge: Bridge, identity: SiteIdentity): Promise<Site
   }
 }
 
+/** `agents add` and `instances add`: a change to the profile file, shown and confirmed on the terminal. */
+async function addLocalServer(file: string, kind: 'agents' | 'instances', args: string[]): Promise<void> {
+  const { positional, options } = parseLocalOptions(args, kind);
+  const [agent, name, extra] = positional;
+  if (!agent || extra !== undefined || (kind === 'agents' && name !== undefined)) {
+    throw new Error(kind === 'agents' ? 'Usage: agents add <agent> [options] -- <command> [args...]' : 'Usage: instances add <agent> (<name> | --environment <environment>) [options] [-- args...]');
+  }
+  if (!options.yes && !process.stdin.isTTY) throw new Error('Pass --yes to change the profile file without a terminal to confirm on');
+  await editProfileFile(file, (raw) => (kind === 'agents' ? addLocalAgent(raw, agent, options) : addInstance(raw, agent, name, options)), {
+    yes: options.yes ?? false,
+    show: (text) => log(text),
+    confirm: async (question) => {
+      const rl = createInterface({ input: process.stdin, output: process.stderr });
+      try {
+        return /^y(es)?$/i.test((await rl.question(`${question} [y/N] `)).trim());
+      } finally {
+        rl.close();
+      }
+    },
+  });
+}
+
 async function main(argv: string[]): Promise<void> {
   const [first] = argv;
   // Help and version work even with a broken profile file or environment.
@@ -157,6 +182,11 @@ async function main(argv: string[]): Promise<void> {
   if (first === 'init') {
     await initProfiles(config.profilesFile);
     log(`Wrote ${config.profilesFile}: the Rovo agent and the terminal clients that show no MCP Apps views. Edit it to add agents; see the README.`);
+    return;
+  }
+  // Before the profiles are read: these change the file they come from.
+  if ((first === 'agents' || first === 'instances') && argv[1] === 'add') {
+    await addLocalServer(config.profilesFile, first, argv.slice(2));
     return;
   }
   const profiles = await loadProfiles(config.profilesFile);
@@ -190,6 +220,7 @@ async function main(argv: string[]): Promise<void> {
       return;
     }
     case 'agents': {
+      if (rest.length && rest[0] !== 'list') throw new Error('Usage: agents [list]  |  agents add <agent> ... -- <command> [args...]');
       const local = describeLocalServers(profiles);
       const remote = { ...profiles, agents: new Map([...profiles.agents].filter(([, p]) => !p.local)) };
       log(`Profiles: ${config.profilesFile}\n${describeAgents(remote)}${local ? `\n${local}` : ''}`);

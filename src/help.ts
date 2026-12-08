@@ -51,7 +51,9 @@ export function helpText(config?: Config): string {
   const commands: Array<[string, string]> = [
     ['[serve]', 'run the MCP server on stdio (what MCP clients start)'],
     ['init', 'write a starter profile file (the Rovo agent and the terminal clients list); never overwrites one'],
-    ['agents', 'list the configured agents and their sites'],
+    ['agents [list]', 'list the configured agents, their sites, and the command line of each local server per environment'],
+    ['agents add <agent> [--description <text>] [--var NAME=value]... [--secret-var NAME=PTC_SECRET_...]... [--cwd <folder>] [--replace] [--yes] -- <command> [args...]', 'add a local MCP server to the profile file (shown, then written after you confirm; the old file is kept as .bak)'],
+    ['instances add <agent> (<name> | --environment <env>) [--var ...] [--secret-var ...] [--cwd <folder>] [--no-inherit-args] [--replace] [--yes] [-- args...]', "add a named instance of a local server, or an environment's own"],
     ['login [agent] [--site <host>]', 'sign in ahead of time; --site adds or renews a site'],
     ['logout [agent] [--site <host>]', 'forget saved sign-ins (all of the agent\'s sites without --site)'],
     ['sites add <agent> <label> --url <url> [--description <text>] [--alias <a>]... [--tag <t>]...', 'add a named site to a plain MCP agent (saved in the user sites file)'],

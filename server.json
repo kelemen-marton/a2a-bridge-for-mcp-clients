@@ -9,27 +9,27 @@
   },
   "icons": [
     {
-      "src": "https://raw.githubusercontent.com/kelemen-marton/pro-tool-call/v0.5.0/branding/icon.png",
+      "src": "https://raw.githubusercontent.com/kelemen-marton/pro-tool-call/v0.6.0/branding/icon.png",
       "mimeType": "image/png",
       "sizes": [
         "512x512"
       ]
     },
     {
-      "src": "https://raw.githubusercontent.com/kelemen-marton/pro-tool-call/v0.5.0/branding/icon.svg",
+      "src": "https://raw.githubusercontent.com/kelemen-marton/pro-tool-call/v0.6.0/branding/icon.svg",
       "mimeType": "image/svg+xml",
       "sizes": [
         "any"
       ]
     }
   ],
-  "version": "0.5.0",
+  "version": "0.6.0",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "pro-tool-call",
-      "version": "0.5.0",
+      "version": "0.6.0",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"

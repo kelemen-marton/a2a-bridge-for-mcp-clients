@@ -6,8 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- A Claude Desktop extension: each GitHub release has `pro-tool-call-<version>.mcpb` attached. Installed from it, Claude Desktop shows the server as Pro-Tool-Call with its icon, runs the bundled server without `npx`, and offers settings for the profile file, the environment and request logging. `npm run pack:mcpb` builds it.
+
 ### Changed
 
+- A setting whose value is an unfilled extension option (`${user_config.<key>}`) counts as unset, like an empty one.
 - Tool and argument descriptions, tool results, errors, the sign-in page and log lines no longer call the server "the bridge": they say Pro-Tool-Call, or need no name (for example, `bridge_site` is "Site to run the tool on (added by Pro-Tool-Call)"). Argument names, URIs and other identifiers are unchanged.
 
 ## [0.6.1] - 2026-12-08

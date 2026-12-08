@@ -1,4 +1,5 @@
-// Starts the built MCP server over stdio, initialises it and checks tools/list.
+// Starts the built MCP server over stdio, initialises it and checks tools/list. Pass another entry point (an unpacked
+// .mcpb's dist/index.js) to check that instead of dist/index.js.
 // Cross-platform (CI runs it on Linux, macOS and Windows).
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -7,7 +8,7 @@ import { join } from 'node:path';
 
 const expected = ['ask_agent', 'list_agents', 'list_agent_tasks', 'get_agent_skills', 'get_agent_task', 'cancel_agent_task'];
 const home = mkdtempSync(join(tmpdir(), 'ptc-smoke-'));
-const child = spawn(process.execPath, ['dist/index.js'], {
+const child = spawn(process.execPath, [process.argv[2] ?? 'dist/index.js'], {
   stdio: ['pipe', 'pipe', 'inherit'],
   // An empty config dir: the built-in Rovo preset, no network needed for tools/list.
   // A minimal environment: no developer secrets or credential paths reach the server.

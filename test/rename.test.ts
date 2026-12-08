@@ -16,6 +16,9 @@ describe('rename: environment variables', () => {
     // An empty variable counts as unset, so an empty PTC_ name doesn't hide the old one.
     assert.deepEqual(setting({ PTC_ENV: '', A2A_BRIDGE_ENV: 'b' }, 'ENV'), { value: 'b', variable: 'A2A_BRIDGE_ENV' });
     assert.deepEqual(setting({}, 'ENV'), { value: undefined, variable: 'PTC_ENV' });
+    // So does a Claude Desktop extension option the user left empty, if its placeholder arrives unfilled.
+    assert.deepEqual(setting({ PTC_ENV: '${user_config.environment}', A2A_BRIDGE_ENV: 'b' }, 'ENV'), { value: 'b', variable: 'A2A_BRIDGE_ENV' });
+    assert.deepEqual(setting({ PTC_ENV: 'x${user_config.environment}' }, 'ENV'), { value: 'x${user_config.environment}', variable: 'PTC_ENV' });
   });
 
   it('applies to every setting, and names the variable that was read in errors', () => {

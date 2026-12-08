@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-09
+
 ### Added
 
 - `PTC_ENV=all` (the Environment setting `all` in the extension and the plugin) loads every agent and site in the profile, even when it defines a `default` environment, without listing them in an environment. `all` is reserved: a profile that defines an environment with that name is refused, and `pro-tool-call agents` shows the local servers it runs.

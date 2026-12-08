@@ -1,0 +1,57 @@
+{
+  "name": "pro-tool-call",
+  "displayName": "Pro-Tool-Call",
+  "version": "0.7.0",
+  "description": "One MCP connection to every site, agent and protocol, with a built-in Atlassian Rovo preset.",
+  "author": {
+    "name": "Márton Kelemen",
+    "url": "https://github.com/kelemen-marton"
+  },
+  "homepage": "https://github.com/kelemen-marton/pro-tool-call",
+  "repository": "https://github.com/kelemen-marton/pro-tool-call",
+  "license": "MIT",
+  "keywords": [
+    "mcp-gateway",
+    "a2a",
+    "agents",
+    "multi-tenant",
+    "oauth",
+    "atlassian",
+    "rovo"
+  ],
+  "mcpServers": {
+    "pro-tool-call": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "pro-tool-call@0.7.0"
+      ],
+      "env": {
+        "PTC_PROFILES": "${user_config.profiles}",
+        "PTC_ENV": "${user_config.environment}",
+        "PTC_LOG_PAYLOADS": "${user_config.log_payloads}"
+      }
+    }
+  },
+  "userConfig": {
+    "profiles": {
+      "type": "file",
+      "title": "Agent profiles",
+      "description": "Your agents.json. Leave empty for the default (~/.config/pro-tool-call/agents.json); without a profile file, Atlassian Rovo is the only agent.",
+      "required": false
+    },
+    "environment": {
+      "type": "string",
+      "title": "Environment",
+      "description": "The environment in your profile whose agents and sites load. Leave empty for the default.",
+      "required": false
+    },
+    "log_payloads": {
+      "type": "boolean",
+      "title": "Log requests to agents",
+      "description": "Log every request sent to an agent (message text and metadata, never credentials) to the MCP log.",
+      "default": false,
+      "required": false
+    }
+  }
+}

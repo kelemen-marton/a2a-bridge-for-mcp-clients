@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- A plugin marketplace in this repository: `/plugin install pro-tool-call --marketplace kelemen-marton/pro-tool-call` installs Pro-Tool-Call as a Claude Code (and Cowork) plugin that runs `npx -y pro-tool-call@<version>` with the extension's settings, and updates with each release.
+
 ## [0.7.0] - 2026-12-08
 
 ### Added

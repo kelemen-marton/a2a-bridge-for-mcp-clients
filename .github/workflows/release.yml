@@ -71,7 +71,8 @@ jobs:
             const pkg = JSON.parse(readFileSync("package.json", "utf8"));
             const server = JSON.parse(readFileSync("server.json", "utf8"));
             const mcpb = JSON.parse(readFileSync("mcpb/manifest.json", "utf8"));
-            const found = { "package.json": pkg.version, "server.json": server.version, "server.json package": server.packages[0].version, "mcpb/manifest.json": mcpb.version };
+            const plugin = JSON.parse(readFileSync("plugin/.claude-plugin/plugin.json", "utf8"));
+            const found = { "package.json": pkg.version, "server.json": server.version, "server.json package": server.packages[0].version, "mcpb/manifest.json": mcpb.version, "plugin.json": plugin.version };
             const wrong = Object.entries(found).filter(([, v]) => v !== version);
             if (wrong.length) throw new Error(`Tag ${process.env.TAG} does not match ${JSON.stringify(Object.fromEntries(wrong))}`);
             const dated = new RegExp(`^## \\[${version.replace(/\./g, "\\.")}\\] - \\d{4}-\\d{2}-\\d{2}$`, "m");

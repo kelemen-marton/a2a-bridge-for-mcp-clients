@@ -3,7 +3,9 @@
  * environment, which profile files may start programs, and the environment a server gets. No process runs here.
  */
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
+import { DEFAULT_INHERITED_ENV_VARS } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { activate, checkEnvironments, describeLocalServers } from '../src/activation.ts';
 import { childEnvironment, describeRun, expandHome, localRun, localServersRefused, type LocalRun, type OwnershipDeps } from '../src/local.ts';
 import { checkLocalServers, parseProfiles, userSitesRefused, type Profiles } from '../src/profiles.ts';
@@ -193,7 +195,7 @@ describe('local servers: environments', () => {
 describe('local servers: command lines', () => {
   it('expands ~ only at the start', () => {
     assert.equal(expandHome('~', '/home/me'), '/home/me');
-    assert.equal(expandHome('~/Projects', '/home/me'), '/home/me/Projects');
+    assert.equal(expandHome('~/Projects', '/home/me'), join('/home/me', 'Projects'));
     assert.equal(expandHome('~other/x', '/home/me'), '~other/x');
     assert.equal(expandHome('a/~/b', '/home/me'), 'a/~/b');
     assert.equal(expandHome('--root=~/x', '/home/me'), '--root=~/x');
@@ -201,7 +203,8 @@ describe('local servers: command lines', () => {
 
   it('expands the command, parameters and folder of a run', () => {
     const r = localRun({ command: '~/bin/server', args: ['~/data'], env: {}, secretEnv: {}, cwd: '~' }, { args: ['~/more'] }, 'environment', undefined, '/home/me');
-    assert.deepEqual(r, { command: '/home/me/bin/server', args: ['/home/me/data', '/home/me/more'], env: {}, secretEnv: {}, cwd: '/home/me', source: 'environment' });
+    const home = (rest: string): string => join('/home/me', rest);
+    assert.deepEqual(r, { command: home('bin/server'), args: [home('data'), home('more')], env: {}, secretEnv: {}, cwd: '/home/me', source: 'environment' });
   });
 
   it('quotes parameters with spaces and names environment variables without their values', () => {
@@ -214,21 +217,22 @@ describe('local servers: the environment a server starts with', () => {
   const r: LocalRun = { command: 'srv', args: [], env: { LOG_LEVEL: 'warn' }, secretEnv: { TOKEN: 'PTC_SECRET_FS' }, source: 'agent' };
 
   it('passes only the default variables, its own, and its secrets', () => {
+    // The defaults differ by platform (HOME and USER here, APPDATA and others on Windows): give each a value.
+    const defaults = Object.fromEntries(DEFAULT_INHERITED_ENV_VARS.map((name) => [name, `value of ${name}`]));
     const env = childEnvironment(r, {
-      HOME: '/home/me',
-      PATH: '/usr/bin',
-      USER: 'me',
+      ...defaults,
       PTC_SECRET_FS: 's3cret',
       PTC_SECRET_OTHER: 'not for it',
       AWS_SECRET_ACCESS_KEY: 'no',
       GITHUB_TOKEN: 'no',
       PTC_ENV: 'work',
     });
-    assert.deepEqual(env, { HOME: '/home/me', PATH: '/usr/bin', USER: 'me', LOG_LEVEL: 'warn', TOKEN: 's3cret' });
+    assert.deepEqual(env, { ...defaults, LOG_LEVEL: 'warn', TOKEN: 's3cret' });
   });
 
   it('skips default variables that look like shell functions', () => {
-    assert.equal(childEnvironment({ ...r, secretEnv: {} }, { SHELL: '() { :; }' }).SHELL, undefined);
+    const name = DEFAULT_INHERITED_ENV_VARS[0]!;
+    assert.equal(childEnvironment({ ...r, secretEnv: {} }, { [name]: '() { :; }' })[name], undefined);
   });
 
   it('fails when a secret is not set', () => {

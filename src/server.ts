@@ -1,7 +1,7 @@
 /** The MCP server: one ask_agent tool (plus skills, get and cancel) over the configured A2A agents. */
 import { dirname } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { ListToolsRequestSchema, SetLevelRequestSchema, type CallToolResult, type ListToolsResult, type LoggingLevel } from '@modelcontextprotocol/sdk/types.js';
+import { ListToolsRequestSchema, RootsListChangedNotificationSchema, SetLevelRequestSchema, type CallToolResult, type ListToolsResult, type LoggingLevel } from '@modelcontextprotocol/sdk/types.js';
 import { forwardsApps, keepViewsToTheirAgents } from './apps.ts';
 import { z } from 'zod';
 import { ask, followTask, isSettled, isTaskNotFound, type NormalisedTask, type Routing } from './a2a.ts';
@@ -1051,6 +1051,7 @@ export function createServer(
       resourcesChanged: () => void server.server.sendResourceListChanged().catch(() => undefined),
       promptsChanged: () => void server.server.sendPromptListChanged().catch(() => undefined),
       resourceUpdated: (uri) => void server.server.sendResourceUpdated({ uri }).catch(() => undefined),
+      listRoots: (signal) => server.server.listRoots(undefined, { signal, timeout: config.requestTimeoutMs }),
       errorResult: (err, p, site) => {
         log(`${p.name}${site ? `@${site}` : ''}: ${oneLine(errorMessage(err), 1_000)}`);
         const text = formatError(err, { agent: p.name, ...(site ? { site } : {}), forbiddenHint: p.forbiddenHint, command: CLI_NAME, authType: p.auth.type });
@@ -1059,6 +1060,12 @@ export function createServer(
     });
     plainAgents.set(profile.name, agent);
     void agent.start({ listInBackground: false }).catch((err: unknown) => log(`${profile.name}: ${oneLine(errorMessage(err), 300)}`));
+  }
+  // Local servers with relay.roots hear when the client's roots change.
+  if (plainProfiles.some((p) => p.local && p.relay?.roots)) {
+    server.server.setNotificationHandler(RootsListChangedNotificationSchema, () => {
+      for (const agent of plainAgents.values()) agent.rootsChanged();
+    });
   }
   if (Object.keys(relayed).length) {
     new RelayRouter({ agents: plainAgents, askForSite: (p, sites) => askForSite(p, sites, SITE_ARG) }).register(server.server, relayed);

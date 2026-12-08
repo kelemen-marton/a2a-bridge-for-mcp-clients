@@ -23,6 +23,7 @@ import {
   CreateMessageRequestSchema,
   ElicitRequestSchema,
   ErrorCode,
+  ListRootsRequestSchema,
   LoggingMessageNotificationSchema,
   McpError,
   PromptListChangedNotificationSchema,
@@ -37,6 +38,7 @@ import {
   type CreateMessageResultWithTools,
   type ElicitRequest,
   type ElicitResult,
+  type ListRootsResult,
   type LoggingLevel,
   type LoggingMessageNotification,
   type Progress,
@@ -45,6 +47,7 @@ import {
 import { payloadLine, type TokenProvider } from './a2a.ts';
 import type { Endpoint } from './card.ts';
 import { assertSecureUrl, HttpError, MAX_RESPONSE_BYTES, type FetchFn } from './http.ts';
+import type { RestartPolicy } from './local-process.ts';
 import { log } from './log.ts';
 import { APP_NAME, DISPLAY_NAME, VERSION } from './meta.ts';
 import type { ToolMap } from './mcp-tools.ts';
@@ -95,6 +98,8 @@ export interface PlainClientOptions {
    * request starts it again.
    */
   transport?: () => Transport;
+  /** With `transport`: when the server may start again after it failed (see RestartPolicy). */
+  restarts?: RestartPolicy;
 }
 
 /** What a site sends between and during calls, for the agent that uses the client. */
@@ -114,6 +119,8 @@ export interface PlainClientEvents {
    * only what the MCP client itself supports, so a site never asks for something that can't be passed on.
    */
   capabilities?: () => ClientCapabilities;
+  /** The MCP client's roots, for a local server that may have them (only asked when `capabilities` declares roots). */
+  roots?: (signal: AbortSignal) => Promise<ListRootsResult>;
 }
 
 /**
@@ -250,6 +257,13 @@ function asHttpError(err: unknown, url: string): unknown {
 /** The server dropped our session (HTTP 404 to a request carrying it): the request was not processed. */
 const sessionExpired = (err: unknown, hadSession: boolean): boolean => hadSession && err instanceof StreamableHTTPError && err.code === 404;
 
+/** A session with a server: the SDK client, its transport, and whether the server was given roots. */
+interface Session {
+  client: Client;
+  transport: Transport;
+  roots?: boolean;
+}
+
 /** Plain MCP mode's client to one MCP server (one site). */
 
 /** Output-schema validators, compiled once per distinct schema and shared by every site. */
@@ -286,10 +300,11 @@ export class PlainMcpClient {
   readonly tools: ToolMap | undefined;
   readonly #fetch: FetchFn | undefined;
   readonly #transport: (() => Transport) | undefined;
+  readonly #restarts: RestartPolicy | undefined;
   readonly #timeoutMs: number;
   readonly #label: string;
   readonly #logPayloads: boolean;
-  #client: Promise<{ client: Client; transport: Transport }> | undefined;
+  #client: Promise<Session> | undefined;
   #events: PlainClientEvents = {};
   /** Calls in progress that relay requests, oldest first. */
   readonly #calls: ActiveCall[] = [];
@@ -303,6 +318,7 @@ export class PlainMcpClient {
     this.#label = opts.label ?? endpoint.url;
     this.#logPayloads = opts.logPayloads ?? false;
     this.#transport = opts.transport;
+    this.#restarts = opts.restarts;
     // Credentials are only ever sent to this URL (checked here, before anything is sent).
     this.#fetch = opts.transport
       ? undefined
@@ -427,6 +443,13 @@ export class PlainMcpClient {
     return this.#inSession((client) => fn(client, { timeout: this.#timeoutMs }));
   }
 
+  /** The MCP client's roots changed: told to the server if its session has them. */
+  async rootsChanged(): Promise<void> {
+    if (!this.#client) return;
+    const { client, roots } = await this.#client;
+    if (roots) await client.sendRootsListChanged();
+  }
+
   /** Ends the session and the standing stream. */
   async close(): Promise<void> {
     this.#closed = true;
@@ -435,13 +458,25 @@ export class PlainMcpClient {
     if (current) await current.then(({ client }) => client.close()).catch(() => undefined);
   }
 
-  async #connect(): Promise<{ client: Client; transport: Transport }> {
+  async #connect(): Promise<Session> {
     if (this.#closed) throw new Error(`${this.#label}: the connection was closed`);
+    const restarts = this.#restarts;
+    if (restarts) {
+      const givenUp = restarts.givenUp;
+      if (givenUp) throw new Error(`The local server ${this.#label} is not started again: ${givenUp}`);
+      const delay = restarts.delayMs;
+      if (delay > 0) {
+        log(`${this.#label}: starting the server again in ${Math.ceil(delay / 1000)} s`);
+        await new Promise((resolve) => setTimeout(resolve, delay));
+      }
+    }
     const capabilities = this.#events.capabilities?.() ?? {};
     const client = new Client({ name: APP_NAME, version: VERSION }, { capabilities, jsonSchemaValidator: lazyValidator });
     if (capabilities.elicitation) {
       client.setRequestHandler(ElicitRequestSchema, (request, extra) => this.#relayed('a question to the user', (relay) => relay.elicit(request.params, extra.signal)));
     }
+    const roots = this.#events.roots;
+    if (capabilities.roots && roots) client.setRequestHandler(ListRootsRequestSchema, (_request, extra) => roots(extra.signal));
     if (capabilities.sampling) {
       client.setRequestHandler(CreateMessageRequestSchema, (request, extra) => this.#relayed('a request for the model', (relay) => relay.sample(request.params, extra.signal)));
     }
@@ -463,6 +498,7 @@ export class PlainMcpClient {
       await client.connect(transport, { timeout: this.#timeoutMs });
     } catch (err) {
       await client.close().catch(() => undefined);
+      restarts?.failed(`it could not start: ${oneLine(err instanceof Error ? err.message : String(err), 300)}`);
       throw asHttpError(err, this.endpoint.url);
     }
     if (!client.getServerCapabilities()?.tools) {
@@ -470,12 +506,13 @@ export class PlainMcpClient {
       throw new Error(`${this.#transport ? `The local server ${this.#label}` : `The MCP server at ${this.endpoint.url}`} offers no tools`);
     }
     await this.#applyLevel(client);
-    const session = { client, transport };
+    const session: Session = { client, transport, roots: Boolean(capabilities.roots && roots) };
     if (this.#transport) {
       // The process ended (it exited, or broke the protocol): the next request starts it again.
       const previous = client.onclose;
       client.onclose = () => {
         previous?.();
+        if (!this.#closed) restarts?.failed((transport as { failure?: string }).failure ?? 'it stopped');
         void this.#client?.then(
           (current) => {
             if (current === session) this.#client = undefined;

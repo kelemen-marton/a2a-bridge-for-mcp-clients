@@ -12,6 +12,8 @@
  *   20 lines per second, and never to the client.
  */
 import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { extname, isAbsolute, win32 } from 'node:path';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { deserializeMessage, serializeMessage } from '@modelcontextprotocol/sdk/shared/stdio.js';
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
@@ -42,6 +44,8 @@ export interface LocalTransportOptions {
   now?: () => number;
   /** Where stderr lines and process notes go (default: the bridge's log). */
   logLine?: (line: string) => void;
+  /** Whether a file exists, for finding a command through PATH on Windows. */
+  exists?: (path: string) => boolean;
 }
 
 /** Process groups of local servers still running, stopped at once if the bridge exits without closing them. */
@@ -172,12 +176,18 @@ export class LocalProcessTransport implements Transport {
   #child: ChildProcess | undefined;
   #exited: Promise<void> | undefined;
   #closed = false;
+  #failure: string | undefined;
 
   constructor(run: LocalRun, opts: LocalTransportOptions) {
     this.#run = run;
     this.#opts = opts;
     this.#platform = opts.platform ?? process.platform;
     this.#log = opts.logLine ?? log;
+  }
+
+  /** Why the server stopped on its own (it exited, or broke the protocol); unset when it was closed or still runs. */
+  get failure(): string | undefined {
+    return this.#failure;
   }
 
   /** The child's process id once started. */
@@ -190,9 +200,12 @@ export class LocalProcessTransport implements Transport {
     const run = this.#run;
     const env = childEnvironment(run, this.#opts.env ?? process.env);
     const spawnFn = this.#opts.spawn ?? spawn;
-    const child = spawnFn(run.command, run.args, {
+    const target =
+      this.#platform === 'win32' ? windowsCommand(run.command, run.args, env, run.cwd, this.#opts.exists ?? existsSync) : { file: run.command, args: run.args };
+    const child = spawnFn(target.file, target.args, {
       env,
       ...(run.cwd ? { cwd: run.cwd } : {}),
+      ...(target.verbatim ? { windowsVerbatimArguments: true } : {}),
       stdio: ['pipe', 'pipe', 'pipe'],
       shell: false,
       windowsHide: true,
@@ -208,6 +221,7 @@ export class LocalProcessTransport implements Transport {
       try {
         messages = reader.push(chunk);
       } catch (err) {
+        this.#failure = `it broke the protocol: ${(err as Error).message}`;
         this.onerror?.(new Error(`${this.#opts.label}: ${(err as Error).message}; stopping it`));
         void this.close();
         return;
@@ -225,7 +239,10 @@ export class LocalProcessTransport implements Transport {
     this.#exited = new Promise((resolve) => {
       child.once('exit', (code, signal) => {
         if (child.pid !== undefined) running.delete(child.pid);
-        if (!this.#closed) this.#log(`${this.#opts.label}: the server exited (${signal ? `signal ${signal}` : `code ${code}`})`);
+        if (!this.#closed) {
+          this.#failure = `it exited (${signal ? `signal ${signal}` : `code ${code}`})`;
+          this.#log(`${this.#opts.label}: the server ${this.#failure.slice(3)}`);
+        }
         this.#closed = true;
         resolve();
         this.onclose?.();
@@ -301,4 +318,97 @@ export function startError(command: string, err: NodeJS.ErrnoException): string 
   }
   if (err.code === 'EACCES') return `${command} can't be run: it is not executable by you`;
   return `${command} could not be started: ${err.message}`;
+}
+
+/** Failures within this window count towards giving up. */
+export const FAILURE_WINDOW_MS = 10 * 60 * 1000;
+/** After this many failures within the window, a server stays stopped until the bridge restarts. */
+export const MAX_FAILURES = 5;
+/** The wait before the first restart; it doubles with each failure in the window, up to MAX_RESTART_DELAY_MS. */
+export const FIRST_RESTART_DELAY_MS = 1_000;
+export const MAX_RESTART_DELAY_MS = 60_000;
+
+/**
+ * When a local server may start again after it failed (exited, broke the protocol, or could not start): after
+ * 1, 2, 4, … seconds, up to 60; after 5 failures within 10 minutes, not at all.
+ */
+export class RestartPolicy {
+  #failures: number[] = [];
+  #last: string | undefined;
+  readonly #now: () => number;
+
+  constructor(now: () => number = Date.now) {
+    this.#now = now;
+  }
+
+  /** A failure, with what went wrong (for the error once the server is given up). */
+  failed(reason: string): void {
+    const now = this.#now();
+    this.#failures = [...this.#failures.filter((t) => now - t < FAILURE_WINDOW_MS), now];
+    this.#last = reason;
+  }
+
+  /** The failures within the window. */
+  get recent(): number {
+    const now = this.#now();
+    return this.#failures.filter((t) => now - t < FAILURE_WINDOW_MS).length;
+  }
+
+  /** Why the server stays stopped, if it has failed too often. */
+  get givenUp(): string | undefined {
+    if (this.recent < MAX_FAILURES) return undefined;
+    return `it failed ${MAX_FAILURES} times within ${FAILURE_WINDOW_MS / 60_000} minutes and stays stopped until ${DISPLAY_NAME} restarts; the last failure: ${this.#last ?? 'unknown'}`;
+  }
+
+  /** How long to wait before starting the server again (0 when it may start now). */
+  get delayMs(): number {
+    const count = this.recent;
+    if (!count) return 0;
+    const delay = Math.min(FIRST_RESTART_DELAY_MS * 2 ** (count - 1), MAX_RESTART_DELAY_MS);
+    return Math.max(0, this.#failures.at(-1)! + delay - this.#now());
+  }
+}
+
+/** cmd.exe's special characters, escaped with ^ (as the cross-spawn package does). */
+const CMD_META = /([()\][%!^"`<>&|;, *?])/g;
+/** npm's command shims, which pass their arguments through cmd.exe a second time. */
+const CMD_SHIM = /node_modules[\\/].bin[\\/][^\\/]+\.cmd$/i;
+
+/** One argument for cmd.exe: quoted for the program, then its special characters escaped (twice for npm's shims). */
+export function cmdArgument(arg: string, twice: boolean): string {
+  let quoted = arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\*)$/, '$1$1');
+  quoted = `"${quoted}"`.replace(CMD_META, '^$1');
+  return twice ? quoted.replace(CMD_META, '^$1') : quoted;
+}
+
+/** Variables by name, ignoring case as Windows does. */
+function windowsVar(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  const key = Object.keys(env).find((k) => k.toUpperCase() === name);
+  return key ? env[key] : undefined;
+}
+
+/**
+ * How to start `command` on Windows. Node can't start a batch file (`npx.cmd`, `.bat`) without a shell, so one
+ * found through PATH and PATHEXT runs through cmd.exe, with every argument escaped; anything else starts as is.
+ */
+export function windowsCommand(
+  command: string,
+  args: readonly string[],
+  env: NodeJS.ProcessEnv,
+  cwd: string | undefined,
+  exists: (path: string) => boolean,
+): { file: string; args: string[]; verbatim?: boolean } {
+  const exts = (windowsVar(env, 'PATHEXT') ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean);
+  const candidates = (base: string): string[] => (extname(base) ? [base] : exts.map((e) => base + e));
+  const hasDir = /[\\/]/.test(command);
+  const dirs = hasDir ? [win32.isAbsolute(command) || isAbsolute(command) ? '' : (cwd ?? process.cwd())] : (windowsVar(env, 'PATH') ?? '').split(';').filter(Boolean);
+  let found: string | undefined;
+  for (const dir of dirs) {
+    found = candidates(dir ? win32.join(dir, command) : command).find((c) => exists(c));
+    if (found) break;
+  }
+  if (!found || !/\.(cmd|bat)$/i.test(found)) return { file: found ?? command, args: [...args] };
+  const twice = CMD_SHIM.test(found);
+  const line = [win32.normalize(found).replace(CMD_META, '^$1'), ...args.map((a) => cmdArgument(a, twice))].join(' ');
+  return { file: windowsVar(env, 'COMSPEC') ?? 'cmd.exe', args: ['/d', '/s', '/c', `"${line}"`], verbatim: true };
 }

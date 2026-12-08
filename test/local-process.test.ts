@@ -10,7 +10,7 @@ import { activate } from '../src/activation.ts';
 import { connect, localBridge } from '../src/bridge.ts';
 import { loadConfig } from '../src/config.ts';
 import type { LocalRun } from '../src/local.ts';
-import { LineSplitter, LocalProcessTransport, MessageReader, rateLimited, startError } from '../src/local-process.ts';
+import { cmdArgument, LineSplitter, LocalProcessTransport, MessageReader, rateLimited, RestartPolicy, startError, windowsCommand } from '../src/local-process.ts';
 import { PlainMcpClient } from '../src/plain-client.ts';
 import { parseProfiles } from '../src/profiles.ts';
 
@@ -64,6 +64,68 @@ describe('local servers: stderr', () => {
     now = 2_000;
     limited('e');
     assert.deepEqual(out, ['a', 'b', '(2 more stderr lines dropped)', 'e']);
+  });
+});
+
+describe('local servers: restarts', () => {
+  it('waits 1, 2, 4, 8 seconds after failures, and gives up after 5 within 10 minutes', () => {
+    let now = 0;
+    const policy = new RestartPolicy(() => now);
+    assert.equal(policy.delayMs, 0);
+    const delays: number[] = [];
+    for (let i = 0; i < 4; i++) {
+      policy.failed(`it exited (code ${i})`);
+      delays.push(policy.delayMs);
+      now += policy.delayMs;
+    }
+    assert.deepEqual(delays, [1_000, 2_000, 4_000, 8_000]);
+    assert.equal(policy.givenUp, undefined);
+    policy.failed('it exited (code 9)');
+    assert.match(policy.givenUp!, /failed 5 times within 10 minutes and stays stopped until Pro-Tool-Call restarts; the last failure: it exited \(code 9\)/);
+  });
+
+  it('caps the wait at a minute and forgets failures older than 10 minutes', () => {
+    let now = 0;
+    const policy = new RestartPolicy(() => now);
+    for (let i = 0; i < 4; i++) {
+      policy.failed('x');
+      now += 2 * 60_000;
+    }
+    // The first failure is now 8 minutes old; 4 count, so the wait would be 8 s, of which 2 minutes have passed.
+    assert.equal(policy.delayMs, 0);
+    now += 3 * 60_000;
+    assert.equal(policy.recent, 3);
+    policy.failed('y');
+    assert.equal(policy.givenUp, undefined);
+    const capped = new RestartPolicy(() => 0);
+    // Only reachable with a larger limit, but the cap holds: 2^10 s would be over a minute.
+    for (let i = 0; i < 4; i++) capped.failed('z');
+    assert.ok(capped.delayMs <= 60_000);
+  });
+});
+
+describe('local servers: Windows command lines', () => {
+  const env = { Path: 'C:\\node;C:\\tools', PATHEXT: '.EXE;.CMD' };
+
+  it('starts a program found through PATH and PATHEXT as it is', () => {
+    assert.deepEqual(windowsCommand('node', ['a b'], env, undefined, (p) => p === 'C:\\node\\node.EXE'), { file: 'C:\\node\\node.EXE', args: ['a b'] });
+    assert.deepEqual(windowsCommand('missing', ['x'], env, undefined, () => false), { file: 'missing', args: ['x'] });
+  });
+
+  it('runs a batch file through cmd.exe with every argument quoted and escaped', () => {
+    const r = windowsCommand('npx', ['-y', 'C:\\My Files', 'a&b'], env, undefined, (p) => p === 'C:\\tools\\npx.CMD');
+    assert.equal(r.file, 'cmd.exe');
+    assert.equal(r.verbatim, true);
+    assert.deepEqual(r.args, ['/d', '/s', '/c', '"C:\\tools\\npx.CMD ^"-y^" ^"C:\\My^ Files^" ^"a^&b^""']);
+  });
+
+  it("escapes twice for npm's command shims", () => {
+    assert.equal(cmdArgument('a&b', false), '^"a^&b^"');
+    assert.equal(cmdArgument('a&b', true), '^^^"a^^^&b^^^"');
+    assert.equal(cmdArgument('say "hi"\\', false), '^"say^ \\^"hi\\^"\\\\^"');
+    const r = windowsCommand('C:\\p\\node_modules\\.bin\\srv.cmd', ['%PATH%'], { COMSPEC: 'C:\\Windows\\cmd.exe' }, undefined, () => true);
+    assert.equal(r.file, 'C:\\Windows\\cmd.exe');
+    assert.match(r.args[3]!, /\^\^\^%PATH\^\^\^%/);
   });
 });
 
@@ -122,7 +184,7 @@ describe('local servers: a real process', () => {
   it('lists and calls its tools, with its parameters, folder and only its own environment', async () => {
     const c = client(run({ args: [FIXTURE, '--root', '/data'], env: { LOG_LEVEL: 'warn' }, secretEnv: { TOKEN: 'PTC_SECRET_FIXTURE' }, cwd: process.cwd() }));
     const names = (await c.listTools()).map((t) => t.name).sort();
-    assert.deepEqual(names, ['big', 'crash', 'echo', 'grandchild', 'noise', 'whoami']);
+    assert.deepEqual(names, ['big', 'crash', 'echo', 'grandchild', 'image', 'noise', 'progress', 'roots', 'whoami']);
     assert.equal(textOf(await c.callTool('echo', { text: 'hi' })), 'hi');
     const me = await whoami(c);
     assert.deepEqual(me.args, ['--root', '/data']);

@@ -9,6 +9,7 @@ All notable changes to this project are documented here. The format follows
 ### Added
 
 - A Claude Desktop extension: each GitHub release has `pro-tool-call-<version>.mcpb` attached. Installed from it, Claude Desktop shows the server as Pro-Tool-Call with its icon, runs the bundled server without `npx`, and offers settings for the profile file, the environment and request logging. `npm run pack:mcpb` builds it.
+- Profiles can describe local MCP servers: a plain-mode agent with `mcpTools.command` (plus `args`, `env`, `secretEnv`, `cwd`) instead of a URL, with named `instances` and environments that select one (`agent:instance`) or define their own (`{ "select": …, "instances": … }`). They load only from a profile file only you can change (on Windows, with `PTC_LOCAL_SERVERS=1`), and `pro-tool-call agents` shows each environment's command line. They aren't started yet.
 
 ### Changed
 

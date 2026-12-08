@@ -1,0 +1,203 @@
+/**
+ * Local MCP servers: plain-mode agents that are a program the bridge starts and talks to over stdio,
+ * instead of a URL (see docs/design/local-stdio-servers.md). This module holds their profile schema,
+ * the rule for which profile files may start programs, and the environment a server is started with.
+ */
+import { homedir } from 'node:os';
+import { dirname, isAbsolute, join } from 'node:path';
+import type { Stats } from 'node:fs';
+import { DEFAULT_INHERITED_ENV_VARS } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { z } from 'zod';
+import { setting } from './config.ts';
+
+/** One line of a command: no NUL bytes, which can't be passed to a program. */
+const commandText = (max: number) =>
+  z
+    .string()
+    .max(max)
+    .refine((s) => !s.includes('\0'), 'must not contain NUL characters');
+
+/** An environment variable a local server reads. */
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+const envName = z.string().regex(ENV_NAME, 'must be an environment variable name (letters, digits and _, not starting with a digit)');
+/** Secrets come only from these variables of the bridge's own environment (as in profiles.ts). */
+const SECRET_ENV = /^(?:PTC_SECRET_|A2A_BRIDGE_SECRET_)[A-Z0-9_]+$/;
+const secretSource = z.string().regex(SECRET_ENV, 'must name an environment variable PTC_SECRET_* (or A2A_BRIDGE_SECRET_*)');
+
+const MAX_ARGS = 100;
+const MAX_ENV = 50;
+/** A path that is absolute, or starts with `~/` (the home folder). */
+const folder = commandText(1024).refine((p) => p === '~' || p.startsWith('~/') || isAbsolute(p), 'must be an absolute path (or start with ~/)');
+
+const args = z.array(commandText(4096)).max(MAX_ARGS);
+const env = z.record(envName, commandText(4096)).refine((e) => Object.keys(e).length <= MAX_ENV, `at most ${MAX_ENV} variables`);
+const secretEnv = z.record(envName, secretSource).refine((e) => Object.keys(e).length <= MAX_ENV, `at most ${MAX_ENV} variables`);
+
+/** The fields of `mcpTools` that describe a local server. */
+export const LocalServerFields = {
+  /** The program to run. Found through `PATH`, or an absolute path. No shell is involved. */
+  command: commandText(1024).min(1).optional(),
+  /** Its parameters, passed as they are; `~/` at the start of one is the home folder. */
+  args: args.optional(),
+  /** Plain environment variables for it. */
+  env: env.optional(),
+  /** Environment variables for it, each read from a `PTC_SECRET_*` variable of the bridge. */
+  secretEnv: secretEnv.optional(),
+  /** Its working folder. */
+  cwd: folder.optional(),
+};
+/** `mcpTools` fields only a local server takes, and only a remote one. */
+export const LOCAL_ONLY_TOOL_FIELDS = ['command', 'args', 'env', 'secretEnv', 'cwd'] as const;
+export const REMOTE_ONLY_TOOL_FIELDS = ['version', 'toolPrefix', 'toolSuffix', 'tools'] as const;
+
+/** A setup of a local server: its own parameters on top of the agent's. */
+export const InstanceSchema = z
+  .object({
+    /** Added after the agent's `args`, or replacing them with `inheritArgs: false`. */
+    args: args.optional(),
+    inheritArgs: z.boolean().optional(),
+    /** Merged over the agent's. */
+    env: env.optional(),
+    secretEnv: secretEnv.optional(),
+    /** Replaces the agent's. */
+    cwd: folder.optional(),
+  })
+  .strict();
+export type LocalInstance = z.infer<typeof InstanceSchema>;
+
+/** Instance names, as in `filesystem:inbox`. */
+export const INSTANCE_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
+export const MAX_INSTANCES = 20;
+
+export interface LocalServer {
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  secretEnv: Record<string, string>;
+  cwd?: string;
+}
+
+/** A local server's command line in one environment. */
+export interface LocalRun extends LocalServer {
+  /** The named instance; unset for the environment's own instance or the agent's own parameters. */
+  instance?: string;
+  source: 'agent' | 'named' | 'environment';
+}
+
+/** The local server of an agent's `mcpTools`, checked. */
+export function localServer(input: { command?: string; args?: string[]; env?: Record<string, string>; secretEnv?: Record<string, string>; cwd?: string }): LocalServer {
+  return {
+    command: input.command!,
+    args: input.args ?? [],
+    env: input.env ?? {},
+    secretEnv: input.secretEnv ?? {},
+    ...(input.cwd ? { cwd: input.cwd } : {}),
+  };
+}
+
+/** An agent's named instances, checked. */
+export function namedInstances(owner: string, input: Record<string, LocalInstance>): Map<string, LocalInstance> {
+  const names = Object.keys(input);
+  if (names.length > MAX_INSTANCES) throw new Error(`${owner}: at most ${MAX_INSTANCES} instances`);
+  for (const name of names) {
+    if (!INSTANCE_NAME.test(name)) throw new Error(`${owner}: instance name "${name}" must be 1-32 lowercase letters, digits and -, starting with a letter or digit`);
+  }
+  return new Map(Object.entries(input));
+}
+
+/** `~` or `~/…` at the start of a value is the home folder; nothing else is expanded. */
+export function expandHome(value: string, home: string = homedir()): string {
+  if (value === '~') return home;
+  return value.startsWith('~/') ? join(home, value.slice(2)) : value;
+}
+
+/** The command line an instance (or none) gives a local server, with `~/` expanded. */
+export function localRun(
+  server: LocalServer,
+  instance: LocalInstance | undefined,
+  source: LocalRun['source'],
+  name?: string,
+  home: string = homedir(),
+): LocalRun {
+  const args = instance?.inheritArgs === false ? (instance.args ?? []) : [...server.args, ...(instance?.args ?? [])];
+  const cwd = instance?.cwd ?? server.cwd;
+  return {
+    command: expandHome(server.command, home),
+    args: args.map((a) => expandHome(a, home)),
+    env: { ...server.env, ...instance?.env },
+    secretEnv: { ...server.secretEnv, ...instance?.secretEnv },
+    ...(cwd ? { cwd: expandHome(cwd, home) } : {}),
+    ...(name ? { instance: name } : {}),
+    source,
+  };
+}
+
+/** The command line for logs and `list_agents`: arguments with spaces or quotes are quoted. Never the environment's values. */
+export function describeRun(run: LocalRun): string {
+  const quote = (a: string): string => (a === '' || /[\s"'\\]/.test(a) ? JSON.stringify(a) : a);
+  const line = [run.command, ...run.args].map(quote).join(' ');
+  const names = [...Object.keys(run.env), ...Object.keys(run.secretEnv)];
+  return line + (run.cwd ? ` (in ${run.cwd})` : '') + (names.length ? ` (with ${[...new Set(names)].join(', ')} set)` : '');
+}
+
+/**
+ * The environment a local server starts with: only the variables the MCP SDK passes by default (HOME, PATH and a
+ * few more), the agent's `env`, and its `secretEnv` read from the bridge's `PTC_SECRET_*` variables. Never the
+ * bridge's whole environment, which may hold other secrets.
+ */
+export function childEnvironment(run: LocalRun, source: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const key of DEFAULT_INHERITED_ENV_VARS) {
+    const value = source[key];
+    // As the SDK does: skip values that look like exported shell functions.
+    if (value !== undefined && !value.startsWith('()')) out[key] = value;
+  }
+  Object.assign(out, run.env);
+  for (const [name, from] of Object.entries(run.secretEnv)) {
+    if (!SECRET_ENV.test(from)) throw new Error(`Secrets must come from PTC_SECRET_* (or A2A_BRIDGE_SECRET_*) variables, not ${from}`);
+    const value = source[from];
+    if (!value) throw new Error(`Environment variable ${from} is not set (needed for ${name})`);
+    out[name] = value;
+  }
+  return out;
+}
+
+/** What the ownership check reads, injectable for tests. */
+export interface OwnershipDeps {
+  stat: (path: string) => Promise<Pick<Stats, 'uid' | 'mode'>>;
+  /** The current user's id; undefined where there is none (Windows). */
+  uid: number | undefined;
+  platform: NodeJS.Platform;
+  env: NodeJS.ProcessEnv;
+}
+
+/** Group or others may write. */
+const writableByOthers = (mode: number): boolean => (mode & 0o022) !== 0;
+
+/**
+ * Why the local servers of a profile file may not run, or undefined when they may. A profile file can point to
+ * one an administrator shares; only a file the user alone controls may start programs. On Windows, where file
+ * ownership isn't checked this way, `PTC_LOCAL_SERVERS=1` allows them instead.
+ */
+export async function localServersRefused(file: string, deps: OwnershipDeps): Promise<string | undefined> {
+  if (deps.platform === 'win32' || deps.uid === undefined) {
+    const { value, variable } = setting(deps.env, 'LOCAL_SERVERS');
+    const on = ['1', 'true', 'yes', 'on'].includes((value ?? '').trim().toLowerCase());
+    return on ? undefined : `on this system, local servers run only when ${variable}=1 is set`;
+  }
+  for (const [path, what] of [
+    [file, 'the profile file'],
+    [dirname(file), 'the folder of the profile file'],
+  ] as const) {
+    let stats: Pick<Stats, 'uid' | 'mode'>;
+    try {
+      stats = await deps.stat(path);
+    } catch (err) {
+      return `${what} (${path}) can't be checked: ${(err as Error).message}`;
+    }
+    // The folder may also belong to root (a system-wide folder the user can't write anyway).
+    if (stats.uid !== deps.uid && !(path !== file && stats.uid === 0)) return `${what} (${path}) belongs to another user`;
+    if (writableByOthers(stats.mode)) return `other users can change ${what} (${path}); make it writable only by you (chmod go-w)`;
+  }
+  return undefined;
+}

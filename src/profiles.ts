@@ -4,11 +4,13 @@
  * tolerate. Profiles come from a JSON file; without one, the Rovo preset is
  * the only agent.
  */
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { z } from 'zod';
 import { assertSecureUrl } from './http.ts';
 import { A2A_METHODS, TOOL_NAME, toolNames, type ToolMap } from './mcp-tools.ts';
 import { MAX_PLAIN_TOOLS } from './answers.ts';
+import { InstanceSchema, LOCAL_ONLY_TOOL_FIELDS, LocalServerFields, localServer, localServersRefused, namedInstances, REMOTE_ONLY_TOOL_FIELDS, type LocalInstance, type LocalRun, type LocalServer, type OwnershipDeps } from './local.ts';
 import { ATLASSIAN_SITES, isEndpointTemplate, matchSite, normaliseSite, sampleEndpoint, SITE_IDENTITY_KINDS, siteIdentityHook, type SiteIdentityKind } from './sites.ts';
 
 export const DEFAULT_AGENT = 'rovo';
@@ -207,8 +209,15 @@ const toolAffix = z.string().regex(/^[A-Za-z0-9_.-]{0,100}$/, 'may contain only 
  */
 const McpToolsSchema = z
   .object({
-    /** The MCP server (Streamable HTTP). `{site}` and `{cloudId}` make it per site, as in `endpoint`. */
-    url: z.string().refine((u) => secureUrl.safeParse(sampleEndpoint(u)).success, 'must be an https URL (http only for loopback hosts); {site} and {cloudId} may be used'),
+    /**
+     * The MCP server (Streamable HTTP). `{site}` and `{cloudId}` make it per site, as in `endpoint`.
+     * A local server (plain MCP mode only) sets `command` instead (see docs/design/local-stdio-servers.md).
+     */
+    url: z
+      .string()
+      .refine((u) => secureUrl.safeParse(sampleEndpoint(u)).success, 'must be an https URL (http only for loopback hosts); {site} and {cloudId} may be used')
+      .optional(),
+    ...LocalServerFields,
     /** A2A version of the objects the tools return. */
     version: z.enum(['1.0', '1.1']).optional(),
     /** Default tool names are `<toolPrefix><stem><toolSuffix>`, e.g. `my-app-send-message_development`. */
@@ -294,6 +303,8 @@ const RelaySchema = z
      * signing in whether to make it `"always"`.
      */
     apps: z.enum(['always', 'if-declared', 'never']).optional(),
+    /** A local server only: answer its `roots/list` with the client's roots. */
+    roots: z.boolean().optional(),
   })
   .strict();
 
@@ -420,8 +431,22 @@ const ProfileSchema = z
     fanOut: FanOutSchema.optional(),
     /** A short note from the user, added to the bridge's server instructions. */
     instructions: z.string().min(1).max(500).optional(),
+    /** A local server's named setups, which environments select as `<agent>:<instance>`. */
+    instances: z.record(z.string(), InstanceSchema).optional(),
   })
   .strict();
+
+/** An environment: its selectors, and (object form) the parameters of the local servers it runs. */
+const EnvironmentSchema = z.union([
+  z.string().max(2000),
+  z
+    .object({
+      select: z.string().max(2000),
+      /** Per local agent: this environment's own instance. */
+      instances: z.record(z.string(), InstanceSchema).optional(),
+    })
+    .strict(),
+]);
 
 export const AGENT_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
@@ -433,7 +458,7 @@ const FileSchema = z
     default: z.string().regex(AGENT_NAME).optional(),
     agents: z.record(z.string(), ProfileSchema),
     /** Named lists of selectors: which agents and sites to load (see activation.ts). */
-    environments: z.record(z.string(), z.string().max(2000)).optional(),
+    environments: z.record(z.string(), EnvironmentSchema).optional(),
     /**
      * MCP clients that run in a terminal and render no MCP Apps views, matched (case-insensitively, as a
      * part of the name) against the client's `clientInfo.name`. Kept only here: without it, no client counts
@@ -445,6 +470,9 @@ const FileSchema = z
 
 export type ProfileInput = z.infer<typeof ProfileSchema>;
 export type ForwardedTools = z.infer<typeof ForwardedToolsSchema>;
+
+/** Profile fields of remote agents that a local server (`mcpTools.command`) has no use for. */
+const LOCAL_REFUSED_FIELDS = ['preset', 'url', 'cardUrl', 'endpoint', 'allowedOrigins', 'auth', 'siteIdentity', 'sites', 'defaultSite', 'userSites', 'fanOut', 'quirks', 'forbiddenHint'] as const;
 
 /** Profile fields that only shape A2A messages, so plain MCP mode would silently ignore them. */
 const A2A_ONLY_FIELDS = ['streaming', 'targets', 'defaultTarget', 'metadata', 'siteMetadata'] as const;
@@ -490,6 +518,12 @@ export interface AgentProfile {
   endpoint?: { url: string; version: '0.3' | '1.0' | '1.1' };
   /** Set when the agent is reached through an MCP server's tools instead of A2A over HTTP. */
   mcpTools?: { url: string; version: '1.0' | '1.1'; tools: ToolMap };
+  /** Set for a local server (plain MCP mode over stdio) instead of `mcpTools`: the program and its shared parameters. */
+  local?: LocalServer;
+  /** A local server's named instances. */
+  instances?: Map<string, LocalInstance>;
+  /** A local server's resolved setup in the loaded environment (set by activation). */
+  localRun?: LocalRun;
   /** Set (always `plain`) when the bridge forwards the MCP server's own tools instead of using A2A. */
   mcpMode?: 'plain';
   /** Plain MCP mode's tool selection and name prefix. */
@@ -497,7 +531,7 @@ export interface AgentProfile {
   /** Plain MCP mode's additions to the forwarded content types. */
   forwardedContent?: { mimeTypes: string[] };
   /** Plain MCP mode's opt-in relays. */
-  relay?: { sampling?: boolean; resources?: boolean; prompts?: boolean; apps?: 'always' | 'if-declared' | 'never' };
+  relay?: { sampling?: boolean; resources?: boolean; prompts?: boolean; apps?: 'always' | 'if-declared' | 'never'; roots?: boolean };
   streaming?: boolean;
   auth: AuthConfig;
   quirks: { streamDeltasWithoutAppend?: boolean };
@@ -534,6 +568,10 @@ export interface Profiles {
   agents: Map<string, AgentProfile>;
   /** Named selector lists from the profile file. */
   environments?: Record<string, string>;
+  /** Per environment and local agent: the environment's own instance (the object form of an environment). */
+  environmentInstances?: Record<string, Record<string, LocalInstance>>;
+  /** Why the profile file's local servers were left out, when they were. */
+  localServersSkipped?: string;
   /** Clients that render no views, by part of their `clientInfo.name` (the profile file's `terminalClients`). */
   terminalClients?: string[];
 }
@@ -561,6 +599,25 @@ export function resolveProfile(name: string, input: ProfileInput): AgentProfile 
     quirks: { ...preset.quirks, ...input.quirks },
     auth: input.auth ?? preset.auth,
   };
+  const local = merged.mcpTools?.command !== undefined;
+  if (merged.mcpTools) {
+    const tools = merged.mcpTools;
+    if (!tools.url && !local) throw new Error(`Agent "${name}": mcpTools needs url (a remote MCP server) or command (a local one)`);
+    if (tools.url && local) throw new Error(`Agent "${name}": mcpTools.url and mcpTools.command exclude each other: set url for a remote MCP server, command for a local one`);
+    const misplaced = (local ? REMOTE_ONLY_TOOL_FIELDS : LOCAL_ONLY_TOOL_FIELDS).filter((field) => tools[field] !== undefined);
+    if (misplaced.length) {
+      throw new Error(
+        `Agent "${name}": mcpTools.${misplaced.join(', mcpTools.')} only appl${misplaced.length > 1 ? 'y' : 'ies'} to ${local ? 'a remote MCP server (mcpTools.url)' : 'a local server (mcpTools.command)'}`,
+      );
+    }
+  }
+  if (merged.instances && !local) throw new Error(`Agent "${name}": instances are for local servers (mcpTools.command)`);
+  if (merged.relay?.roots !== undefined && !local) throw new Error(`Agent "${name}": relay.roots is for local servers (mcpTools.command); a remote server never gets the client's folders`);
+  if (local) {
+    if (merged.mcpMode !== 'plain') throw new Error(`Agent "${name}": a local server (mcpTools.command) needs "mcpMode": "plain"`);
+    const remoteOnly = LOCAL_REFUSED_FIELDS.filter((field) => input[field] !== undefined);
+    if (remoteOnly.length) throw new Error(`Agent "${name}": ${remoteOnly.join(', ')} ${remoteOnly.length > 1 ? "don't" : "doesn't"} apply to a local server (mcpTools.command)`);
+  }
   if (merged.url) {
     if (merged.cardUrl || merged.endpoint || merged.mcpTools) {
       throw new Error(`Agent "${name}": url replaces cardUrl, endpoint and mcpTools; set only one of them`);
@@ -617,13 +674,15 @@ export function resolveProfile(name: string, input: ProfileInput): AgentProfile 
     ...(merged.allowedOrigins ? { allowedOrigins: merged.allowedOrigins } : {}),
     cardUrl: merged.cardUrl,
     endpoint: merged.endpoint,
-    ...(mcp
-      ? { mcpTools: { url: mcp.url, version: mcp.version ?? '1.0', tools: toolNames(mcp.toolPrefix, mcp.toolSuffix, mcp.tools) } }
+    ...(mcp && !local
+      ? { mcpTools: { url: mcp.url!, version: mcp.version ?? '1.0', tools: toolNames(mcp.toolPrefix, mcp.toolSuffix, mcp.tools) } }
       : {}),
+    ...(local ? { local: localServer(mcp!) } : {}),
+    ...(merged.instances ? { instances: namedInstances(`Agent "${name}"`, merged.instances) } : {}),
     ...(plain ? { mcpMode: 'plain' as const } : {}),
     ...(merged.forwardedTools ? { forwardedTools: merged.forwardedTools } : {}),
     streaming: merged.streaming,
-    auth: merged.auth ?? { type: 'oauth' },
+    auth: merged.auth ?? (local ? { type: 'none' } : { type: 'oauth' }),
     quirks: merged.quirks ?? {},
     forbiddenHint: merged.forbiddenHint,
     ...(merged.metadata ? { metadata: merged.metadata } : {}),
@@ -707,6 +766,7 @@ function namedSites(name: string, merged: ProfileInput, plain: boolean): Map<str
 /** Why an agent takes no sites from the user, or undefined when it does. */
 export function userSitesRefused(profile: AgentProfile): string | undefined {
   if (profile.mcpMode !== 'plain') return `agent ${profile.name} is not in plain MCP mode`;
+  if (profile.local) return `agent ${profile.name} is a local server; its instances are set in the profile file`;
   if (!profile.namedSites) return `agent ${profile.name} has no named sites (its sites, if any, are hostnames)`;
   if (profile.userSites === false) return `the profile of agent ${profile.name} doesn't allow adding sites ("userSites": false)`;
   return undefined;
@@ -965,12 +1025,27 @@ export function parseProfiles(raw: unknown, source = 'profiles'): Profiles {
   if (parsed.data.default && agents.get(defaultAgent)!.mcpMode === 'plain') {
     throw new Error(`Invalid ${source}: default agent "${defaultAgent}" uses "mcpMode": "plain"; the default must be an A2A agent`);
   }
-  const environments = parsed.data.environments;
-  for (const env of Object.keys(environments ?? {})) {
+  let environments: Record<string, string> | undefined;
+  let environmentInstances: Record<string, Record<string, LocalInstance>> | undefined;
+  for (const [env, definition] of Object.entries(parsed.data.environments ?? {})) {
     if (!ENVIRONMENT_NAME.test(env)) throw new Error(`Invalid ${source}: environment names must be lowercase letters, digits, - and _ (got "${env}")`);
+    (environments ??= {})[env] = typeof definition === 'string' ? definition : definition.select;
+    if (typeof definition === 'string' || !definition.instances) continue;
+    for (const agent of Object.keys(definition.instances)) {
+      const profile = agents.get(agent);
+      if (!profile) throw new Error(`Invalid ${source}: environment ${env} has instances.${agent}, but there is no agent ${agent}`);
+      if (!profile.local) throw new Error(`Invalid ${source}: environment ${env} has instances.${agent}, but agent ${agent} is not a local server (mcpTools.command)`);
+    }
+    (environmentInstances ??= {})[env] = definition.instances;
   }
   const terminalClients = parsed.data.terminalClients;
-  return { defaultAgent, agents, ...(environments ? { environments } : {}), ...(terminalClients ? { terminalClients } : {}) };
+  return {
+    defaultAgent,
+    agents,
+    ...(environments ? { environments } : {}),
+    ...(environmentInstances ? { environmentInstances } : {}),
+    ...(terminalClients ? { terminalClients } : {}),
+  };
 }
 
 /** Built-in configuration when no profile file exists: just Rovo. */
@@ -978,7 +1053,36 @@ export function defaultProfiles(): Profiles {
   return parseProfiles({ agents: { [DEFAULT_AGENT]: { preset: 'rovo' } } }, 'built-in profiles');
 }
 
-export async function loadProfiles(file: string): Promise<Profiles> {
+/** The real file system and user, for the ownership check of local servers. */
+const realOwnership = (): OwnershipDeps => ({
+  stat,
+  uid: typeof process.getuid === 'function' ? process.getuid() : undefined,
+  platform: process.platform,
+  env: process.env,
+});
+
+/**
+ * Leaves out the local servers when the profile file may not start programs (see local.ts), with the reason
+ * in `localServersSkipped`. Environments keep naming them: their selectors then match nothing.
+ */
+export async function checkLocalServers(profiles: Profiles, file: string, deps: OwnershipDeps = realOwnership()): Promise<Profiles> {
+  const local = [...profiles.agents.values()].filter((p) => p.local).map((p) => p.name);
+  if (!local.length) return profiles;
+  const refused = await localServersRefused(file, deps);
+  if (!refused) return profiles;
+  const agents = new Map([...profiles.agents].filter(([, p]) => !p.local));
+  const environmentInstances = Object.fromEntries(
+    Object.entries(profiles.environmentInstances ?? {}).map(([env, byAgent]) => [env, Object.fromEntries(Object.entries(byAgent).filter(([agent]) => agents.has(agent)))]),
+  );
+  return {
+    ...profiles,
+    agents,
+    environmentInstances,
+    localServersSkipped: `the local servers ${local.join(', ')} are left out: ${refused}`,
+  };
+}
+
+export async function loadProfiles(file: string, deps?: OwnershipDeps): Promise<Profiles> {
   let text: string;
   try {
     text = await readFile(file, 'utf8');
@@ -992,7 +1096,7 @@ export async function loadProfiles(file: string): Promise<Profiles> {
   } catch (err) {
     throw new Error(`${file} is not valid JSON: ${(err as Error).message}`);
   }
-  return parseProfiles(raw, file);
+  return checkLocalServers(parseProfiles(raw, file), file, deps);
 }
 
 /** Reads a secret from its (prefixed) environment variable. */

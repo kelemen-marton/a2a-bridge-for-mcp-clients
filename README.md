@@ -560,12 +560,13 @@ A project or client environment should load only the agents and sites it uses: t
 }
 ```
 
-Each is a comma-separated list of selectors: `<agent>`, `<agent>:<site>` (label or alias), `tag:<tag>` (agent or site tags), and `!<selector>` to exclude after the inclusions. Two environment variables choose what loads:
+`all` is reserved: a profile can't define it. Each is a comma-separated list of selectors: `<agent>`, `<agent>:<site>` (label or alias), `tag:<tag>` (agent or site tags), and `!<selector>` to exclude after the inclusions. Two environment variables choose what loads:
 
 | `PTC_ENABLED` | `PTC_ENV` | What loads |
 | --- | --- | --- |
 | unset or `true` | unset | The `default` environment; without one, every agent |
 | unset or `true` | a name | That environment |
+| unset or `true` | `all` | Every agent and site, even if there is a `default` environment |
 | unset or `true` | an unknown name | Nothing (a typo should not load the wrong tools) |
 | `false`, or any other value | ignored | Nothing |
 
@@ -757,7 +758,7 @@ Each variable also works under its name from before the rename (`A2A_BRIDGE_` in
 | `PTC_SESSION_TITLES` | on. `0` saves no message text in saved conversations (see [Conversations](#conversations-and-task-lifecycle)) |
 | `PTC_LOG_PAYLOADS` | off. `1` logs every JSON-RPC request (or MCP tool call) sent to an agent; see [Inspecting what is sent](#inspecting-what-is-sent) |
 | `PTC_ENABLED` | `true`. `false` loads no agents (see [Environments](#environments-which-agents-load-where)) |
-| `PTC_ENV` | `default` if the profile defines it, else every agent loads |
+| `PTC_ENV` | `default` if the profile defines it, else every agent loads; `all` loads every agent and site |
 | `PTC_LOCAL_SERVERS` | off. On Windows, `1` allows local servers (see [Local servers](#local-servers)); elsewhere the profile file's owner decides |
 | `PTC_SECRET_*` | Secrets referenced by profiles |
 

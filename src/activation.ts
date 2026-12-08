@@ -3,7 +3,7 @@
  * environment variables only (see docs/design/multi-site-mcp-router.md):
  *
  * - `PTC_ENABLED`: `true` (default) or `false`;
- * - `PTC_ENV`: an environment named in the profile file; default `default`.
+ * - `PTC_ENV`: an environment named in the profile file, or `all` for every agent and site; default `default`.
  *
  * (`A2A_BRIDGE_ENABLED` and `A2A_BRIDGE_ENV`, their names before the rename, are read when they aren't set.)
  *
@@ -13,7 +13,7 @@
  */
 import { setting } from './config.ts';
 import { describeRun, localRun } from './local.ts';
-import { findSite, type AgentProfile, type Profiles } from './profiles.ts';
+import { ALL_ENVIRONMENT, findSite, type AgentProfile, type Profiles } from './profiles.ts';
 import { DISPLAY_NAME } from './meta.ts';
 
 export const ENABLED_VAR = 'PTC_ENABLED';
@@ -209,17 +209,22 @@ export function activate(profiles: Profiles, env: NodeJS.ProcessEnv = process.en
   const envSetting = setting(env, 'ENV');
   const requested = (envSetting.value ?? '').trim().toLowerCase();
   if (!requested) {
-    if (!Object.hasOwn(environments, DEFAULT_ENVIRONMENT)) {
-      const all = withLocalRuns(profiles, new Map(), undefined);
-      return { profiles: all.profiles, warnings: [] };
-    }
+    if (!Object.hasOwn(environments, DEFAULT_ENVIRONMENT)) return { profiles: everything(profiles), warnings: [] };
     return activateEnvironment(profiles, DEFAULT_ENVIRONMENT, { source: 'default' });
+  }
+  if (requested === ALL_ENVIRONMENT) {
+    return { profiles: everything(profiles), environment: ALL_ENVIRONMENT, source: 'variable', variable: envSetting.variable, warnings: [] };
   }
   if (!Object.hasOwn(environments, requested)) {
     const known = Object.keys(environments);
     return none(profiles, `${envSetting.variable}=${requested.slice(0, 64)} matches no environment in the profile${known.length ? ` (it has: ${known.join(', ')})` : ' (it defines none)'}`);
   }
   return activateEnvironment(profiles, requested, { source: 'variable', variable: envSetting.variable });
+}
+
+/** Every agent and site, each local server with its own parameters: what loads without environments, or with `all`. */
+function everything(profiles: Profiles): Profiles {
+  return withLocalRuns(profiles, new Map(), undefined).profiles;
 }
 
 function activateEnvironment(profiles: Profiles, environment: string, how: Pick<Activation, 'source' | 'variable'>): Activation {
@@ -238,8 +243,9 @@ export function describeActivation(activation: Activation, all: Profiles): strin
   if (!activation.environment) return undefined;
   const others = names.filter((n) => n !== activation.environment);
   const how = activation.source === 'variable' ? (activation.variable ?? ENV_VAR) : `the default; set ${ENV_VAR} to choose another`;
+  const what = activation.environment === ALL_ENVIRONMENT ? ', every agent and site in the profile' : '';
   return (
-    `Environment: ${activation.environment} (${how}).` +
+    `Environment: ${activation.environment}${what} (${how}).` +
     (others.length ? ` Other environments in the profile: ${others.join(', ')}.` : '') +
     ' If the user asks for something these tools do not cover, it may need another environment: say so.'
   );
@@ -251,8 +257,10 @@ export function describeLocalServers(profiles: Profiles): string | undefined {
   if (!local.length) return undefined;
   const environments = Object.keys(profiles.environments ?? {});
   const runs: [string, Profiles][] = environments.map((env) => [env, activateEnvironment(profiles, env, { source: 'variable' }).profiles]);
-  // Without PTC_ENV and without a default environment, every agent loads with its own parameters.
-  if (!environments.includes(DEFAULT_ENVIRONMENT)) runs.unshift([`without ${ENV_VAR}`, withLocalRuns(profiles, new Map(), undefined).profiles]);
+  // With PTC_ENV=all, and without PTC_ENV when there is no default environment, every agent loads with its own parameters.
+  const all = `${ENV_VAR}=${ALL_ENVIRONMENT}`;
+  if (environments.includes(DEFAULT_ENVIRONMENT)) runs.push([all, everything(profiles)]);
+  else runs.unshift([`without ${ENV_VAR} or with ${all}`, everything(profiles)]);
   const lines = ['Local servers (stdio):'];
   for (const profile of local) {
     lines.push(`- ${profile.name}: ${profile.description ?? 'local MCP server'}`);

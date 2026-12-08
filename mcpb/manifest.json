@@ -58,7 +58,7 @@
     "environment": {
       "type": "string",
       "title": "Environment",
-      "description": "The environment in your profile whose agents and sites load. Leave empty for the default.",
+      "description": "The environment in your profile whose agents and sites load. Leave empty for the default; all loads every agent and site.",
       "required": false
     },
     "log_payloads": {

@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `PTC_ENV=all` (the Environment setting `all` in the extension and the plugin) loads every agent and site in the profile, even when it defines a `default` environment, without listing them in an environment. `all` is reserved: a profile that defines an environment with that name is refused, and `pro-tool-call agents` shows the local servers it runs.
 - A plugin marketplace in this repository: `/plugin install pro-tool-call --marketplace kelemen-marton/pro-tool-call` installs Pro-Tool-Call as a Claude Code (and Cowork) plugin that runs `npx -y pro-tool-call@<version>` with the extension's settings, and updates with each release.
 
 ## [0.7.0] - 2026-12-08

@@ -169,6 +169,7 @@ An environment is a comma-separated list of selectors:
 | --- | --- | --- |
 | unset or `true` | unset or empty | The `default` environment. Without one, every agent and site, as today, so existing setups don't change. |
 | unset or `true` | a name in `environments` | That environment |
+| unset or `true` | `all` | Every agent and site, even with a `default` environment, so a client can keep everything without listing it. `all` is reserved as an environment name. |
 | unset or `true` | an unknown name | Nothing. The bridge says so on stderr and in its server instructions, so the model can tell the user. Falling back to the default would hide a typo and load the wrong tools. |
 | `false` | ignored | Nothing |
 | any other value | ignored | Nothing, with the same notes as an unknown name |

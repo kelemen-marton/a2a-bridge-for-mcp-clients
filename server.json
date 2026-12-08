@@ -60,7 +60,7 @@
         },
         {
           "name": "PTC_ENV",
-          "description": "The environment (a name in the profile's environments) whose agents and sites load. Default: default, or every agent.",
+          "description": "The environment (a name in the profile's environments) whose agents and sites load, or all for every agent. Default: default, or every agent.",
           "isRequired": false
         },
         {

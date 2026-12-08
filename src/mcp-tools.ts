@@ -41,7 +41,7 @@ import {
 import type { Endpoint } from './card.ts';
 import { assertSecureUrl, errorMessage, HttpError, MAX_RESPONSE_BYTES, parseJson, readTextLimited, type FetchFn } from './http.ts';
 import { log } from './log.ts';
-import { APP_NAME, VERSION } from './meta.ts';
+import { APP_NAME, DISPLAY_NAME, VERSION } from './meta.ts';
 import { DEFAULT_RETRY, withRetries, type RetryPolicy } from './retry.ts';
 import { sseData } from './sse.ts';
 import { oneLine } from './text.ts';
@@ -468,7 +468,7 @@ export class McpToolsClient implements AgentClient {
     const init = InitializeResultSchema.safeParse(result);
     if (!init.success) throw new Error(`Malformed initialize result from ${this.endpoint.url}`);
     if (!SUPPORTED_PROTOCOL_VERSIONS.includes(init.data.protocolVersion)) {
-      throw new Error(`The MCP server at ${this.endpoint.url} speaks MCP ${oneLine(init.data.protocolVersion, 40)}, which this bridge does not`);
+      throw new Error(`The MCP server at ${this.endpoint.url} speaks MCP ${oneLine(init.data.protocolVersion, 40)}, which ${DISPLAY_NAME} does not`);
     }
     if (!init.data.capabilities.tools) throw new Error(`The MCP server at ${this.endpoint.url} offers no tools`);
     const session: Session = { protocolVersion: init.data.protocolVersion, tools: new Set(), sendArgs: new Set(), others: [] };

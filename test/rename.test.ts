@@ -35,7 +35,7 @@ describe('rename: environment variables', () => {
     assert.match(describeActivation(now, all)!, /^Environment: work \(PTC_ENV\)\./);
     const before = activate(all, { A2A_BRIDGE_ENV: 'work' });
     assert.match(describeActivation(before, all)!, /^Environment: work \(A2A_BRIDGE_ENV\)\./);
-    assert.match(describeActivation(activate(all, { PTC_ENABLED: 'false' }), all)!, /loads no agents in this environment: PTC_ENABLED=false/);
+    assert.match(describeActivation(activate(all, { PTC_ENABLED: 'false' }), all)!, /^Pro-Tool-Call loads no agents in this environment: PTC_ENABLED=false/m);
   });
 
   it('takes secrets from PTC_SECRET_* or A2A_BRIDGE_SECRET_* variables, and no others', () => {

@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Tool and argument descriptions, tool results, errors, the sign-in page and log lines no longer call the server "the bridge": they say Pro-Tool-Call, or need no name (for example, `bridge_site` is "Site to run the tool on (added by Pro-Tool-Call)"). Argument names, URIs and other identifiers are unchanged.
+
 ## [0.6.1] - 2026-12-08
 
 ### Changed

@@ -381,7 +381,7 @@ export async function startCallbackServer(
       .end(
         ok
           ? callbackPage('Signed in', 'You can close this tab and return to your MCP client.')
-          : callbackPage('Sign-in failed', 'Check the terminal running the bridge for details.'),
+          : callbackPage('Sign-in failed', `Check the terminal running ${DISPLAY_NAME} for details.`),
       );
     if ('code' in response) settle(undefined, response.code);
     else settle(new Error(`Authorization failed: ${response.error}`));
@@ -600,7 +600,7 @@ export class OAuthSession {
       const pkce = createPkce();
       const url = buildAuthorizeUrl(this.as, client, pkce, state, this.#opts.authorizeParams);
       const site = this.#opts.site ? ` Choose the site ${this.#opts.site} if asked.` : '';
-      log(`Sign in to allow the bridge access (opening your browser).${site}\n  ${url}`);
+      log(`Sign in to allow ${DISPLAY_NAME} access (opening your browser).${site}\n  ${url}`);
       if (!isLoopbackRedirect(callback.redirectUri)) {
         log(`After approving, your browser goes to ${callback.redirectUri}; that page may not load. Copy the whole address from the address bar.`);
       }

@@ -937,9 +937,9 @@ export function createServer(
         'Ask an agent to stop a task that is still running or waiting for input, by the taskId from ask_agent, get_agent_task or list_agent_tasks. ' +
         'Use it when the user wants the agent to stop working on a request; to only stop tracking a conversation, use forget_agent_conversation, ' +
         'and to check progress, get_agent_task. The agent decides: it refuses a task that already ended (completed, failed, canceled, rejected), ' +
-        'and work already done (such as created or edited items) is not undone. Parameters: taskId is the opaque id the bridge returned (not a Jira or ticket key); ' +
-        "agent is needed when the task is not the default agent's; site (a hostname such as abc.atlassian.net) and target only when the bridge has no record of the task, " +
-        'since it remembers both for tasks started through it. Returns the task state after the request, between <agent-answer> tags, and metadata lines.',
+        'and work already done (such as created or edited items) is not undone. Parameters: taskId is that opaque id (not a Jira or ticket key); ' +
+        "agent is needed when the task is not the default agent's; site (a hostname such as abc.atlassian.net) and target only when there is no saved record of the task, " +
+        'since both are remembered for tasks started here. Returns the task state after the request, between <agent-answer> tags, and metadata lines.',
       inputSchema: { agent: agentParam, target: targetParam, site: siteParam, taskId: ID.describe('taskId returned by ask_agent') },
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     },
@@ -952,7 +952,7 @@ export function createServer(
       title: 'Forget saved agent conversations',
       description:
         'Remove saved conversations from list_agent_tasks: one by contextId, or with finished: true every conversation ' +
-        'whose last task has ended (optionally only for one agent or site). Only the bridge\'s own record is removed: the ' +
+        'whose last task has ended (optionally only for one agent or site). Only the saved record is removed: the ' +
         'agent keeps its tasks (A2A cannot delete them), and a running task keeps running, so cancel it first with ' +
         'cancel_agent_task if it should stop.',
       inputSchema: {
@@ -996,7 +996,7 @@ export function createServer(
       } catch (err) {
         // The details (paths, lock files) go to the log, not to the client.
         log(`Could not forget conversations: ${errorMessage(err)}`);
-        return errorResult('Could not update the saved conversations; the bridge log has the details.');
+        return errorResult(`Could not update the saved conversations; the ${DISPLAY_NAME} log has the details.`);
       }
       if (!removed.length) return { content: [{ type: 'text' as const, text: 'Nothing was forgotten: the conversations changed meanwhile.' }] };
       // Agent names, sites and ids are restricted to the accepted forms; titles (the user's words) are left out.
@@ -1129,7 +1129,7 @@ export function createServer(
             ? `This server gets ${credential}${profile.auth.type === 'oauth' ? '; signing in may open a browser window' : ''}.`
             : profile.auth.type === 'oauth'
               ? 'Signing in to it may open a browser window.'
-              : 'The bridge sends it no credential.',
+              : 'No credential is sent to it.',
           `It is saved in ${config.userSitesFile}.`,
         ].join('\n');
         const ok = await confirm(details);
@@ -1139,7 +1139,7 @@ export function createServer(
           await saveUserSite(config, agent, site);
         } catch (err) {
           log(`Could not save ${config.userSitesFile}: ${errorMessage(err)}`);
-          return errorResult('Could not save the site; the bridge log has the details.');
+          return errorResult(`Could not save the site; the ${DISPLAY_NAME} log has the details.`);
         }
         addToProfile(profile, site);
         log(`${agent}: added site ${site.label} (${site.url})`);
@@ -1188,7 +1188,7 @@ export function createServer(
           await new AuthStore(credentialsFile(config, agent, label)).clear();
         } catch (err) {
           log(`Could not remove site ${label} of ${agent}: ${errorMessage(err)}`);
-          return errorResult('Could not remove the site; the bridge log has the details.');
+          return errorResult(`Could not remove the site; the ${DISPLAY_NAME} log has the details.`);
         }
         removeFromProfile(profile, label);
         const removed = bridges.get(`${agent}@${label}`);

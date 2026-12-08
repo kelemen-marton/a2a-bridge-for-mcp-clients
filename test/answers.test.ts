@@ -71,13 +71,13 @@ describe('plain MCP mode: the tool limit', () => {
   it('asks with every left-out tool on its own line, and what forwarding them costs', () => {
     const { dropped } = planTools(profile(), [{ tools: tools(260) }]);
     const question = toolLimitQuestion('big', 260, DEFAULT_PLAIN_TOOLS, dropped);
-    assert.match(question, /^The MCP server of agent big lists 260 tools, more than the 256 the bridge forwards per agent, so 4 tools are left out:\n- t0256: Tool 256\. Second line\.\n- t0257/);
+    assert.match(question, /^The MCP server of agent big lists 260 tools, more than the 256 Pro-Tool-Call forwards per agent, so 4 tools are left out:\n- t0256: Tool 256\. Second line\.\n- t0257/);
     assert.match(question, /Forward all 260 for big from now on\? Every forwarded tool’s name, description and input schema goes to the model/);
     assert.match(question, /forwardedTools\.max/);
     // Over the ceiling, the question offers the ceiling; a long list is cut with a count.
     const huge = planTools(profile(), [{ tools: tools(3000).slice(0, 2000) }], DEFAULT_PLAIN_TOOLS).dropped;
     const capped = toolLimitQuestion('big', 2000, DEFAULT_PLAIN_TOOLS, huge);
-    assert.match(capped, /Forward the first 1024, the most the bridge forwards, for big/);
+    assert.match(capped, /Forward the first 1024, the most Pro-Tool-Call forwards, for big/);
     assert.match(capped, /- … and \d+ more\n/);
     assert.ok(capped.length < 20_000);
   });

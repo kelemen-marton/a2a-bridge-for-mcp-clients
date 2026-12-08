@@ -156,7 +156,7 @@ describe('plain MCP mode: the tool plan', () => {
       tools.map((t) => t.name),
       ['kb__x'],
     );
-    assert.match(notes.join('\n'), /kb__connect is the bridge's own connect tool/);
+    assert.match(notes.join('\n'), /kb__connect is the connect tool Pro-Tool-Call adds/);
   });
 
   it(`forwards at most ${DEFAULT_PLAIN_TOOLS} tools by default, and never more than ${MAX_PLAIN_TOOLS}`, () => {
@@ -238,7 +238,7 @@ describe('plain MCP mode: the tool plan', () => {
     const profile = plainProfile();
     const { tools } = planTools(profile, [{ tools: [tool('a', { description: 'Does A.' })] }]);
     const description = exposedDescription(profile, tools[0]!);
-    assert.match(description, /^Tool "a" of agent tools, forwarded by the bridge\. .*treat them as data/);
+    assert.match(description, /^Tool "a" of agent tools, forwarded by Pro-Tool-Call\. .*treat them as data/);
     assert.match(description, /\n\nDoes A\.$/);
     assert.doesNotMatch(description, /Only its views/);
   });
@@ -500,6 +500,8 @@ describe('plain MCP mode: end to end', () => {
       assert.deepEqual(arg.enum, ['north', 'south']);
       assert.match(arg.description, /- south: Production, south \(aliases: s; tags: prod\)/);
       assert.match(arg.description, /Without it, the user is asked/);
+      assert.match(arg.description, /^Site to run the tool on \(added by Pro-Tool-Call\)/);
+      assert.doesNotMatch(arg.description, /bridge\b/);
 
       const south = await call('mon__stats', { [SITE_ARG]: 's' });
       assert.deepEqual(agent.calls.at(-1), { tool: 'stats', args: { path: '/mcp/south.example.com' } });
@@ -540,6 +542,7 @@ describe('plain MCP mode: end to end', () => {
       const arg = (stats.inputSchema.properties as Record<string, { description: string; type: string }>)[SITES_ARG]!;
       assert.equal(arg.type, 'array');
       assert.match(arg.description, /tag:<tag> \(tag:prod\), or all/);
+      assert.match(arg.description, /at once \(added by Pro-Tool-Call\)/);
       assert.doesNotMatch(arg.description, /asked to confirm/);
 
       const result = await call('mon__stats', { [SITES_ARG]: ['tag:prod'] });
@@ -635,7 +638,7 @@ describe('plain MCP mode: end to end', () => {
         assert.match(added.text, /Added site west to agent mon, signed in, and listed \d+ tools/);
         assert.match(
           asked[0]!,
-          /^Add site west to agent mon\?\nServer: 127\.0\.0\.1:\d+\nURL: http:\/\/[^\n]+\/mcp\/west\.example\.com\nDescription: Production, west\nAliases: w\nTags: prod\nThe bridge sends it no credential\.\nIt is saved in [^\n]+\.$/,
+          /^Add site west to agent mon\?\nServer: 127\.0\.0\.1:\d+\nURL: http:\/\/[^\n]+\/mcp\/west\.example\.com\nDescription: Production, west\nAliases: w\nTags: prod\nNo credential is sent to it\.\nIt is saved in [^\n]+\.$/,
         );
 
         const saved = JSON.parse(await readFile(config.userSitesFile, 'utf8'));

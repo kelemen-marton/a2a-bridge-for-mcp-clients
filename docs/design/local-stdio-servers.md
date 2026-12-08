@@ -135,11 +135,11 @@ Editing JSON by hand is the baseline. Two commands write the same entries for th
 ```bash
 ptc agents add filesystem --description "Local files." -- npx -y @modelcontextprotocol/server-filesystem
 ptc instances add filesystem inbox --no-inherit-args -- -y @modelcontextprotocol/server-filesystem@2026.1.0 ~/Downloads ~/Documents/UsefulStuff
-ptc instances add filesystem --env forge-dev -- ~/Projects/forge
+ptc instances add filesystem --environment forge-dev -- ~/Projects/forge
 ```
 
-- `ptc agents add <agent> [--description …] [--env NAME=value] [--secret-env NAME=PTC_SECRET_…] [--cwd …] -- <command> [args…]` adds a local agent with its command and shared parameters.
-- `ptc instances add <agent> <name> …` adds a named instance on the agent; `ptc instances add <agent> --env <environment> …` adds the environment's own instance and puts the agent in its `select`, turning a string environment into the object form. Both take `--env NAME=value`, `--secret-env`, `--cwd` and `--no-inherit-args`, with the parameters after `--`.
+- `ptc agents add <agent> [--description …] [--var NAME=value] [--secret-var NAME=PTC_SECRET_…] [--cwd …] -- <command> [args…]` adds a local agent with its command and shared parameters.
+- `ptc instances add <agent> <name> …` adds a named instance on the agent; `ptc instances add <agent> --environment <environment> …` adds the environment's own instance and puts the agent in its `select`, turning a string environment into the object form. Both take `--var NAME=value`, `--secret-var`, `--cwd` and `--no-inherit-args`, with the parameters after `--`.
 - Everything after `--` is stored as given, one array item per word; the shell has already split it, and the bridge never runs a shell.
 - Each command reads the profile file, applies the change, validates the whole file with the same schema the server uses, shows the change, and writes it only after the user confirms (or with `--yes`). The previous file is kept as `agents.json.bak`, and the new one keeps its mode.
 - They refuse to write a profile file the user doesn't own, the same rule that decides whether local servers run at all (see below), and refuse a name that already exists unless `--replace` is given.

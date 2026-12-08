@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { DEFAULT_INHERITED_ENV_VARS } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { activate, checkEnvironments, describeLocalServers } from '../src/activation.ts';
-import { childEnvironment, describeRun, expandHome, localRun, localServersRefused, type LocalRun, type OwnershipDeps } from '../src/local.ts';
+import { childEnvironment, describeRun, expandHome, localRun, localServersRefused, shownArgs, type LocalRun, type OwnershipDeps } from '../src/local.ts';
 import { checkLocalServers, parseProfiles, userSitesRefused, type Profiles } from '../src/profiles.ts';
 
 const fs = { mcpMode: 'plain', mcpTools: { command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem'] } };
@@ -207,6 +207,14 @@ describe('local servers: command lines', () => {
     assert.deepEqual(r, { command: home('bin/server'), args: [home('data'), home('more')], env: {}, secretEnv: {}, cwd: '/home/me', source: 'environment' });
   });
 
+  it('hides likely credentials in the command line shown', () => {
+    assert.deepEqual(
+      shownArgs(['postgresql://user:s3cret@db:5432/app', '--token', 'abc', '--api-key=xyz', '--client-secret', 's', '--root', '~/p', '--keep-alive', 'on', 'https://h/x@y', '--password', '--next']),
+      ['postgresql://***@db:5432/app', '--token', '***', '--api-key=***', '--client-secret', '***', '--root', '~/p', '--keep-alive', 'on', 'https://h/x@y', '--password', '--next'],
+    );
+    assert.equal(describeRun({ command: 'srv', args: ['--db=mysql://root:pw@h/x', '--auth-token', 't'], env: {}, secretEnv: {}, source: 'agent' }), 'srv --db=mysql://***@h/x --auth-token ***');
+  });
+
   it('quotes parameters with spaces and names environment variables without their values', () => {
     const r: LocalRun = { command: 'srv', args: ['a b', '', 'c'], env: { A: 'x' }, secretEnv: { T: 'PTC_SECRET_T' }, cwd: '/w', source: 'agent' };
     assert.equal(describeRun(r), 'srv "a b" "" c (in /w) (with A, T set)');
@@ -242,9 +250,11 @@ describe('local servers: the environment a server starts with', () => {
 
 describe('local servers: which profile files may start programs', () => {
   const me = 501;
-  const deps = (files: Record<string, { uid: number; mode: number } | Error>, extra: Partial<OwnershipDeps> = {}): OwnershipDeps => ({
+  type Entry = { uid: number; mode: number; ino?: number; dev?: number };
+  // Folders not listed are system folders: root's, writable only by root.
+  const deps = (files: Record<string, Entry | Error>, extra: Partial<OwnershipDeps> = {}): OwnershipDeps => ({
     stat: async (path) => {
-      const entry = files[path];
+      const entry = files[path] ?? (path.endsWith('.json') ? undefined : { uid: 0, mode: 0o40755 });
       if (!entry) throw new Error(`unexpected stat of ${path}`);
       if (entry instanceof Error) throw entry;
       return entry;
@@ -266,14 +276,37 @@ describe('local servers: which profile files may start programs', () => {
   for (const [name, files, reason] of [
     ["another user's file", { ...mine, [file]: { uid: 0, mode: 0o100644 } }, /the profile file \(.*\) belongs to another user/],
     ['a group-writable file', { ...mine, [file]: { uid: me, mode: 0o100664 } }, /other users can change the profile file/],
-    ['a world-writable folder', { ...mine, [dir]: { uid: me, mode: 0o40777 } }, /other users can change the folder of the profile file/],
-    ["another user's folder", { ...mine, [dir]: { uid: 502, mode: 0o40755 } }, /the folder of the profile file .* belongs to another user/],
+    ['a world-writable folder', { ...mine, [dir]: { uid: me, mode: 0o40777 } }, /other users can change the folder \/home\/me\/.config\/pro-tool-call, which holds the profile file/],
+    ["another user's folder", { ...mine, [dir]: { uid: 502, mode: 0o40755 } }, /the folder \/home\/me\/.config\/pro-tool-call, which holds the profile file .* belongs to another user/],
+    ['a group-writable folder further up', { ...mine, '/home/me': { uid: me, mode: 0o40775 } }, /other users can change the folder \/home\/me,/],
+    ["another user's folder further up", { ...mine, '/home': { uid: 502, mode: 0o40755 } }, /the folder \/home, which holds/],
     ['a file that cannot be checked', { ...mine, [file]: new Error('EACCES') }, /can't be checked: EACCES/],
   ] as const) {
     it(`refuses ${name}`, async () => {
       assert.match((await localServersRefused(file, deps(files)))!, reason);
     });
   }
+
+  it('allows a sticky folder others may write to, like /tmp', async () => {
+    assert.equal(await localServersRefused(file, deps({ ...mine, '/home': { uid: 0, mode: 0o41777 } })), undefined);
+  });
+
+  it('checks the folders of the real file, for a symlinked profile file', async () => {
+    const real = '/team/shared/agents.json';
+    const link = deps({ [real]: { uid: me, mode: 0o100600 }, '/team/shared': { uid: me, mode: 0o40775 } }, { realpath: async () => real });
+    assert.match((await localServersRefused(file, link, { uid: me, mode: 0o100600 }))!, /other users can change the folder \/team\/shared,/);
+  });
+
+  it('refuses a file replaced between reading and checking', async () => {
+    const files = { ...mine, [file]: { uid: me, mode: 0o100644, ino: 2, dev: 1 } };
+    const withReal = deps(files, { realpath: async (p) => p });
+    assert.equal(await localServersRefused(file, withReal, { uid: me, mode: 0o100644, ino: 2, dev: 1 }), undefined);
+    assert.match((await localServersRefused(file, withReal, { uid: me, mode: 0o100644, ino: 9, dev: 1 }))!, /was replaced while it was read/);
+  });
+
+  it('checks the file as it was read, not as it is now', async () => {
+    assert.match((await localServersRefused(file, deps(mine), { uid: 502, mode: 0o100644 }))!, /belongs to another user/);
+  });
 
   it('needs PTC_LOCAL_SERVERS=1 on Windows', async () => {
     const win = { platform: 'win32' as const, uid: undefined };

@@ -4,7 +4,8 @@
  * tolerate. Profiles come from a JSON file; without one, the Rovo preset is
  * the only agent.
  */
-import { readFile, stat } from 'node:fs/promises';
+import { open, readFile, realpath, stat } from 'node:fs/promises';
+import type { Stats } from 'node:fs';
 import { dirname } from 'node:path';
 import { z } from 'zod';
 import { assertSecureUrl } from './http.ts';
@@ -1056,6 +1057,7 @@ export function defaultProfiles(): Profiles {
 /** The real file system and user, for the ownership check of local servers. */
 export const realOwnership = (): OwnershipDeps => ({
   stat,
+  realpath,
   uid: typeof process.getuid === 'function' ? process.getuid() : undefined,
   platform: process.platform,
   env: process.env,
@@ -1065,10 +1067,10 @@ export const realOwnership = (): OwnershipDeps => ({
  * Leaves out the local servers when the profile file may not start programs (see local.ts), with the reason
  * in `localServersSkipped`. Environments keep naming them: their selectors then match nothing.
  */
-export async function checkLocalServers(profiles: Profiles, file: string, deps: OwnershipDeps = realOwnership()): Promise<Profiles> {
+export async function checkLocalServers(profiles: Profiles, file: string, deps: OwnershipDeps = realOwnership(), opened?: Stats): Promise<Profiles> {
   const local = [...profiles.agents.values()].filter((p) => p.local).map((p) => p.name);
   if (!local.length) return profiles;
-  const refused = await localServersRefused(file, deps);
+  const refused = await localServersRefused(file, deps, opened);
   if (!refused) return profiles;
   const agents = new Map([...profiles.agents].filter(([, p]) => !p.local));
   const environmentInstances = Object.fromEntries(
@@ -1082,21 +1084,37 @@ export async function checkLocalServers(profiles: Profiles, file: string, deps: 
   };
 }
 
-export async function loadProfiles(file: string, deps?: OwnershipDeps): Promise<Profiles> {
-  let text: string;
+/**
+ * The profile file's text and the stats of the very file read (one descriptor for both, so the ownership check
+ * sees what was read); undefined when there is no file.
+ */
+export async function readProfileFile(file: string): Promise<{ text: string; stats: Stats } | undefined> {
+  let handle;
   try {
-    text = await readFile(file, 'utf8');
+    handle = await open(file, 'r');
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return defaultProfiles();
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw err;
   }
+  try {
+    const stats = await handle.stat();
+    return { text: await handle.readFile('utf8'), stats };
+  } finally {
+    await handle.close();
+  }
+}
+
+export async function loadProfiles(file: string, deps?: OwnershipDeps): Promise<Profiles> {
+  const read = await readProfileFile(file);
+  if (!read) return defaultProfiles();
+  const { text } = read;
   let raw: unknown;
   try {
     raw = JSON.parse(text);
   } catch (err) {
     throw new Error(`${file} is not valid JSON: ${(err as Error).message}`);
   }
-  return checkLocalServers(parseProfiles(raw, file), file, deps);
+  return checkLocalServers(parseProfiles(raw, file), file, deps, read.stats);
 }
 
 /** Reads a secret from its (prefixed) environment variable. */

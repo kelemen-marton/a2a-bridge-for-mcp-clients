@@ -1484,9 +1484,10 @@ export class PlainAgent {
       {
         title: `${this.profile.local ? 'Start' : 'Connect to'} ${this.profile.name}`,
         description: this.profile.local
-          ? `Start agent ${this.profile.name}'s local MCP server and list its tools, which then appear as ${prefixOf(this.profile)}__<tool> ` +
+          ? `Start the local MCP server of agent ${this.profile.name} and list its tools, which then appear as ${prefixOf(this.profile)}__<tool> ` +
             `(the client is told the tool list changed). Use it when the user wants something from ${this.profile.name} and its tools are not listed yet; ` +
-            'once they are, call them directly. It starts the program the profile names, saves the tool list, and changes nothing. ' +
+            'once they are, call them directly. It runs the program the profile file names (never one given here), saves the tool list, and changes nothing else; ' +
+            'if the program can\'t be started or keeps failing, the answer says why. ' +
             'Returns one line naming the tools the server lists and those forwarded.'
           : `Sign in to agent ${this.profile.name} and list its MCP server's tools, which then appear as ${prefixOf(this.profile)}__<tool> ` +
           `(the client is told the tool list changed). Use it when the user wants something from ${this.profile.name} and its tools are not listed yet; ` +

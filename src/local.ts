@@ -132,10 +132,30 @@ export function localRun(
   };
 }
 
-/** The command line for logs and `list_agents`: arguments with spaces or quotes are quoted. Never the environment's values. */
+/** Flags whose value is a credential: `--token`, `--api-key`, `--password`, `--client-secret` and the like. */
+const SECRET_FLAG = /^--?[\w-]*(?:token|password|passwd|pwd|secret|api[-_]?key|access[-_]?key|private[-_]?key|credentials?|auth)[\w-]*$/i;
+
+/**
+ * Arguments as shown, with what is likely a credential hidden: the user info of URLs (`postgresql://user:pass@host`)
+ * and the values of SECRET_FLAG flags, given as `--token=x` or as the next argument.
+ */
+export function shownArgs(args: readonly string[]): string[] {
+  return args.map((arg, i) => {
+    const eq = arg.indexOf('=');
+    if (eq > 0 && SECRET_FLAG.test(arg.slice(0, eq))) return `${arg.slice(0, eq)}=***`;
+    const previous = args[i - 1];
+    if (previous !== undefined && !previous.includes('=') && SECRET_FLAG.test(previous) && !arg.startsWith('-')) return '***';
+    return arg.replace(/([a-z][a-z0-9+.-]*:\/\/)[^@/\s]+@/gi, '$1***@');
+  });
+}
+
+/**
+ * The command line for logs and `list_agents`: arguments with spaces or quotes are quoted, and likely credentials
+ * hidden (see shownArgs). Never the environment's values.
+ */
 export function describeRun(run: LocalRun): string {
   const quote = (a: string): string => (a === '' || /[\s"'\\]/.test(a) ? JSON.stringify(a) : a);
-  const line = [run.command, ...run.args].map(quote).join(' ');
+  const line = [run.command, ...shownArgs(run.args)].map(quote).join(' ');
   const names = [...Object.keys(run.env), ...Object.keys(run.secretEnv)];
   return line + (run.cwd ? ` (in ${run.cwd})` : '') + (names.length ? ` (with ${[...new Set(names)].join(', ')} set)` : '');
 }
@@ -164,7 +184,9 @@ export function childEnvironment(run: LocalRun, source: NodeJS.ProcessEnv = proc
 
 /** What the ownership check reads, injectable for tests. */
 export interface OwnershipDeps {
-  stat: (path: string) => Promise<Pick<Stats, 'uid' | 'mode'>>;
+  stat: (path: string) => Promise<Pick<Stats, 'uid' | 'mode'> & Partial<Pick<Stats, 'dev' | 'ino'>>>;
+  /** The file's real path, symlinks resolved (default: the path as given). */
+  realpath?: (path: string) => Promise<string>;
   /** The current user's id; undefined where there is none (Windows). */
   uid: number | undefined;
   platform: NodeJS.Platform;
@@ -174,30 +196,46 @@ export interface OwnershipDeps {
 /** Group or others may write. */
 const writableByOthers = (mode: number): boolean => (mode & 0o022) !== 0;
 
+/** Others may write, and it isn't a sticky folder (like /tmp, where only an entry's owner may replace it). */
+const openToOthers = (mode: number, folder: boolean): boolean => writableByOthers(mode) && !(folder && (mode & 0o1000) !== 0);
+
 /**
  * Why the local servers of a profile file may not run, or undefined when they may. A profile file can point to
- * one an administrator shares; only a file the user alone controls may start programs. On Windows, where file
- * ownership isn't checked this way, `PTC_LOCAL_SERVERS=1` allows them instead.
+ * one an administrator shares; only a file the user alone controls may start programs, as OpenSSH's StrictModes
+ * asks of its files. So the file must belong to the user and be writable only by them, and so must every folder
+ * from its real location (symlinks resolved) up to the root, where root may own a folder too. `opened` are the
+ * stats of the file as it was read (`fstat` of the descriptor), so that what is checked is what was read.
+ * On Windows, where file ownership isn't checked this way, `PTC_LOCAL_SERVERS=1` allows them instead.
  */
-export async function localServersRefused(file: string, deps: OwnershipDeps): Promise<string | undefined> {
+export async function localServersRefused(
+  file: string,
+  deps: OwnershipDeps,
+  opened?: Pick<Stats, 'uid' | 'mode'> & Partial<Pick<Stats, 'dev' | 'ino'>>,
+): Promise<string | undefined> {
   if (deps.platform === 'win32' || deps.uid === undefined) {
     const { value, variable } = setting(deps.env, 'LOCAL_SERVERS');
     const on = ['1', 'true', 'yes', 'on'].includes((value ?? '').trim().toLowerCase());
     return on ? undefined : `on this system, local servers run only when ${variable}=1 is set`;
   }
-  for (const [path, what] of [
-    [file, 'the profile file'],
-    [dirname(file), 'the folder of the profile file'],
-  ] as const) {
-    let stats: Pick<Stats, 'uid' | 'mode'>;
-    try {
-      stats = await deps.stat(path);
-    } catch (err) {
-      return `${what} (${path}) can't be checked: ${(err as Error).message}`;
+  const what = `the profile file (${file})`;
+  try {
+    const stats = opened ?? (await deps.stat(file));
+    if (stats.uid !== deps.uid) return `${what} belongs to another user`;
+    if (writableByOthers(stats.mode)) return `other users can change ${what}; make it writable only by you (chmod go-w)`;
+    const real = deps.realpath ? await deps.realpath(file) : file;
+    if (opened && deps.realpath) {
+      // The file read must be the one found at its real path now; else it was replaced in between.
+      const now = await deps.stat(real);
+      if (now.ino !== opened.ino || now.dev !== opened.dev) return `${what} was replaced while it was read`;
     }
-    // The folder may also belong to root (a system-wide folder the user can't write anyway).
-    if (stats.uid !== deps.uid && !(path !== file && stats.uid === 0)) return `${what} (${path}) belongs to another user`;
-    if (writableByOthers(stats.mode)) return `other users can change ${what} (${path}); make it writable only by you (chmod go-w)`;
+    for (let folder = dirname(real); ; folder = dirname(folder)) {
+      const f = await deps.stat(folder);
+      if (f.uid !== deps.uid && f.uid !== 0) return `the folder ${folder}, which holds ${what}, belongs to another user`;
+      if (openToOthers(f.mode, true)) return `other users can change the folder ${folder}, which holds ${what}; make it writable only by you (chmod go-w)`;
+      if (dirname(folder) === folder) break;
+    }
+  } catch (err) {
+    return `${what} can't be checked: ${(err as Error).message}`;
   }
   return undefined;
 }

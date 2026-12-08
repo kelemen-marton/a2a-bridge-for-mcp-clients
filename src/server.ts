@@ -722,9 +722,10 @@ export function createServer(
     {
       title: 'List agents and sign-ins',
       description:
-        'List the configured A2A agents with their skill names, sites and sign-in state (the site, and for Atlassian ' +
+        'List the configured agents: A2A agents with their skill names, MCP servers whose own tools are forwarded, and local ' +
+        'servers with the command line they run, each with its sites and sign-in state (the site, and for Atlassian ' +
         'sign-ins its cloud id, organization and account), to choose an agent or check whether a sign-in is needed. ' +
-        'It reads saved sign-ins and fetches public agent cards; it never signs in or sends credentials. ' +
+        'It reads saved sign-ins and fetches public agent cards; it never signs in, sends credentials or starts a server. ' +
         "Use get_agent_skills instead for one agent's skill details and input schemas, and list_agent_tasks for saved conversations. " +
         'Returns one text block with a section per agent.',
       inputSchema: {},

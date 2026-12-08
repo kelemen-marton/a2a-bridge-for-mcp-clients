@@ -10,7 +10,7 @@ import { activate } from '../src/activation.ts';
 import { connect, localBridge } from '../src/bridge.ts';
 import { loadConfig } from '../src/config.ts';
 import type { LocalRun } from '../src/local.ts';
-import { cmdArgument, LineSplitter, LocalProcessTransport, MessageReader, rateLimited, RestartPolicy, startError, windowsCommand } from '../src/local-process.ts';
+import { cmdArgument, LineSplitter, LocalProcessTransport, MessageReader, rateLimited, RestartPolicy, startError, STOP_GRACE_MS, stopLocalServers, windowsCommand } from '../src/local-process.ts';
 import { PlainMcpClient } from '../src/plain-client.ts';
 import { parseProfiles } from '../src/profiles.ts';
 
@@ -142,6 +142,19 @@ describe('local servers: start errors', () => {
     await assert.rejects(transport.start(), /was not found/);
   });
 
+  it('fails a client call at once, without hanging, when the program is missing', async () => {
+    const c = new PlainMcpClient({ url: 'stdio:missing', version: '1.0' }, undefined, undefined, {
+      label: 'missing',
+      requestTimeoutMs: 20_000,
+      transport: () =>
+        new LocalProcessTransport({ command: '/nonexistent/pro-tool-call-test-server', args: [], env: {}, secretEnv: {}, source: 'agent' }, { label: 'missing', maxMessageBytes: 1024, logLine: () => undefined }),
+    });
+    const started = Date.now();
+    await assert.rejects(c.listTools(), /was not found/);
+    assert.ok(Date.now() - started < 5_000);
+    await c.close();
+  });
+
   it('fails before starting when a secret is not set', async () => {
     const transport = new LocalProcessTransport(
       { command: process.execPath, args: [FIXTURE], env: {}, secretEnv: { TOKEN: 'PTC_SECRET_NOT_SET_IN_TESTS' }, source: 'agent' },
@@ -234,6 +247,32 @@ describe('local servers: a real process', () => {
     await c.close();
     assert.ok(await gone(pid), 'the server stopped');
     assert.ok(await gone(grandchild), 'what it started stopped too');
+  });
+
+  it('sends SIGKILL to the group after the grace period, even once the server itself has exited', { skip: !posix && 'process groups are POSIX' }, async () => {
+    const signals: string[] = [];
+    const transport = new LocalProcessTransport(run(), {
+      label: 'fixture',
+      maxMessageBytes: 1024 * 1024,
+      logLine: () => undefined,
+      killGroup: (pid, signal) => {
+        signals.push(signal);
+        process.kill(-pid, signal);
+      },
+    });
+    await transport.start();
+    await transport.close();
+    assert.deepEqual(signals, ['SIGTERM']);
+    await new Promise((r) => setTimeout(r, STOP_GRACE_MS + 300));
+    assert.deepEqual(signals, ['SIGTERM', 'SIGKILL']);
+  });
+
+  it('stops every running server on shutdown', { skip: !posix && 'process groups are POSIX' }, async () => {
+    const c = client(run());
+    const pid = (await whoami(c)).pid;
+    await stopLocalServers(1_000);
+    assert.ok(await gone(pid));
+    await c.close();
   });
 
   it('runs through a local agent of a profile, with the instance its environment picks', async () => {

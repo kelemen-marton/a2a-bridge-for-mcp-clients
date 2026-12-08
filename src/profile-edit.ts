@@ -5,10 +5,11 @@
  * writes it only once the user confirms (or with `--yes`), keeping the previous file as `<file>.bak` and its mode.
  * They refuse a file the user doesn't own, the same rule that decides whether local servers run at all.
  */
-import { chmod, copyFile, readFile, rename, stat, writeFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { copyFile, open, rename } from 'node:fs/promises';
 import { checkEnvironments } from './activation.ts';
 import { localServersRefused, type OwnershipDeps } from './local.ts';
-import { checkLocalServers, parseProfiles, realOwnership } from './profiles.ts';
+import { checkLocalServers, parseProfiles, readProfileFile, realOwnership } from './profiles.ts';
 
 type Json = Record<string, unknown>;
 
@@ -201,32 +202,37 @@ export interface EditDeps {
  */
 export async function editProfileFile(file: string, change: (raw: Json) => ProfileChange, { yes = false, ...deps }: EditDeps & { yes?: boolean }): Promise<boolean> {
   const ownership = deps.ownership ?? realOwnership();
-  let text: string;
-  try {
-    text = await readFile(file, 'utf8');
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') throw new Error(`There is no profile file at ${file}; "init" writes a starter one`);
-    throw err;
-  }
-  const refused = await localServersRefused(file, ownership);
+  const read = await readProfileFile(file);
+  if (!read) throw new Error(`There is no profile file at ${file}; "init" writes a starter one`);
+  const { text, stats } = read;
+  // The file read is the one checked (and written below, at its real path).
+  const refused = await localServersRefused(file, ownership, stats);
   if (refused) throw new Error(`Not changing ${file}: ${refused}`);
   const current: unknown = JSON.parse(text);
   if (!isObject(current)) throw new Error(`${file} does not hold a JSON object`);
   const result = change(current);
   // The same checks the server makes when it starts.
-  const profiles = await checkLocalServers(parseProfiles(result.raw, file), file, ownership);
+  const profiles = await checkLocalServers(parseProfiles(result.raw, file), file, ownership, stats);
   checkEnvironments(profiles, file);
   deps.show(describeChange(file, result));
   if (!yes && !(await deps.confirm(`Write this change to ${file}?`))) {
     deps.show('Nothing was written.');
     return false;
   }
-  const { mode } = await stat(file);
-  await copyFile(file, `${file}.bak`);
-  const temp = `${file}.${process.pid}.tmp`;
-  await writeFile(temp, `${JSON.stringify(result.raw, null, 2)}\n`, { mode: mode & 0o777 });
-  await chmod(temp, mode & 0o777);
-  await rename(temp, file);
+  // A symlinked profile file stays a link: the file it points to is the one replaced.
+  const target = ownership.realpath ? await ownership.realpath(file) : file;
+  const mode = stats.mode & 0o777;
+  await copyFile(target, `${target}.bak`);
+  const temp = `${target}.${randomBytes(6).toString('hex')}.tmp`;
+  const handle = await open(temp, 'wx', mode);
+  try {
+    await handle.writeFile(`${JSON.stringify(result.raw, null, 2)}\n`);
+    await handle.chmod(mode);
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+  await rename(temp, target);
   deps.show(`Wrote ${file} (the previous file is ${file}.bak). The next start of the server uses it.`);
   return true;
 }

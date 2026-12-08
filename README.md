@@ -2,7 +2,7 @@
 
 # Pro-Tool-Call
 
-[![npm](https://img.shields.io/npm/v/pro-tool-call)](https://www.npmjs.com/package/pro-tool-call) [![CI](https://github.com/kelemen-marton/pro-tool-call/actions/workflows/ci.yml/badge.svg)](https://github.com/kelemen-marton/pro-tool-call/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/pro-tool-call)](https://www.npmjs.com/package/pro-tool-call) [![CI](https://github.com/kelemen-marton/pro-tool-call/actions/workflows/ci.yml/badge.svg)](https://github.com/kelemen-marton/pro-tool-call/actions/workflows/ci.yml) [![Pro-Tool-Call MCP server](https://glama.ai/mcp/servers/kelemen-marton/pro-tool-call/badges/score.svg)](https://glama.ai/mcp/servers/kelemen-marton/pro-tool-call)
 
 **One MCP connection to every site, agent and protocol.**
 

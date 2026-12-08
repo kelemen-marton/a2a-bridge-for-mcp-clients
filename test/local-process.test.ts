@@ -127,9 +127,11 @@ describe('local servers: a real process', () => {
     const me = await whoami(c);
     assert.deepEqual(me.args, ['--root', '/data']);
     assert.equal(me.cwd, process.cwd());
-    const allowed = new Set([...DEFAULT_INHERITED_ENV_VARS, 'LOG_LEVEL', 'TOKEN']);
-    // The platform may add a few of its own (macOS adds __CF_USER_TEXT_ENCODING); nothing of the bridge's.
-    const extra = me.env.filter((name) => !allowed.has(name) && !name.startsWith('__CF'));
+    // Windows names ignore case, and the platform adds a few of its own to every process (macOS
+    // __CF_USER_TEXT_ENCODING; Windows LOGONSERVER, USERDOMAIN, WINDIR); nothing of the bridge's.
+    const platform = ['LOGONSERVER', 'USERDOMAIN', 'WINDIR'];
+    const allowed = new Set([...DEFAULT_INHERITED_ENV_VARS, ...(posix ? [] : platform), 'LOG_LEVEL', 'TOKEN'].map((n) => n.toUpperCase()));
+    const extra = me.env.filter((name) => !allowed.has(name.toUpperCase()) && !name.startsWith('__CF'));
     assert.deepEqual(extra, []);
     assert.ok(me.env.includes('LOG_LEVEL') && me.env.includes('TOKEN'));
     assert.ok(!me.env.includes('PTC_SECRET_FIXTURE'));

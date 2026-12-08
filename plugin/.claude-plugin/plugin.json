@@ -1,7 +1,7 @@
 {
   "name": "pro-tool-call",
   "displayName": "Pro-Tool-Call",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "One MCP connection to every site, agent and protocol, with a built-in Atlassian Rovo preset.",
   "author": {
     "name": "Márton Kelemen",
@@ -24,7 +24,7 @@
       "command": "npx",
       "args": [
         "-y",
-        "pro-tool-call@0.7.0"
+        "pro-tool-call@0.8.0"
       ],
       "env": {
         "PTC_PROFILES": "${user_config.profiles}",

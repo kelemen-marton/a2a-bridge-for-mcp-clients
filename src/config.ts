@@ -13,13 +13,20 @@ export const ENV_PREFIX = 'PTC_';
 export const LEGACY_ENV_PREFIX = 'A2A_BRIDGE_';
 
 /**
- * A setting from the environment: `PTC_<name>`, else `A2A_BRIDGE_<name>`. An empty variable counts as unset.
- * `variable` names the one that was read (or the new name when neither is set), for error messages.
+ * A Claude Desktop extension option the user left empty: depending on the client version, the manifest's
+ * `${user_config.<key>}` placeholder can reach the server as it is.
+ */
+const UNFILLED_OPTION = /^\$\{user_config\.[\w-]+\}$/;
+
+/**
+ * A setting from the environment: `PTC_<name>`, else `A2A_BRIDGE_<name>`. An empty variable, or an unfilled
+ * extension option, counts as unset. `variable` names the one that was read (or the new name when neither is set),
+ * for error messages.
  */
 export function setting(env: NodeJS.ProcessEnv, name: string): { value: string | undefined; variable: string } {
   for (const variable of [`${ENV_PREFIX}${name}`, `${LEGACY_ENV_PREFIX}${name}`]) {
     const value = env[variable];
-    if (value !== undefined && value !== '') return { value, variable };
+    if (value !== undefined && value !== '' && !UNFILLED_OPTION.test(value)) return { value, variable };
   }
   return { value: undefined, variable: `${ENV_PREFIX}${name}` };
 }

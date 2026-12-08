@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { describe, it } from 'node:test';
+import { setting } from '../src/config.ts';
+import { TOOLS } from '../src/help.ts';
 import { ICON_SVG } from '../src/icon.ts';
 import { APP_NAME, DESCRIPTION, DISPLAY_NAME, ICONS, REPOSITORY_URL, VERSION } from '../src/meta.ts';
 
@@ -76,5 +78,53 @@ describe('release metadata', () => {
       const setting = name.slice('PTC_'.length);
       assert.ok(sources.some((s) => s.includes(`'${setting}'`)), `${name} is not read by src/config.ts or src/activation.ts`);
     }
+  });
+});
+
+describe('Claude Desktop extension (mcpb/manifest.json)', () => {
+  it('matches the package and the server metadata', async () => {
+    const manifest = await readJson('mcpb/manifest.json');
+    const pkg = await readJson('package.json');
+    assert.equal(manifest.manifest_version, '0.3');
+    assert.equal(manifest.name, APP_NAME);
+    assert.equal(manifest.display_name, DISPLAY_NAME);
+    assert.equal(manifest.version, VERSION);
+    assert.equal(manifest.description, DESCRIPTION);
+    assert.equal(manifest.license, pkg.license);
+    assert.equal(manifest.author.name, pkg.author);
+    assert.equal(manifest.repository.url, REPOSITORY_URL);
+    assert.equal(manifest.homepage, REPOSITORY_URL);
+    assert.equal(manifest.compatibility.runtimes.node, pkg.engines.node);
+    assert.ok(manifest.keywords.every((k: string) => pkg.keywords.includes(k)));
+  });
+
+  it('runs the bundled dist/index.js with the icon from branding/ and lists the fixed tools', async () => {
+    const manifest = await readJson('mcpb/manifest.json');
+    // scripts/pack-mcpb.mjs copies branding/icon.png (checked above) to the bundle's icon.png.
+    assert.equal(manifest.icon, 'icon.png');
+    assert.equal(manifest.server.type, 'node');
+    assert.equal(manifest.server.entry_point, 'dist/index.js');
+    assert.equal(manifest.server.mcp_config.command, 'node');
+    assert.deepEqual(manifest.server.mcp_config.args, ['${__dirname}/dist/index.js']);
+    assert.deepEqual(manifest.tools, TOOLS.map(({ name, summary }) => ({ name, description: summary })));
+    // Plain mode forwards a server's own tools, and each agent may add a connect tool.
+    assert.equal(manifest.tools_generated, true);
+  });
+
+  it('passes each option to a PTC_ variable the bridge reads, and an empty option counts as unset', async () => {
+    const manifest = await readJson('mcpb/manifest.json');
+    const server = await readJson('server.json');
+    const documented = new Set(server.packages[0].environmentVariables.map((v: { name: string }) => v.name));
+    const env: Record<string, string> = manifest.server.mcp_config.env;
+    const option = (placeholder: string) => /^\$\{user_config\.([\w-]+)\}$/.exec(placeholder)?.[1];
+    assert.deepEqual(Object.values(env).map(option).sort(), Object.keys(manifest.user_config).sort(), 'each option once, nothing else');
+    for (const [variable, placeholder] of Object.entries(env)) {
+      assert.ok(documented.has(variable), `${variable} is not a documented setting`);
+      assert.equal(manifest.user_config[option(placeholder)!].required, false);
+      // A client that passes an unfilled option's placeholder unchanged leaves the setting at its default.
+      assert.equal(setting({ [variable]: placeholder }, variable.slice('PTC_'.length)).value, undefined);
+    }
+    assert.equal(manifest.user_config.profiles.type, 'file');
+    assert.equal(manifest.user_config.log_payloads.type, 'boolean');
   });
 });

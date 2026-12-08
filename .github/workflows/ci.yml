@@ -48,3 +48,11 @@ jobs:
         run: npm run build
       - name: Smoke-test the MCP stdio server
         run: node scripts/smoke-test.mjs
+      - name: Pack and smoke-test the Claude Desktop extension
+        # The packing script uses the zip command, which Windows runners don't have.
+        if: runner.os != 'Windows'
+        run: |
+          npm run pack:mcpb
+          mkdir -p "$RUNNER_TEMP/mcpb"
+          unzip -q build/pro-tool-call-*.mcpb -d "$RUNNER_TEMP/mcpb"
+          node scripts/smoke-test.mjs "$RUNNER_TEMP/mcpb/dist/index.js"

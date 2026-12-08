@@ -45,6 +45,7 @@
     "test": "npm run typecheck && node --test \"test/**/*.test.ts\"",
     "prepack": "npm run build",
     "prepublishOnly": "npm test",
+    "pack:mcpb": "npm run build && node scripts/pack-mcpb.mjs",
     "start": "node dist/index.js"
   },
   "dependencies": {

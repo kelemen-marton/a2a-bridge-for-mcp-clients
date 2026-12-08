@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-08
+
+### Changed
+
+- The README shows the Glama score badge again, linking to the renamed listing.
+- `branding/` holds only the icon (`icon.svg` and `icon.png`); its generator and the old M2A icon are no longer kept in this repository.
+
 ## [0.6.0] - 2026-12-08
 
 ### Changed

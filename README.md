@@ -77,6 +77,17 @@ GUI apps often don't inherit your shell's `PATH` (nvm, for example). If `npx` is
 claude mcp add ptc -- npx -y pro-tool-call
 ```
 
+Or install it as a plugin, which updates with each release:
+
+```bash
+/plugin install pro-tool-call --marketplace kelemen-marton/pro-tool-call
+```
+
+The plugin runs `npx -y pro-tool-call@<version>` for its own version, with the same settings as the Claude Desktop extension
+(profile file, environment, request logging). Turn on auto-update for the `pro-tool-call` marketplace under **Marketplaces** in
+`/plugin`, or run `/plugin marketplace update pro-tool-call`. The plugin also works in Cowork sessions on your computer; for
+Claude Desktop chats, use the extension below.
+
 **Claude Desktop**: install the extension, which shows as Pro-Tool-Call with its icon. Download
 `pro-tool-call-<version>.mcpb` from the [latest release](https://github.com/kelemen-marton/pro-tool-call/releases/latest) and open it,
 or use **Settings → Extensions → Advanced settings → Install Extension…**. It runs the bundled server, so it needs no `npx`
@@ -793,8 +804,8 @@ GitHub Actions (`.github/workflows/ci.yml`) runs the typecheck, the unit tests, 
 
 ## Releasing
 
-1. Bump `version` in `package.json`, both versions in `server.json`, the `version` in `mcpb/manifest.json`, and the `version` and `pro-tool-call` dependency in `legacy/package.json` (tests check they match). Date the version's heading in `CHANGELOG.md`.
-2. Merge that to `main`, then tag and push: `git tag v0.2.0 && git push origin v0.2.0`.
+1. Bump `version` in `package.json`, both versions in `server.json`, the `version` in `mcpb/manifest.json` and in `plugin/.claude-plugin/plugin.json` (and the version in its `npx` arguments), and the `version` and `pro-tool-call` dependency in `legacy/package.json` (tests check they match). Date the version's heading in `CHANGELOG.md`.
+2. Merge that to `main`, then tag and push right away: `git tag v0.2.0 && git push origin v0.2.0`. The plugin marketplace reads `main`, so until npm has the new version, a plugin that updates in between can't start.
 3. The `Release` workflow checks the tag, versions and CHANGELOG, runs the tests, then:
    - publishes to npm with provenance through trusted publishing (no npm token is stored);
    - publishes `server.json` to the MCP Registry, logging in with GitHub's OIDC token;

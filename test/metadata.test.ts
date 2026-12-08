@@ -128,3 +128,48 @@ describe('Claude Desktop extension (mcpb/manifest.json)', () => {
     assert.equal(manifest.user_config.log_payloads.type, 'boolean');
   });
 });
+
+describe('plugin marketplace (.claude-plugin/marketplace.json, plugin/)', () => {
+  it('lists the one plugin from ./plugin under the same name', async () => {
+    const marketplace = await readJson('.claude-plugin/marketplace.json');
+    const plugin = await readJson('plugin/.claude-plugin/plugin.json');
+    assert.equal(marketplace.name, APP_NAME);
+    assert.equal(marketplace.owner.name, (await readJson('package.json')).author);
+    assert.deepEqual(
+      marketplace.plugins.map((p: { name: string; source: string }) => [p.name, p.source]),
+      [[APP_NAME, './plugin']],
+    );
+    // The version lives only in plugin.json: one in the entry too would be ignored, and could disagree.
+    assert.equal(marketplace.plugins[0].version, undefined);
+    assert.equal(marketplace.plugins[0].description, plugin.description);
+  });
+
+  it('matches the package, and runs exactly this version from npm, so an update comes with each release', async () => {
+    const plugin = await readJson('plugin/.claude-plugin/plugin.json');
+    const pkg = await readJson('package.json');
+    assert.equal(plugin.name, APP_NAME);
+    assert.equal(plugin.displayName, DISPLAY_NAME);
+    assert.equal(plugin.version, VERSION);
+    assert.equal(plugin.license, pkg.license);
+    assert.equal(plugin.author.name, pkg.author);
+    assert.equal(plugin.repository, REPOSITORY_URL);
+    assert.equal(plugin.homepage, REPOSITORY_URL);
+    assert.ok(plugin.keywords.every((k: string) => pkg.keywords.includes(k)));
+    assert.deepEqual(Object.keys(plugin.mcpServers), [APP_NAME]);
+    const server = plugin.mcpServers[APP_NAME];
+    assert.equal(server.command, 'npx');
+    assert.deepEqual(server.args, ['-y', `${pkg.name}@${VERSION}`]);
+  });
+
+  it('offers the same settings as the Claude Desktop extension', async () => {
+    const plugin = await readJson('plugin/.claude-plugin/plugin.json');
+    const manifest = await readJson('mcpb/manifest.json');
+    assert.deepEqual(plugin.mcpServers[APP_NAME].env, manifest.server.mcp_config.env);
+    assert.deepEqual(plugin.userConfig, manifest.user_config);
+  });
+
+  it('carries a copy of branding/icon.png', async () => {
+    const read = (file: string) => readFile(new URL(`../${file}`, import.meta.url));
+    assert.ok((await read('plugin/.claude-plugin/icon.png')).equals(await read('branding/icon.png')));
+  });
+});

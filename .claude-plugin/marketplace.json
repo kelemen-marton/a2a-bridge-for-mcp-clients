@@ -1,0 +1,15 @@
+{
+  "name": "pro-tool-call",
+  "description": "Pro-Tool-Call as a plugin that updates with each release.",
+  "owner": {
+    "name": "Márton Kelemen",
+    "url": "https://github.com/kelemen-marton"
+  },
+  "plugins": [
+    {
+      "name": "pro-tool-call",
+      "source": "./plugin",
+      "description": "One MCP connection to every site, agent and protocol, with a built-in Atlassian Rovo preset."
+    }
+  ]
+}

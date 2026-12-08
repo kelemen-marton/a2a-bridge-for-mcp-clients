@@ -13,6 +13,7 @@
  */
 import { setting } from './config.ts';
 import { findSite, type AgentProfile, type Profiles } from './profiles.ts';
+import { DISPLAY_NAME } from './meta.ts';
 
 export const ENABLED_VAR = 'PTC_ENABLED';
 export const ENV_VAR = 'PTC_ENV';
@@ -163,7 +164,7 @@ export function activate(profiles: Profiles, env: NodeJS.ProcessEnv = process.en
 /** The line for the server instructions: which environment is active, and the others by name. */
 export function describeActivation(activation: Activation, all: Profiles): string | undefined {
   const names = Object.keys(all.environments ?? {});
-  if (activation.disabled) return `The bridge loads no agents in this environment: ${activation.disabled}.`;
+  if (activation.disabled) return `${DISPLAY_NAME} loads no agents in this environment: ${activation.disabled}.`;
   if (!activation.environment) return undefined;
   const others = names.filter((n) => n !== activation.environment);
   const how = activation.source === 'variable' ? (activation.variable ?? ENV_VAR) : `the default; set ${ENV_VAR} to choose another`;

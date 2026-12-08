@@ -45,7 +45,7 @@ import { payloadLine, type TokenProvider } from './a2a.ts';
 import type { Endpoint } from './card.ts';
 import { assertSecureUrl, HttpError, MAX_RESPONSE_BYTES, type FetchFn } from './http.ts';
 import { log } from './log.ts';
-import { APP_NAME, VERSION } from './meta.ts';
+import { APP_NAME, DISPLAY_NAME, VERSION } from './meta.ts';
 import type { ToolMap } from './mcp-tools.ts';
 import { DEFAULT_RETRY, withRetries, type RetryPolicy } from './retry.ts';
 import { oneLine } from './text.ts';
@@ -392,7 +392,7 @@ export class PlainMcpClient {
    */
   async #relayed<T>(what: string, send: (relay: SiteRelay) => Promise<T>): Promise<T> {
     const call = this.#calls.at(-1);
-    if (!call) throw new McpError(ErrorCode.InvalidRequest, `The bridge passes on ${what} only during a tool call`);
+    if (!call) throw new McpError(ErrorCode.InvalidRequest, `${DISPLAY_NAME} passes on ${what} only during a tool call`);
     call.waiting++;
     call.touch();
     try {

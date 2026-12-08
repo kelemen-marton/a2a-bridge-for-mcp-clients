@@ -39,6 +39,7 @@ import { exposedName, FAN_OUT_CONCURRENCY, FORWARDED_FILE_TYPES, forwardsType, M
 import type { PlainMcpClient } from './plain-client.ts';
 import { findSite, type AgentProfile } from './profiles.ts';
 import { oneLine } from './text.ts';
+import { DISPLAY_NAME } from './meta.ts';
 
 /** Pages of prompts/list read per site at most. */
 const MAX_PROMPT_PAGES = 20;
@@ -400,7 +401,7 @@ export class RelayRouter {
   /** The prompt as the client sees it: its name, cleaned text, and `bridge_site` for an agent with several sites. */
   #exposedPrompt(name: string, { agent, prompt, sites }: ExposedPrompt): Prompt {
     const text = description(undefined, prompt.description);
-    const label = `Prompt "${prompt.name}" of agent ${agent.profile.name}, forwarded by the bridge.`;
+    const label = `Prompt "${prompt.name}" of agent ${agent.profile.name}, forwarded by ${DISPLAY_NAME}.`;
     const offering = sites.filter((s): s is string => s !== undefined);
     const args = (prompt.arguments ?? []).map((a) => ({
       name: a.name,

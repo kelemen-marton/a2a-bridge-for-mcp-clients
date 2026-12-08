@@ -92,13 +92,62 @@ Each server takes its own parameters: the filesystem server one or more folders,
 - Environments that share a setup can name it once on the agent, under `instances`, and select it as `filesystem:inbox`; an environment's own definition and a named one can't both apply to the same agent, and the profile is refused if they do. Named instances are a convenience: they never run side by side.
 - An environment given as a string (`"grafana-test, thinking"`) stays valid. The object form, `{ "select": …, "instances": … }`, is the one the [model and effort note](subagent-export.md) also uses; whichever is built first introduces it.
 
+A named instance shared by several environments, next to one environment that brings its own:
+
+```json
+"agents": {
+  "filesystem": {
+    "mcpMode": "plain",
+    "mcpTools": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem"] },
+    "instances": {
+      "inbox": {
+        "args": ["-y", "@modelcontextprotocol/server-filesystem@2026.1.0", "~/Downloads", "~/Documents/UsefulStuff"],
+        "inheritArgs": false
+      }
+    }
+  }
+},
+"environments": {
+  "default": "filesystem:inbox, thinking, rovo",
+  "meta-inf-dev": "filesystem:inbox, rovo",
+  "forge-dev": {
+    "select": "filesystem, thinking, rovo",
+    "instances": { "filesystem": { "args": ["~/Projects/forge"] } }
+  }
+}
+```
+
+| `PTC_ENV` | Runs |
+| --- | --- |
+| `default`, `meta-inf-dev` | `npx -y @modelcontextprotocol/server-filesystem@2026.1.0 ~/Downloads ~/Documents/UsefulStuff` |
+| `forge-dev` | `npx -y @modelcontextprotocol/server-filesystem ~/Projects/forge` |
+
+`inbox` sets `inheritArgs: false` because it pins another version of the package, which sits in the middle of the command line, not at its end. Without it, its folders would simply follow the agent's two arguments. Both environments that use `inbox` select it by name, as a string; `forge-dev` needs the object form only because it brings its own parameters.
+
 **No site machinery for local servers.** With one instance per agent per environment, there is nothing for the model to choose: no `bridge_site` argument, no question to the user, no fan-out and no tool lists merged across variants. Tool names and descriptions stay as the server publishes them, apart from the prefix. The multi-site router stays remote-only; what local and remote plain mode share is the relay below it.
 
 **Why "instances".** A site is a deployment of a remote service, with its own address and sign-in; a local setup has neither. "Facets" already names a site's description, aliases and tags. "Instance" says what it is: one running setup of the server.
 
+### Adding local servers from the command line
+
+Editing JSON by hand is the baseline. Two commands write the same entries for the user, never from the chat:
+
+```bash
+ptc agents add filesystem --description "Local files." -- npx -y @modelcontextprotocol/server-filesystem
+ptc instances add filesystem inbox --no-inherit-args -- -y @modelcontextprotocol/server-filesystem@2026.1.0 ~/Downloads ~/Documents/UsefulStuff
+ptc instances add filesystem --env forge-dev -- ~/Projects/forge
+```
+
+- `ptc agents add <agent> [--description …] [--env NAME=value] [--secret-env NAME=PTC_SECRET_…] [--cwd …] -- <command> [args…]` adds a local agent with its command and shared parameters.
+- `ptc instances add <agent> <name> …` adds a named instance on the agent; `ptc instances add <agent> --env <environment> …` adds the environment's own instance and puts the agent in its `select`, turning a string environment into the object form. Both take `--env NAME=value`, `--secret-env`, `--cwd` and `--no-inherit-args`, with the parameters after `--`.
+- Everything after `--` is stored as given, one array item per word; the shell has already split it, and the bridge never runs a shell.
+- Each command reads the profile file, applies the change, validates the whole file with the same schema the server uses, shows the change, and writes it only after the user confirms (or with `--yes`). The previous file is kept as `agents.json.bak`, and the new one keeps its mode.
+- They refuse to write a profile file the user doesn't own, the same rule that decides whether local servers run at all (see below), and refuse a name that already exists unless `--replace` is given.
+- `ptc agents list` shows each local agent with the command line every environment resolves it to.
+
 ### Onboarding, compared
 
-- **A local server:** only by editing the profile file. Add the agent once, then its parameters to each environment that uses it. The next start of the bridge runs it; there is no sign-in.
+- **A local server:** only in the profile file, by hand or with `ptc agents add` and `ptc instances add`. Add the agent once, then its parameters to each environment that uses it. The next start of the bridge runs it; there is no sign-in.
 - **A remote site:** either in the profile file, or from the chat with `add_site`, which asks the user to confirm and saves the site in the user sites file. Its first use signs in through the browser. That stays as it is.
 
 ## Who may start programs
@@ -157,7 +206,8 @@ Most of the relay is shared: the SDK `Client` that plain mode already uses for r
   - environment building: only the defaults plus `env` and `secretEnv`, nothing else from the bridge's environment;
   - activation: a local agent outside the environment is never started; `add_site` refuses local servers;
   - lifecycle with a fake spawner: backoff schedule, giving up after 5 failures, no repeat of a running call, stop signals to the process group;
-  - stdout bound and stderr limits.
+  - stdout bound and stderr limits;
+  - the CLI: each command's result on a temp profile, validation before writing, the backup and kept mode, refusal on another owner, on an existing name without `--replace`, and without confirmation;
 - Integration test: a fixture MCP server on the SDK, run as a real child process over stdio, driven through a real MCP client via the bridge, in two environments with different parameters: tool calls with text and an image, progress and cancellation, a crash mid-call and the restart, roots with and without the opt-in, and no leftover processes after the bridge exits.
 
 ## Plan
@@ -165,6 +215,7 @@ Most of the relay is shared: the SDK `Client` that plain mode already uses for r
 1. Schema, environment instances, ownership check and environment building, with `list_agents` showing local servers and their resolved parameters (no process yet). About 1 day.
 2. The stdio transport in plain mode, startup and the tool list cache, stop and stderr handling. About 2 days.
 3. Crash handling with backoff, roots relay, the integration test, README and SECURITY.md. About 2 days.
+4. `ptc agents add`, `ptc instances add` and `ptc agents list`. About 1 day.
 
 ## Alternatives considered
 

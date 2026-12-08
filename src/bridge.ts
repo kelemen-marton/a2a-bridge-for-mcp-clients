@@ -8,7 +8,8 @@ import { credentialsFile, type Config } from './config.ts';
 import { assertNoDowngrade, assertSecureUrl, errorMessage, HttpError, type FetchFn } from './http.ts';
 import { log } from './log.ts';
 import { DiscoveryError, McpProtocolError, McpToolError, McpToolsClient } from './mcp-tools.ts';
-import { PlainMcpClient } from './plain-client.ts';
+import { LocalProcessTransport } from './local-process.ts';
+import { MAX_TOOL_RESULT_BYTES, PlainMcpClient } from './plain-client.ts';
 import { configuredAuthServer, discoverAuthServer, OAuthSession } from './oauth.ts';
 import { authFor, inheritedCredential, readSecret, trustedOrigins, type AgentProfile, type Profiles } from './profiles.ts';
 import { fillEndpoint, isAtlassianIssuer, normaliseSite, siteIdentityHook, SiteMismatchError, type SiteIdentity, type SiteIdentityHook } from './sites.ts';
@@ -282,6 +283,46 @@ async function findAgent(profile: AgentProfile, site: string | undefined, fetchF
   return { card: {}, binding: { endpoint: { url: profile.url, version: '1.0', transport: 'mcp-tools' } }, tried: listed };
 }
 
+/**
+ * A local server's connection (docs/design/local-stdio-servers.md): no card, no sign-in and no sites, only
+ * the plain-mode client, which starts the server's process for each session. The A2A client is never used.
+ */
+export function localBridge(profile: AgentProfile, config: Config, env: NodeJS.ProcessEnv = process.env): Bridge {
+  const run = profile.localRun;
+  if (!run) throw new Error(`${profile.name}: no command line for this environment`);
+  const endpoint: Endpoint = { url: `stdio:${profile.name}`, version: '1.0' };
+  const card: AgentCard = { name: profile.name, ...(profile.description ? { description: profile.description } : {}) };
+  const notA2A = (): Promise<never> => Promise.reject(new Error(`${profile.name} is a local MCP server; its own tools are called directly`));
+  const client: AgentClient = {
+    endpoint,
+    sendMessage: notA2A,
+    streamMessage: notA2A,
+    getTask: notA2A,
+    cancelTask: notA2A,
+    getExtendedCard: notA2A,
+  };
+  const plain = new PlainMcpClient(endpoint, undefined, undefined, {
+    requestTimeoutMs: config.requestTimeoutMs,
+    label: profile.name,
+    ...(config.logPayloads ? { logPayloads: true } : {}),
+    // A message may carry a tool result at its largest, twice over for its JSON encoding.
+    transport: () => new LocalProcessTransport(run, { label: profile.name, maxMessageBytes: 2 * MAX_TOOL_RESULT_BYTES, env }),
+  });
+  return {
+    profile,
+    card,
+    endpoint,
+    streaming: false,
+    quirks: {},
+    client,
+    plain,
+    close: () => plain.close(),
+    identify: async () => undefined,
+    resolved: async () => ({ card, hasCard: false, streaming: false }),
+    knownCard: () => card,
+  };
+}
+
 export async function connect(
   profile: AgentProfile,
   config: Config,
@@ -291,6 +332,7 @@ export async function connect(
   /** Read the agent card and authorization server metadata again, not from the shared results. */
   reload = false,
 ): Promise<Bridge> {
+  if (profile.local) return localBridge(profile, config, env);
   if (site && !profile.sites.includes(site)) throw new Error(`Agent "${profile.name}" has no site ${site}`);
   const { mcpTools } = profile;
   // A named site with its own URL is an MCP server of its own: no card to find.

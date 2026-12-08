@@ -17,6 +17,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
 import type { JsonSchemaType, JsonSchemaValidator, jsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/types.js';
 import { StreamableHTTPClientTransport, StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import {
   CallToolResultSchema,
   CreateMessageRequestSchema,
@@ -88,6 +89,12 @@ export interface PlainClientOptions {
   retry?: Partial<RetryPolicy>;
   /** Log each tool call (tool, endpoint, arguments), never credentials. */
   logPayloads?: boolean;
+  /**
+   * A local server: the transport to a newly started process, made for each session. Without it, the client
+   * speaks Streamable HTTP to `endpoint.url`. A local server's session ends with its process, and the next
+   * request starts it again.
+   */
+  transport?: () => Transport;
 }
 
 /** What a site sends between and during calls, for the agent that uses the client. */
@@ -277,11 +284,12 @@ export class PlainMcpClient {
   readonly endpoint: Endpoint;
   /** The A2A tools the profile names (hidden from the forwarded tools), if any. */
   readonly tools: ToolMap | undefined;
-  readonly #fetch: FetchFn;
+  readonly #fetch: FetchFn | undefined;
+  readonly #transport: (() => Transport) | undefined;
   readonly #timeoutMs: number;
   readonly #label: string;
   readonly #logPayloads: boolean;
-  #client: Promise<{ client: Client; transport: StreamableHTTPClientTransport }> | undefined;
+  #client: Promise<{ client: Client; transport: Transport }> | undefined;
   #events: PlainClientEvents = {};
   /** Calls in progress that relay requests, oldest first. */
   readonly #calls: ActiveCall[] = [];
@@ -294,14 +302,17 @@ export class PlainMcpClient {
     this.#timeoutMs = opts.requestTimeoutMs ?? 120_000;
     this.#label = opts.label ?? endpoint.url;
     this.#logPayloads = opts.logPayloads ?? false;
+    this.#transport = opts.transport;
     // Credentials are only ever sent to this URL (checked here, before anything is sent).
-    this.#fetch = siteFetch(endpoint.url, auth, {
-      ...(opts.fetchFn ? { fetchFn: opts.fetchFn } : {}),
-      headers: auth ? {} : { ...opts.headers },
-      label: this.#label,
-      retry: { ...DEFAULT_RETRY, ...opts.retry },
-      timeoutMs: this.#timeoutMs,
-    });
+    this.#fetch = opts.transport
+      ? undefined
+      : siteFetch(endpoint.url, auth, {
+          ...(opts.fetchFn ? { fetchFn: opts.fetchFn } : {}),
+          headers: auth ? {} : { ...opts.headers },
+          label: this.#label,
+          retry: { ...DEFAULT_RETRY, ...opts.retry },
+          timeoutMs: this.#timeoutMs,
+        });
   }
 
   /** Where the site's notifications go. Set again by each user of the client; the latest wins. */
@@ -424,7 +435,7 @@ export class PlainMcpClient {
     if (current) await current.then(({ client }) => client.close()).catch(() => undefined);
   }
 
-  async #connect(): Promise<{ client: Client; transport: StreamableHTTPClientTransport }> {
+  async #connect(): Promise<{ client: Client; transport: Transport }> {
     if (this.#closed) throw new Error(`${this.#label}: the connection was closed`);
     const capabilities = this.#events.capabilities?.() ?? {};
     const client = new Client({ name: APP_NAME, version: VERSION }, { capabilities, jsonSchemaValidator: lazyValidator });
@@ -441,11 +452,13 @@ export class PlainMcpClient {
     client.setNotificationHandler(ResourceUpdatedNotificationSchema, (n) => this.#events.resourceUpdated?.(n.params.uri));
     client.setNotificationHandler(PromptListChangedNotificationSchema, () => this.#events.promptsChanged?.());
     client.setNotificationHandler(LoggingMessageNotificationSchema, (n) => this.#events.log?.(n.params));
-    const transport = new StreamableHTTPClientTransport(new URL(this.endpoint.url), {
-      fetch: this.#fetch,
-      // A dropped standing stream is opened again a few times; calls don't depend on it.
-      reconnectionOptions: { initialReconnectionDelay: 1_000, maxReconnectionDelay: 30_000, reconnectionDelayGrowFactor: 2, maxRetries: 3 },
-    });
+    const transport: Transport = this.#transport
+      ? this.#transport()
+      : new StreamableHTTPClientTransport(new URL(this.endpoint.url), {
+          fetch: this.#fetch!,
+          // A dropped standing stream is opened again a few times; calls don't depend on it.
+          reconnectionOptions: { initialReconnectionDelay: 1_000, maxReconnectionDelay: 30_000, reconnectionDelayGrowFactor: 2, maxRetries: 3 },
+        });
     try {
       await client.connect(transport, { timeout: this.#timeoutMs });
     } catch (err) {
@@ -454,10 +467,24 @@ export class PlainMcpClient {
     }
     if (!client.getServerCapabilities()?.tools) {
       await client.close().catch(() => undefined);
-      throw new Error(`The MCP server at ${this.endpoint.url} offers no tools`);
+      throw new Error(`${this.#transport ? `The local server ${this.#label}` : `The MCP server at ${this.endpoint.url}`} offers no tools`);
     }
     await this.#applyLevel(client);
-    return { client, transport };
+    const session = { client, transport };
+    if (this.#transport) {
+      // The process ended (it exited, or broke the protocol): the next request starts it again.
+      const previous = client.onclose;
+      client.onclose = () => {
+        previous?.();
+        void this.#client?.then(
+          (current) => {
+            if (current === session) this.#client = undefined;
+          },
+          () => undefined,
+        );
+      };
+    }
+    return session;
   }
 
   async #applyLevel(client: Client): Promise<void> {

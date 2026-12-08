@@ -1471,9 +1471,13 @@ export class PlainAgent {
     this.#connect = this.#deps.server.registerTool(
       connectToolName(this.profile),
       {
-        title: `Connect to ${this.profile.name}`,
-        description:
-          `Sign in to agent ${this.profile.name} and list its MCP server's tools, which then appear as ${prefixOf(this.profile)}__<tool> ` +
+        title: `${this.profile.local ? 'Start' : 'Connect to'} ${this.profile.name}`,
+        description: this.profile.local
+          ? `Start agent ${this.profile.name}'s local MCP server and list its tools, which then appear as ${prefixOf(this.profile)}__<tool> ` +
+            `(the client is told the tool list changed). Use it when the user wants something from ${this.profile.name} and its tools are not listed yet; ` +
+            'once they are, call them directly. It starts the program the profile names, saves the tool list, and changes nothing. ' +
+            'Returns one line naming the tools the server lists and those forwarded.'
+          : `Sign in to agent ${this.profile.name} and list its MCP server's tools, which then appear as ${prefixOf(this.profile)}__<tool> ` +
           `(the client is told the tool list changed). Use it when the user wants something from ${this.profile.name} and its tools are not listed yet; ` +
           `once they are, call them directly. ` +
           (multi ? `Pass ${SITE_ARG} to choose the site; without it the user is asked. Call it once per site whose tools are missing. ` : '') +

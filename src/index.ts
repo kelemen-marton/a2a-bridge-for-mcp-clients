@@ -180,11 +180,7 @@ async function main(argv: string[]): Promise<void> {
       }
       if (!existsSync(config.profilesFile)) log(`No profile file at ${config.profilesFile}, so only the built-in Rovo agent is loaded; "${CLI_NAME} init" writes a starter file to edit.`);
       const activationNote = describeActivation(activation, profiles);
-      // Running local servers comes with the stdio transport (docs/design/local-stdio-servers.md, step 2).
-      for (const profile of activation.profiles.agents.values()) {
-        if (profile.local) log(`Local server ${profile.name} is configured but not started: this version doesn't run local servers yet.`);
-      }
-      const served = { ...activation.profiles, agents: new Map([...activation.profiles.agents].filter(([, p]) => !p.local)) };
+      const served = activation.profiles;
       await createServer(config, served, activationNote ? { activationNote } : {}).connect(new StdioServerTransport());
       const loaded = [...served.agents.keys()];
       log(

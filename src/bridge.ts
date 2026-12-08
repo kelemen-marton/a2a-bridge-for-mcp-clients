@@ -8,7 +8,7 @@ import { credentialsFile, type Config } from './config.ts';
 import { assertNoDowngrade, assertSecureUrl, errorMessage, HttpError, type FetchFn } from './http.ts';
 import { log } from './log.ts';
 import { DiscoveryError, McpProtocolError, McpToolError, McpToolsClient } from './mcp-tools.ts';
-import { LocalProcessTransport } from './local-process.ts';
+import { LocalProcessTransport, RestartPolicy } from './local-process.ts';
 import { MAX_TOOL_RESULT_BYTES, PlainMcpClient } from './plain-client.ts';
 import { configuredAuthServer, discoverAuthServer, OAuthSession } from './oauth.ts';
 import { authFor, inheritedCredential, readSecret, trustedOrigins, type AgentProfile, type Profiles } from './profiles.ts';
@@ -307,6 +307,7 @@ export function localBridge(profile: AgentProfile, config: Config, env: NodeJS.P
     ...(config.logPayloads ? { logPayloads: true } : {}),
     // A message may carry a tool result at its largest, twice over for its JSON encoding.
     transport: () => new LocalProcessTransport(run, { label: profile.name, maxMessageBytes: 2 * MAX_TOOL_RESULT_BYTES, env }),
+    restarts: new RestartPolicy(),
   });
   return {
     profile,

@@ -8,6 +8,9 @@
  *   crash()               -> exits with code 3 before answering
  *   big({ bytes })        -> a text of that many bytes
  *   noise({ lines })      -> writes that many lines to stderr, then "done"
+ *   roots()               -> the client's roots as JSON, or the error asking for them
+ *   image()               -> a 1x1 PNG
+ *   progress({ steps })   -> reports that many progress steps, then "done"
  */
 import { spawn } from 'node:child_process';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -29,6 +32,24 @@ server.registerTool('crash', {}, () => process.exit(3));
 server.registerTool('big', { inputSchema: { bytes: z.number().int() } }, ({ bytes }) => text('x'.repeat(bytes)));
 server.registerTool('noise', { inputSchema: { lines: z.number().int() } }, ({ lines }) => {
   for (let i = 0; i < lines; i++) process.stderr.write(`noise ${i}\n`);
+  return text('done');
+});
+
+server.registerTool('roots', {}, async () => {
+  try {
+    return text(JSON.stringify(await server.server.listRoots()));
+  } catch (err) {
+    return text(`no roots: ${(err as Error).message}`);
+  }
+});
+const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+server.registerTool('image', {}, () => ({ content: [{ type: 'image' as const, data: PNG, mimeType: 'image/png' }] }));
+server.registerTool('progress', { inputSchema: { steps: z.number().int() } }, async ({ steps }, extra) => {
+  const token = extra._meta?.progressToken;
+  for (let i = 1; i <= steps; i++) {
+    if (token !== undefined) await extra.sendNotification({ method: 'notifications/progress', params: { progressToken: token, progress: i, total: steps } });
+    await new Promise((r) => setTimeout(r, 20));
+  }
   return text('done');
 });
 

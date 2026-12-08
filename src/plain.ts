@@ -22,6 +22,7 @@ import {
   type CallToolResult,
   type ClientCapabilities,
   type ContentBlock,
+  type ListRootsResult,
   type LoggingLevel,
   type LoggingMessageNotification,
   type Progress,
@@ -814,6 +815,8 @@ export interface PlainDeps {
   promptsChanged?(): void;
   /** A subscribed resource changed: its URI as the client knows it. */
   resourceUpdated?(uri: string): void;
+  /** The MCP client's roots (`roots/list`), for local servers with `relay.roots`. */
+  listRoots?(signal: AbortSignal): Promise<ListRootsResult>;
 }
 
 /** A tool call's context from the MCP client: its signal, progress token and notification channel. */
@@ -826,7 +829,8 @@ export const MAX_RELAYED_MESSAGE_CHARS = 2_000;
 
 /**
  * What the bridge tells a site it supports: the MCP client's elicitation modes, and sampling (with tools
- * if the client has them) only when the agent opts in. Never roots: a site has no use for local folders.
+ * if the client has them) only when the agent opts in. Roots only to a local server that opts in with
+ * `relay.roots`: a remote server has no use for local folders.
  */
 export function siteCapabilities(client: ClientCapabilities | undefined, profile: AgentProfile): ClientCapabilities {
   const elicitation = client?.elicitation;
@@ -836,6 +840,7 @@ export function siteCapabilities(client: ClientCapabilities | undefined, profile
   return {
     ...(elicitation && (form || url) ? { elicitation: { ...(form ? { form: {} } : {}), ...(url ? { url: {} } : {}) } } : {}),
     ...(client?.sampling && profile.relay?.sampling ? { sampling: client.sampling.tools ? { tools: {} } : {} } : {}),
+    ...(client?.roots && profile.local && profile.relay?.roots ? { roots: { listChanged: true } } : {}),
   };
 }
 
@@ -1162,6 +1167,7 @@ export class PlainAgent {
         toolsChanged: () => this.#toolsChanged(site),
         log: (params) => this.#log(site, params),
         capabilities: () => siteCapabilities(this.#deps.clientCapabilities?.(), this.profile),
+        ...(this.profile.local && this.profile.relay?.roots && this.#deps.listRoots ? { roots: this.#deps.listRoots } : {}),
         ...(this.profile.relay?.resources
           ? { resourcesChanged: () => this.#deps.resourcesChanged?.(), resourceUpdated: (uri: string) => this.#deps.resourceUpdated?.(bridgedUri(this.profile.name, site, uri)) }
           : {}),
@@ -1193,6 +1199,11 @@ export class PlainAgent {
   /** Where a site's requests during a call go: the MCP client, labelled with this agent and the site. */
   #relay(extra: CallExtra, site: string | undefined, queue: <T>(task: () => Promise<T>) => Promise<T>): SiteRelay {
     return siteRelay(extra, { agent: this.profile.name, ...(site ? { site: siteText(this.profile, site) } : {}), queue, client: this.#deps.clientCapabilities?.() });
+  }
+
+  /** The MCP client's roots changed: passed on to a local server that has them. */
+  rootsChanged(): void {
+    for (const client of this.#clients.values()) void client.rootsChanged().catch(() => undefined);
   }
 
   /** The client set a log level: passed on to the sites this agent is connected to. */

@@ -299,3 +299,17 @@ describe('local servers: which profile files may start programs', () => {
     assert.equal(await checkLocalServers(p, file, deps({})), p);
   });
 });
+
+describe('local servers: roots', () => {
+  it('declares roots only to a local server that opts in, and only when the client has them', async () => {
+    const { siteCapabilities } = await import('../src/plain.ts');
+    const p = parseProfiles({
+      agents: { opted: { ...fs, relay: { roots: true } }, plainfs: fs, mon: remote },
+    });
+    const client = { roots: { listChanged: true } };
+    assert.deepEqual(siteCapabilities(client, p.agents.get('opted')!), { roots: { listChanged: true } });
+    assert.deepEqual(siteCapabilities({}, p.agents.get('opted')!), {});
+    assert.deepEqual(siteCapabilities(client, p.agents.get('plainfs')!), {});
+    assert.deepEqual(siteCapabilities(client, p.agents.get('mon')!), {});
+  });
+});

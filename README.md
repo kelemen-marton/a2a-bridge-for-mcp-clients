@@ -77,7 +77,13 @@ GUI apps often don't inherit your shell's `PATH` (nvm, for example). If `npx` is
 claude mcp add ptc -- npx -y pro-tool-call
 ```
 
-**Claude Desktop**: `~/Library/Application Support/Claude/claude_desktop_config.json`.
+**Claude Desktop**: install the extension, which shows as Pro-Tool-Call with its icon. Download
+`pro-tool-call-<version>.mcpb` from the [latest release](https://github.com/kelemen-marton/pro-tool-call/releases/latest) and open it,
+or use **Settings → Extensions → Advanced settings → Install Extension…**. It runs the bundled server, so it needs no `npx`
+(Node.js 22 or later still is). Its settings can pick a profile file, the environment, and request logging. Secrets for
+profiles (`PTC_SECRET_*`) still come from the environment Claude Desktop is started with.
+
+To register it by hand instead, add it to `~/Library/Application Support/Claude/claude_desktop_config.json` as below.
 **Cursor**: `~/.cursor/mcp.json`. **Windsurf**: `~/.codeium/windsurf/mcp_config.json`.
 
 ```json
@@ -737,21 +743,23 @@ Up to version 0.5 this project was published as `a2a-bridge-for-mcp-clients`, wi
 ## Development
 
 ```bash
-npm test   # tsc --noEmit + node:test (runs the .ts sources directly; needs Node >= 22.18)
+npm test           # tsc --noEmit + node:test (runs the .ts sources directly; needs Node >= 22.18)
+npm run pack:mcpb  # build/pro-tool-call-<version>.mcpb, the Claude Desktop extension (needs the zip command)
 ```
 
 The integration test (`test/integration.test.ts`) starts a local A2A agent built on the official `@a2a-js/sdk` and drives the bridge through a real MCP client. It covers streaming and polling, v1.0 and v0.3, follow-ups, timeouts, the delta quirk and its hint, agent routing, skills with typed input, and API-key auth.
 
-GitHub Actions (`.github/workflows/ci.yml`) runs the typecheck, the unit tests, the build and an MCP stdio smoke test on Node 22, 24 and 26. It runs on every push to `main` and on every pull request. Renovate (`renovate.json`) keeps dependencies and pinned actions up to date and raises vulnerability fixes immediately.
+GitHub Actions (`.github/workflows/ci.yml`) runs the typecheck, the unit tests, the build and an MCP stdio smoke test on Node 22, 24 and 26, and packs and smoke-tests the Claude Desktop extension on Linux and macOS. It runs on every push to `main` and on every pull request. Renovate (`renovate.json`) keeps dependencies and pinned actions up to date and raises vulnerability fixes immediately.
 
 ## Releasing
 
-1. Bump `version` in `package.json`, both versions in `server.json`, and the `version` and `pro-tool-call` dependency in `legacy/package.json` (tests check they match). Date the version's heading in `CHANGELOG.md`.
+1. Bump `version` in `package.json`, both versions in `server.json`, the `version` in `mcpb/manifest.json`, and the `version` and `pro-tool-call` dependency in `legacy/package.json` (tests check they match). Date the version's heading in `CHANGELOG.md`.
 2. Merge that to `main`, then tag and push: `git tag v0.2.0 && git push origin v0.2.0`.
 3. The `Release` workflow checks the tag, versions and CHANGELOG, runs the tests, then:
    - publishes to npm with provenance through trusted publishing (no npm token is stored);
    - publishes `server.json` to the MCP Registry, logging in with GitHub's OIDC token;
-   - creates the GitHub release from the CHANGELOG section.
+   - creates the GitHub release from the CHANGELOG section, with the Claude Desktop extension
+     (`pro-tool-call-<version>.mcpb`, built by `npm run pack:mcpb`) attached.
 
 It skips any step whose result already exists, so a failed run can be re-run.
 

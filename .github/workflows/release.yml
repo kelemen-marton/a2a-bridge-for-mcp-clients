@@ -70,7 +70,8 @@ jobs:
             const version = process.env.TAG.replace(/^v/, "");
             const pkg = JSON.parse(readFileSync("package.json", "utf8"));
             const server = JSON.parse(readFileSync("server.json", "utf8"));
-            const found = { "package.json": pkg.version, "server.json": server.version, "server.json package": server.packages[0].version };
+            const mcpb = JSON.parse(readFileSync("mcpb/manifest.json", "utf8"));
+            const found = { "package.json": pkg.version, "server.json": server.version, "server.json package": server.packages[0].version, "mcpb/manifest.json": mcpb.version };
             const wrong = Object.entries(found).filter(([, v]) => v !== version);
             if (wrong.length) throw new Error(`Tag ${process.env.TAG} does not match ${JSON.stringify(Object.fromEntries(wrong))}`);
             const dated = new RegExp(`^## \\[${version.replace(/\./g, "\\.")}\\] - \\d{4}-\\d{2}-\\d{2}$`, "m");
@@ -135,13 +136,19 @@ jobs:
           ./mcp-publisher login github-oidc
           ./mcp-publisher publish
 
+      - name: Package the Claude Desktop extension
+        # Builds dist/ and bundles it with the production dependencies, installed without lifecycle scripts.
+        run: npm run pack:mcpb
+
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           version="${TAG#v}"
+          bundle="build/pro-tool-call-${version}.mcpb"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG already exists; skipping."
+            echo "Release $TAG already exists; attaching the extension again."
+            gh release upload "$TAG" "$bundle" --clobber
             exit 0
           fi
           awk -v v="$version" '
@@ -149,4 +156,4 @@ jobs:
             found && /^## \[/ { exit }
             found && !/^\[[^]]+\]: / { print }
           ' CHANGELOG.md > release-notes.md
-          gh release create "$TAG" --title "$TAG" --notes-file release-notes.md --verify-tag
+          gh release create "$TAG" "$bundle" --title "$TAG" --notes-file release-notes.md --verify-tag

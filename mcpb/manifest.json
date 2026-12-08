@@ -1,0 +1,72 @@
+{
+  "manifest_version": "0.3",
+  "name": "pro-tool-call",
+  "display_name": "Pro-Tool-Call",
+  "version": "0.6.1",
+  "description": "One MCP connection to every site, agent and protocol, with a built-in Atlassian Rovo preset.",
+  "long_description": "Pro-Tool-Call is a local agentic gateway. It connects Claude to many sites of each provider, to A2A agents (Atlassian Rovo works out of the box, others via a profile file) and to plain MCP servers, with one sign-in per site. See the [README](https://github.com/kelemen-marton/pro-tool-call#readme) for agent profiles.",
+  "author": {
+    "name": "Márton Kelemen",
+    "url": "https://github.com/kelemen-marton"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kelemen-marton/pro-tool-call"
+  },
+  "homepage": "https://github.com/kelemen-marton/pro-tool-call",
+  "documentation": "https://github.com/kelemen-marton/pro-tool-call#readme",
+  "support": "https://github.com/kelemen-marton/pro-tool-call/issues",
+  "icon": "icon.png",
+  "server": {
+    "type": "node",
+    "entry_point": "dist/index.js",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/dist/index.js"],
+      "env": {
+        "PTC_PROFILES": "${user_config.profiles}",
+        "PTC_ENV": "${user_config.environment}",
+        "PTC_LOG_PAYLOADS": "${user_config.log_payloads}"
+      }
+    }
+  },
+  "tools": [
+    { "name": "ask_agent", "description": "Send a message to an agent and wait for the answer." },
+    { "name": "list_agents", "description": "Agents with their skill names, sites, sign-in state and account." },
+    { "name": "list_agent_tasks", "description": "Conversations this client started (kept across restarts), with their tasks' current state." },
+    { "name": "get_agent_skills", "description": "An agent's skills, with input schemas where published." },
+    { "name": "get_agent_task", "description": "Check a task, optionally waiting until it settles or with its messages." },
+    { "name": "cancel_agent_task", "description": "Cancel a running task." },
+    { "name": "forget_agent_conversation", "description": "Remove saved conversations from the list (the agent keeps its tasks)." }
+  ],
+  "tools_generated": true,
+  "keywords": ["mcp-gateway", "a2a", "agents", "multi-tenant", "oauth", "atlassian", "rovo"],
+  "license": "MIT",
+  "compatibility": {
+    "platforms": ["darwin", "win32", "linux"],
+    "runtimes": {
+      "node": ">=22"
+    }
+  },
+  "user_config": {
+    "profiles": {
+      "type": "file",
+      "title": "Agent profiles",
+      "description": "Your agents.json. Leave empty for the default (~/.config/pro-tool-call/agents.json); without a profile file, Atlassian Rovo is the only agent.",
+      "required": false
+    },
+    "environment": {
+      "type": "string",
+      "title": "Environment",
+      "description": "The environment in your profile whose agents and sites load. Leave empty for the default.",
+      "required": false
+    },
+    "log_payloads": {
+      "type": "boolean",
+      "title": "Log requests to agents",
+      "description": "Log every request sent to an agent (message text and metadata, never credentials) to the MCP log.",
+      "default": false,
+      "required": false
+    }
+  }
+}

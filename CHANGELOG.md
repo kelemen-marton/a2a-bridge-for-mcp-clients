@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-08
+
 ### Added
 
 - `agents add <agent> … -- <command> [args…]` and `instances add <agent> (<name> | --environment <env>) … [-- args…]` write local servers and their instances into the profile file: the change is checked with the server's schema, shown, and written after confirmation (or `--yes`), with the previous file kept as `.bak` and its mode kept. They refuse a profile file you don't own and an existing name without `--replace`. `agents list` is another name for `agents`.

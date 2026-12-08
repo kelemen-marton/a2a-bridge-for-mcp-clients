@@ -23,7 +23,7 @@ import { helpText } from './help.ts';
 import { initProfiles } from './init.ts';
 import { log } from './log.ts';
 import { APP_NAME, CLI_NAME, VERSION } from './meta.ts';
-import { activate, describeActivation } from './activation.ts';
+import { activate, checkEnvironments, describeActivation, describeLocalServers } from './activation.ts';
 import { AGENT_NAME, findSite, loadProfiles, newUserSite, type AgentProfile, type Profiles } from './profiles.ts';
 import { deleteUserSite, mergeUserSites, saveUserSite } from './user-sites.ts';
 import { createServer, describeAgents } from './server.ts';
@@ -74,6 +74,7 @@ function pickProfile(profiles: Profiles, name: string | undefined): AgentProfile
   if (!AGENT_NAME.test(agent)) throw new Error(`Invalid agent name "${agent}"`);
   const profile = profiles.agents.get(agent);
   if (!profile) throw new Error(`Unknown agent "${agent}". Configured: ${[...profiles.agents.keys()].join(', ')}`);
+  if (profile.local) throw new Error(`Agent "${agent}" is a local server (stdio): it has no sign-in or sites. Its instances are set in the profile file.`);
   return profile;
 }
 
@@ -159,6 +160,8 @@ async function main(argv: string[]): Promise<void> {
     return;
   }
   const profiles = await loadProfiles(config.profilesFile);
+  checkEnvironments(profiles, config.profilesFile);
+  if (profiles.localServersSkipped) log(`Note: ${profiles.localServersSkipped}.`);
   for (const note of await mergeUserSites(config, profiles)) log(note);
   await addSavedSites(config, profiles);
   for (const message of missingSiteIdentity(profiles.agents.values())) log(message);
@@ -177,8 +180,13 @@ async function main(argv: string[]): Promise<void> {
       }
       if (!existsSync(config.profilesFile)) log(`No profile file at ${config.profilesFile}, so only the built-in Rovo agent is loaded; "${CLI_NAME} init" writes a starter file to edit.`);
       const activationNote = describeActivation(activation, profiles);
-      await createServer(config, activation.profiles, activationNote ? { activationNote } : {}).connect(new StdioServerTransport());
-      const loaded = [...activation.profiles.agents.keys()];
+      // Running local servers comes with the stdio transport (docs/design/local-stdio-servers.md, step 2).
+      for (const profile of activation.profiles.agents.values()) {
+        if (profile.local) log(`Local server ${profile.name} is configured but not started: this version doesn't run local servers yet.`);
+      }
+      const served = { ...activation.profiles, agents: new Map([...activation.profiles.agents].filter(([, p]) => !p.local)) };
+      await createServer(config, served, activationNote ? { activationNote } : {}).connect(new StdioServerTransport());
+      const loaded = [...served.agents.keys()];
       log(
         `${APP_NAME} ${VERSION} ready on stdio with agents: ${loaded.join(', ') || 'none'}` +
           (activation.environment ? ` (environment ${activation.environment})` : ''),
@@ -186,7 +194,9 @@ async function main(argv: string[]): Promise<void> {
       return;
     }
     case 'agents': {
-      log(`Profiles: ${config.profilesFile}\n${describeAgents(profiles)}`);
+      const local = describeLocalServers(profiles);
+      const remote = { ...profiles, agents: new Map([...profiles.agents].filter(([, p]) => !p.local)) };
+      log(`Profiles: ${config.profilesFile}\n${describeAgents(remote)}${local ? `\n${local}` : ''}`);
       return;
     }
     case 'login': {

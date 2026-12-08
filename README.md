@@ -562,6 +562,29 @@ The bridge's server instructions name the active environment and the others, so 
 
 **Where to set them.** Register the bridge once, at user level, and set the variables per project without touching that registration, where the client passes its environment on to MCP servers. In Claude Code it does: a project's `.claude/settings.json` (or `settings.local.json`) can say `{ "env": { "PTC_ENV": "payments" } }`. Don't forward them with `${VAR}` in the registration, which only sees the shell Claude Code started from. Claude Desktop passes a server only its registration's `env`, so there the environment is set in `claude_desktop_config.json` and applies to every chat. Load each service either through the bridge or with its own connector, never both: the model would see two tool sets for it.
 
+##### Local servers (coming in 0.7.0)
+
+A plain-mode agent can also be a program on your machine, started over stdio, instead of a URL: `mcpTools` then takes `command`, `args`, `env`, `secretEnv` (each a `PTC_SECRET_*` variable) and `cwd`. This version reads and checks such agents, and `pro-tool-call agents` shows the command line each environment would run, but it doesn't start them yet; see `docs/design/local-stdio-servers.md`.
+
+```json
+{
+  "agents": {
+    "filesystem": {
+      "mcpMode": "plain",
+      "mcpTools": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "~/Projects"] },
+      "instances": { "inbox": { "args": ["~/Downloads"] } }
+    }
+  },
+  "environments": {
+    "default": "filesystem",
+    "triage": "filesystem:inbox",
+    "forge": { "select": "filesystem", "instances": { "filesystem": { "args": ["~/Projects/forge"], "inheritArgs": false } } }
+  }
+}
+```
+
+A local agent runs one instance per environment: its own parameters, a named instance (`agent:instance`), or one the environment defines inline. An instance's `args` are added after the agent's, or replace them with `"inheritArgs": false`; `env` and `secretEnv` are merged; `cwd` is replaced. Local servers load only from a profile file that you own and that, with its folder, only you can change; on Windows, set `PTC_LOCAL_SERVERS=1` instead. They can't be added from the chat. A server gets only `HOME`, `PATH` and the few other variables the MCP SDK passes by default, plus its own `env` and `secretEnv`.
+
 #### Finding an agent from one URL
 
 With `url` instead of `cardUrl`, `endpoint` or `mcpTools`, the bridge works out the rest. It tries, in order:
@@ -708,6 +731,7 @@ Each variable also works under its name from before the rename (`A2A_BRIDGE_` in
 | `PTC_LOG_PAYLOADS` | off. `1` logs every JSON-RPC request (or MCP tool call) sent to an agent; see [Inspecting what is sent](#inspecting-what-is-sent) |
 | `PTC_ENABLED` | `true`. `false` loads no agents (see [Environments](#environments-which-agents-load-where)) |
 | `PTC_ENV` | `default` if the profile defines it, else every agent loads |
+| `PTC_LOCAL_SERVERS` | off. On Windows, `1` allows local servers (see [Local servers](#local-servers-coming-in-070)); elsewhere the profile file's owner decides |
 | `PTC_SECRET_*` | Secrets referenced by profiles |
 
 ### Inspecting what is sent

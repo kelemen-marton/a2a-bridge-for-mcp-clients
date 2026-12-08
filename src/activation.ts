@@ -12,6 +12,7 @@
  * Activation only ever narrows the profiles: it adds no agent, site or URL.
  */
 import { setting } from './config.ts';
+import { describeRun, localRun } from './local.ts';
 import { findSite, type AgentProfile, type Profiles } from './profiles.ts';
 import { DISPLAY_NAME } from './meta.ts';
 
@@ -91,21 +92,80 @@ function subtract(from: Selection, removed: Selection, profiles: Profiles): void
 }
 
 /** The agents and sites a selector list activates, with a warning for each selector that matches nothing. */
-export function select(profiles: Profiles, selectors: string): { selection: Selection; warnings: string[] } {
+export function select(profiles: Profiles, selectors: string): { selection: Selection; warnings: string[]; picks: Map<string, string[]>; errors: string[] } {
   const included: Selection = new Map();
   const excluded: Selection = new Map();
   const warnings: string[] = [];
+  const errors: string[] = [];
+  // A local server's named instances, as `<agent>:<instance>`: one runs, so they are picked, not merged like sites.
+  const picks = new Map<string, string[]>();
   for (const raw of selectors.split(',')) {
     const item = raw.trim();
     if (!item) continue;
     const negated = item.startsWith('!');
     const selector = (negated ? item.slice(1) : item).trim();
+    const colon = selector.indexOf(':');
+    const local = colon > 0 && !selector.startsWith('tag:') ? profiles.agents.get(selector.slice(0, colon)) : undefined;
+    if (local?.local) {
+      const instance = selector.slice(colon + 1).trim().toLowerCase();
+      if (negated) {
+        errors.push(`"${item}": a local server runs one instance; leave it out as a whole with "!${local.name}"`);
+      } else if (!local.instances?.has(instance)) {
+        warnings.push(`"${item}" matches no instance of ${local.name}${local.instances?.size ? ` (it has: ${[...local.instances.keys()].join(', ')})` : ' (it has none)'}`);
+      } else {
+        picks.set(local.name, [...(picks.get(local.name) ?? []), instance]);
+        merge(included, new Map([[local.name, true]]));
+      }
+      continue;
+    }
     const matched = match(profiles, selector);
     if (!matched.size) warnings.push(`"${item}" matches no agent or site`);
     merge(negated ? excluded : included, matched);
   }
   subtract(included, excluded, profiles);
-  return { selection: included, warnings };
+  for (const agent of picks.keys()) if (!included.has(agent)) picks.delete(agent);
+  return { selection: included, warnings, picks, errors };
+}
+
+/**
+ * Sets each active local server's command line for the environment: the instance it selects by name, else the
+ * environment's own instance, else the agent's own parameters. Problems are errors: a server runs one setup.
+ */
+function withLocalRuns(profiles: Profiles, picks: Map<string, string[]>, environment: string | undefined): { profiles: Profiles; errors: string[] } {
+  const errors: string[] = [];
+  const own = environment ? (profiles.environmentInstances?.[environment] ?? {}) : {};
+  // Nothing to resolve: the same profiles, unchanged.
+  if (![...profiles.agents.values()].some((p) => p.local) && !Object.keys(own).length) return { profiles, errors };
+  for (const agent of Object.keys(own)) {
+    if (!profiles.agents.has(agent)) errors.push(`it sets instances.${agent}, but doesn't select ${agent}`);
+  }
+  const agents = new Map<string, AgentProfile>();
+  for (const [name, profile] of profiles.agents) {
+    if (!profile.local) {
+      agents.set(name, profile);
+      continue;
+    }
+    const picked = [...new Set(picks.get(name) ?? [])];
+    if (picked.length > 1) errors.push(`it selects ${picked.map((i) => `${name}:${i}`).join(' and ')}; a local server runs one instance`);
+    if (picked.length && own[name]) errors.push(`it selects ${name}:${picked[0]} and also sets instances.${name}; use one of them`);
+    const run = picked.length
+      ? localRun(profile.local, profile.instances!.get(picked[0]!), 'named', picked[0])
+      : own[name]
+        ? localRun(profile.local, own[name], 'environment')
+        : localRun(profile.local, undefined, 'agent');
+    agents.set(name, { ...profile, localRun: run });
+  }
+  return { profiles: { ...profiles, agents }, errors };
+}
+
+/** Every environment's problems with local servers, so a profile with them is refused when it is loaded. */
+export function checkEnvironments(profiles: Profiles, source = 'profiles'): void {
+  for (const [name, selectors] of Object.entries(profiles.environments ?? {})) {
+    const { selection, picks, errors } = select(profiles, selectors);
+    const resolved = withLocalRuns(narrow(profiles, selection), picks, name);
+    const all = [...errors, ...resolved.errors];
+    if (all.length) throw new Error(`Invalid ${source}: environment ${name}: ${all.join('; ')}`);
+  }
 }
 
 /** Profiles narrowed to a selection; the default agent moves to the first active A2A agent if it is inactive. */
@@ -149,16 +209,26 @@ export function activate(profiles: Profiles, env: NodeJS.ProcessEnv = process.en
   const envSetting = setting(env, 'ENV');
   const requested = (envSetting.value ?? '').trim().toLowerCase();
   if (!requested) {
-    if (!Object.hasOwn(environments, DEFAULT_ENVIRONMENT)) return { profiles, warnings: [] };
-    const { selection, warnings } = select(profiles, environments[DEFAULT_ENVIRONMENT]!);
-    return { profiles: narrow(profiles, selection), environment: DEFAULT_ENVIRONMENT, source: 'default', warnings };
+    if (!Object.hasOwn(environments, DEFAULT_ENVIRONMENT)) {
+      const all = withLocalRuns(profiles, new Map(), undefined);
+      return { profiles: all.profiles, warnings: [] };
+    }
+    return activateEnvironment(profiles, DEFAULT_ENVIRONMENT, { source: 'default' });
   }
   if (!Object.hasOwn(environments, requested)) {
     const known = Object.keys(environments);
     return none(profiles, `${envSetting.variable}=${requested.slice(0, 64)} matches no environment in the profile${known.length ? ` (it has: ${known.join(', ')})` : ' (it defines none)'}`);
   }
-  const { selection, warnings } = select(profiles, environments[requested]!);
-  return { profiles: narrow(profiles, selection), environment: requested, source: 'variable', variable: envSetting.variable, warnings };
+  return activateEnvironment(profiles, requested, { source: 'variable', variable: envSetting.variable });
+}
+
+function activateEnvironment(profiles: Profiles, environment: string, how: Pick<Activation, 'source' | 'variable'>): Activation {
+  const { selection, warnings, picks, errors } = select(profiles, profiles.environments![environment]!);
+  const resolved = withLocalRuns(narrow(profiles, selection), picks, environment);
+  const problems = [...errors, ...resolved.errors];
+  // Fail closed: running some other setup of a local server than the one meant could expose the wrong folders.
+  if (problems.length) return none(profiles, `environment ${environment} can't be loaded: ${problems.join('; ')}`, warnings);
+  return { profiles: resolved.profiles, environment, ...how, warnings };
 }
 
 /** The line for the server instructions: which environment is active, and the others by name. */
@@ -173,4 +243,25 @@ export function describeActivation(activation: Activation, all: Profiles): strin
     (others.length ? ` Other environments in the profile: ${others.join(', ')}.` : '') +
     ' If the user asks for something these tools do not cover, it may need another environment: say so.'
   );
+}
+
+/** Each local server's command line in each environment that runs it, for `agents` on the command line. */
+export function describeLocalServers(profiles: Profiles): string | undefined {
+  const local = [...profiles.agents.values()].filter((p) => p.local);
+  if (!local.length) return undefined;
+  const environments = Object.keys(profiles.environments ?? {});
+  const runs: [string, Profiles][] = environments.map((env) => [env, activateEnvironment(profiles, env, { source: 'variable' }).profiles]);
+  // Without PTC_ENV and without a default environment, every agent loads with its own parameters.
+  if (!environments.includes(DEFAULT_ENVIRONMENT)) runs.unshift([`without ${ENV_VAR}`, withLocalRuns(profiles, new Map(), undefined).profiles]);
+  const lines = ['Local servers (stdio):'];
+  for (const profile of local) {
+    lines.push(`- ${profile.name}: ${profile.description ?? 'local MCP server'}`);
+    for (const [where, active] of runs) {
+      const run = active.agents.get(profile.name)?.localRun;
+      if (!run) continue;
+      const from = run.source === 'named' ? `instance ${run.instance}` : run.source === 'environment' ? "the environment's own instance" : "the agent's own parameters";
+      lines.push(`  ${where}: ${describeRun(run)} (${from})`);
+    }
+  }
+  return lines.join('\n');
 }

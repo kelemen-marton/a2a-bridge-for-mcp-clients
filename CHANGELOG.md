@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-09
+
 ### Added
 
 - Placeholders in a local server's `args`, `env` and `cwd`: `${workspaceFolder}` (the client's first `file:` root that isn't the whole disk, the home folder or a network share), `${NAME}` and `${NAME:-fallback}` from Pro-Tool-Call's environment, and `$${` for a literal `${`. A value whose placeholder is unset is left out, with a note in the log. `PTC_SECRET_*` can't be used in placeholders, a fallback can't hold another placeholder, and the log shows the command line as written.

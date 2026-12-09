@@ -42,7 +42,8 @@ describe('claude-connectors', () => {
     });
     assert.equal(state.hidden, true);
     assert.deepEqual(state.plugins, [{ id: 'pro-tool-call@pro-tool-call', enabled: true }]);
-    assert.equal((await stat(settingsFile())).mode & 0o777, 0o644);
+    // Windows has no POSIX file modes.
+    if (process.platform !== 'win32') assert.equal((await stat(settingsFile())).mode & 0o777, 0o644);
     assert.equal((await setConnectors(true, env)).changed, false);
   });
 

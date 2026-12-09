@@ -19,7 +19,7 @@ import { createInterface } from 'node:readline/promises';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { addSavedSites, connect, type Bridge } from './bridge.ts';
 import { claudeConnectorsCommand } from './claude-connectors.ts';
-import { APP_DIR_NAME, configDir, credentialsFile, LEGACY_APP_DIR_NAME, loadConfig, type Config } from './config.ts';
+import { APP_DIR_NAME, configDir, credentialsFile, LEGACY_APP_DIR_NAME, loadConfig, withProfileSettings, type Config } from './config.ts';
 import { formatError } from './format.ts';
 import { signInPrompt } from './oauth.ts';
 import { helpText } from './help.ts';
@@ -178,7 +178,7 @@ async function main(argv: string[]): Promise<void> {
     process.stdout.write(`${VERSION}\n`);
     return;
   }
-  const config = loadConfig();
+  let config = loadConfig();
   // Before the profiles are read: init writes the file they come from.
   if (first === 'init') {
     await initProfiles(config.profilesFile);
@@ -196,6 +196,7 @@ async function main(argv: string[]): Promise<void> {
     return;
   }
   const profiles = await loadProfiles(config.profilesFile);
+  config = withProfileSettings(config, profiles);
   checkEnvironments(profiles, config.profilesFile);
   if (profiles.localServersSkipped) log(`Note: ${profiles.localServersSkipped}.`);
   for (const note of await mergeUserSites(config, profiles)) log(note);

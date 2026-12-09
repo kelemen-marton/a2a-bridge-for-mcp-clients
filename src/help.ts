@@ -34,7 +34,7 @@ const ENV: ReadonlyArray<[string, string]> = [
   ['PTC_CARD_TTL_MS', 'how long an agent card is reused (default: 3600000)'],
   ['PTC_SESSIONS_FILE', 'saved conversations (default: <credentials dir>/_sessions.json)'],
   ['PTC_SESSION_TITLES', 'save the first 80 characters of each conversation as its title; 0 turns it off (default: on)'],
-  ['PTC_LOG_PAYLOADS', 'log every request sent to an agent, without credentials, to stderr (default: off)'],
+  ['PTC_LOG_PAYLOADS', 'log every request sent to an agent, without credentials, to stderr (default: off, or on with "logPayloads": true in the profile file)'],
   ['PTC_LOCAL_SERVERS', 'on Windows, 1 allows local servers from the profile file (default: off)'],
   ['PTC_SECRET_*', 'secrets named by profiles (clientSecretEnv, valueEnv)'],
   ['XDG_CONFIG_HOME', 'base of the config dir (default: ~/.config)'],

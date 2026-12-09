@@ -4,7 +4,8 @@
  * the rule for which profile files may start programs, and the environment a server is started with.
  */
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join, parse } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { Stats } from 'node:fs';
 import { DEFAULT_INHERITED_ENV_VARS } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { z } from 'zod';
@@ -26,11 +27,45 @@ const secretSource = z.string().regex(SECRET_ENV, 'must name an environment vari
 
 const MAX_ARGS = 100;
 const MAX_ENV = 50;
-/** A path that is absolute, or starts with `~/` (the home folder). */
-const folder = commandText(1024).refine((p) => p === '~' || p.startsWith('~/') || isAbsolute(p), 'must be an absolute path (or start with ~/)');
 
-const args = z.array(commandText(4096)).max(MAX_ARGS);
-const env = z.record(envName, commandText(4096)).refine((e) => Object.keys(e).length <= MAX_ENV, `at most ${MAX_ENV} variables`);
+/**
+ * Placeholders in a local server's `args`, `env` values and `cwd`, filled when the server starts:
+ * `${NAME}` is the bridge's environment variable NAME, `${NAME:-fallback}` the fallback when NAME is unset or
+ * empty, and `${workspaceFolder}` the client's workspace folder (see `workspaceFolderFrom`). `$${` is a literal `${`.
+ */
+const PLACEHOLDER = /\$\$\{|\$\{([^}]*)\}/g;
+const PLACEHOLDER_BODY = /^([A-Za-z_][A-Za-z0-9_]{0,127})(?::-(.*))?$/s;
+/** Filled from the client, not the environment. */
+export const WORKSPACE_FOLDER = 'workspaceFolder';
+/** Secrets reach a server only through `secretEnv`, never in a command line other processes can read. */
+const SECRET_PLACEHOLDER = /^(?:PTC_SECRET_|A2A_BRIDGE_SECRET_)/i;
+
+/** Why a value's placeholders can't be used, if they can't. */
+export function placeholderProblem(text: string): string | undefined {
+  const opened = text.replace(PLACEHOLDER, '').indexOf('${');
+  if (opened !== -1) return 'has a "${" without a closing "}" (write $${ for a literal one)';
+  for (const [whole, body] of text.matchAll(PLACEHOLDER)) {
+    if (whole === '$${') continue;
+    const name = PLACEHOLDER_BODY.exec(body!)?.[1];
+    if (!name) return `has "${whole}", which is not \${NAME} or \${NAME:-fallback}`;
+    if (SECRET_PLACEHOLDER.test(name)) return `uses ${name} in "${whole}": secrets go in secretEnv, not in placeholders`;
+  }
+  return undefined;
+}
+const templated = (max: number) =>
+  commandText(max).superRefine((text, ctx) => {
+    const problem = placeholderProblem(text);
+    if (problem) ctx.addIssue({ code: 'custom', message: problem });
+  });
+
+/** A path that is absolute, starts with `~/` (the home folder), or starts with a placeholder. */
+const folder = templated(1024).refine(
+  (p) => p === '~' || p.startsWith('~/') || p.startsWith('${') || isAbsolute(p),
+  'must be an absolute path (or start with ~/ or a placeholder such as ${workspaceFolder})',
+);
+
+const args = z.array(templated(4096)).max(MAX_ARGS);
+const env = z.record(envName, templated(4096)).refine((e) => Object.keys(e).length <= MAX_ENV, `at most ${MAX_ENV} variables`);
 const secretEnv = z.record(envName, secretSource).refine((e) => Object.keys(e).length <= MAX_ENV, `at most ${MAX_ENV} variables`);
 
 /** The fields of `mcpTools` that describe a local server. */
@@ -130,6 +165,67 @@ export function localRun(
     ...(name ? { instance: name } : {}),
     source,
   };
+}
+
+/**
+ * The client's workspace folder: its first `file:` root, else the folder the bridge was started in, unless that
+ * is the file system's root or the home folder (where clients without a workspace start servers). Claude Code
+ * gives the session's folder both ways; Claude Desktop gives neither.
+ */
+export function workspaceFolderFrom(roots: readonly string[] | undefined, cwd: string, home: string = homedir()): string | undefined {
+  for (const uri of roots ?? []) {
+    if (!uri.startsWith('file:')) continue;
+    try {
+      return fileURLToPath(uri);
+    } catch {
+      // Not a local path on this system (a file URL with a host): the next one may be.
+    }
+  }
+  return cwd === parse(cwd).root || cwd === home ? undefined : cwd;
+}
+
+/**
+ * Fills one value's placeholders, or says which one is unset. `$${` gives `${`; an environment variable that is
+ * set but empty counts as unset, as in a shell's `${NAME:-fallback}`.
+ */
+export function fillPlaceholders(text: string, env: NodeJS.ProcessEnv, workspaceFolder: string | undefined): { value: string } | { unset: string } {
+  let unset: string | undefined;
+  const value = text.replace(PLACEHOLDER, (whole, body: string | undefined) => {
+    if (whole === '$${') return '${';
+    const [, name, fallback] = PLACEHOLDER_BODY.exec(body!)!;
+    if (SECRET_PLACEHOLDER.test(name!)) throw new Error(`${whole}: secrets go in secretEnv, not in placeholders`);
+    const found = name === WORKSPACE_FOLDER ? workspaceFolder : env[name!] || undefined;
+    if (found !== undefined) return found;
+    if (fallback !== undefined) return fallback;
+    unset ??= name;
+    return '';
+  });
+  return unset === undefined ? { value } : { unset };
+}
+
+/**
+ * A local server's command line with its placeholders filled. An argument or variable with a placeholder that is
+ * unset (and has no fallback) is left out, and so is such a working folder, each with a note: a folder that
+ * only some clients have (`${workspaceFolder}`) is then simply not passed where there is none.
+ */
+export function fillRun(run: LocalRun, env: NodeJS.ProcessEnv, workspaceFolder: string | undefined): { run: LocalRun; notes: string[] } {
+  const notes: string[] = [];
+  const fill = (text: string, what: string): string | undefined => {
+    const filled = fillPlaceholders(text, env, workspaceFolder);
+    if ('value' in filled) return filled.value;
+    notes.push(`${what} left out: ${filled.unset === WORKSPACE_FOLDER ? 'the client gave no workspace folder' : `${filled.unset} is not set`}`);
+    return undefined;
+  };
+  const args = run.args.flatMap((arg) => fill(arg, `argument "${arg}"`) ?? []);
+  const vars: Record<string, string> = {};
+  for (const [name, text] of Object.entries(run.env)) {
+    const value = fill(text, `variable ${name}`);
+    if (value !== undefined) vars[name] = value;
+  }
+  const { cwd: _cwd, ...rest } = run;
+  const cwd = run.cwd === undefined ? undefined : fill(run.cwd, `working folder "${run.cwd}"`);
+  if (cwd !== undefined && !isAbsolute(cwd)) throw new Error(`The working folder "${run.cwd}" is "${cwd}", which is not an absolute path`);
+  return { run: { ...rest, args, env: vars, ...(cwd !== undefined ? { cwd } : {}) }, notes };
 }
 
 /** Flags whose value is a credential: `--token`, `--api-key`, `--password`, `--client-secret` and the like. */

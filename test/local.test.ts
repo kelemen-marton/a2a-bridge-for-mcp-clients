@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { DEFAULT_INHERITED_ENV_VARS } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { activate, checkEnvironments, describeLocalServers } from '../src/activation.ts';
-import { childEnvironment, describeRun, expandHome, localRun, localServersRefused, shownArgs, type LocalRun, type OwnershipDeps } from '../src/local.ts';
+import { childEnvironment, describeRun, expandHome, fillPlaceholders, fillRun, localRun, placeholderProblem, workspaceFolderFrom, localServersRefused, shownArgs, type LocalRun, type OwnershipDeps } from '../src/local.ts';
 import { checkLocalServers, parseProfiles, userSitesRefused, type Profiles } from '../src/profiles.ts';
 
 const fs = { mcpMode: 'plain', mcpTools: { command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem'] } };
@@ -62,6 +62,25 @@ describe('local servers: profile schema', () => {
       assert.throws(() => parseProfiles({ agents: { filesystem: agent } }), error);
     });
   }
+
+  for (const [name, agent, error] of [
+    ['a secret in a placeholder', { ...fs, mcpTools: { command: 'npx', args: ['--token=${PTC_SECRET_TOKEN}'] } }, /secrets go in secretEnv/],
+    ['an old-style secret in a placeholder', { ...fs, mcpTools: { command: 'npx', env: { T: '${a2a_bridge_secret_x}' } } }, /secrets go in secretEnv/],
+    ['an unclosed placeholder', { ...fs, mcpTools: { command: 'npx', args: ['${HOME'] } }, /without a closing/],
+    ['a placeholder that is not a name', { ...fs, mcpTools: { command: 'npx', args: ['${1x}'] } }, /which is not/],
+    ['a relative working folder', { ...fs, mcpTools: { command: 'npx', cwd: 'work' } }, /absolute path/],
+  ] as const) {
+    it(`refuses ${name}`, () => {
+      assert.throws(() => parseProfiles({ agents: { filesystem: agent } }), error);
+    });
+  }
+
+  it('takes placeholders in parameters, variables and the working folder', () => {
+    const p = parseProfiles({
+      agents: { filesystem: { ...fs, mcpTools: { command: 'npx', args: ['~/Documents', '${workspaceFolder}'], env: { ROOT: '${CLAUDE_PROJECT_DIR:-/tmp}' }, cwd: '${workspaceFolder}' } } },
+    });
+    assert.equal(p.agents.get('filesystem')!.local!.cwd, '${workspaceFolder}');
+  });
 
   it('allows roots on a local server', () => {
     const p = parseProfiles({ agents: { filesystem: { ...fs, relay: { roots: true } } } }).agents.get('filesystem')!;
@@ -356,5 +375,53 @@ describe('local servers: roots', () => {
     assert.deepEqual(siteCapabilities({}, p.agents.get('opted')!), {});
     assert.deepEqual(siteCapabilities(client, p.agents.get('plainfs')!), {});
     assert.deepEqual(siteCapabilities(client, p.agents.get('mon')!), {});
+  });
+});
+
+describe('local servers: placeholders', () => {
+  const base: LocalRun = { command: 'npx', args: [], env: {}, secretEnv: {}, source: 'agent' };
+
+  it('finds the problems of a value', () => {
+    assert.equal(placeholderProblem('plain'), undefined);
+    assert.equal(placeholderProblem('${A}/${B:-x}/$${literal}'), undefined);
+    assert.match(placeholderProblem('${A')!, /closing/);
+    assert.match(placeholderProblem('${}')!, /which is not/);
+    assert.match(placeholderProblem('${PTC_SECRET_X}')!, /secretEnv/);
+  });
+
+  it('fills variables, fallbacks, the workspace folder and $${', () => {
+    const env = { A: 'a', EMPTY: '' };
+    assert.deepEqual(fillPlaceholders('${A}-${B:-b}-$${C}', env, undefined), { value: 'a-b-${C}' });
+    assert.deepEqual(fillPlaceholders('${EMPTY:-e}', env, undefined), { value: 'e' });
+    assert.deepEqual(fillPlaceholders('x${EMPTY}', env, undefined), { unset: 'EMPTY' });
+    assert.deepEqual(fillPlaceholders('${workspaceFolder}', { workspaceFolder: '/env' }, '/w'), { value: '/w' });
+    assert.deepEqual(fillPlaceholders('${workspaceFolder}', { workspaceFolder: '/env' }, undefined), { unset: 'workspaceFolder' });
+    assert.deepEqual(fillPlaceholders('${workspaceFolder:-/none}', {}, undefined), { value: '/none' });
+    assert.throws(() => fillPlaceholders('${PTC_SECRET_X}', { PTC_SECRET_X: 's' }, undefined), /secretEnv/);
+  });
+
+  it('leaves out arguments, variables and a folder whose placeholder is unset, with notes', () => {
+    const { run, notes } = fillRun({ ...base, args: ['/a', '${workspaceFolder}', '${NOPE}'], env: { KEEP: '${A}', DROP: '${NOPE}' }, cwd: '${workspaceFolder}' }, { A: '1' }, undefined);
+    assert.deepEqual(run.args, ['/a']);
+    assert.deepEqual(run.env, { KEEP: '1' });
+    assert.equal(run.cwd, undefined);
+    assert.deepEqual(notes, [
+      'argument "${workspaceFolder}" left out: the client gave no workspace folder',
+      'argument "${NOPE}" left out: NOPE is not set',
+      'variable DROP left out: NOPE is not set',
+      'working folder "${workspaceFolder}" left out: the client gave no workspace folder',
+    ]);
+    assert.equal(fillRun({ ...base, cwd: '${workspaceFolder}' }, {}, '/w').run.cwd, '/w');
+    assert.throws(() => fillRun({ ...base, cwd: '${REL}' }, { REL: 'relative' }, undefined), /not an absolute path/);
+  });
+
+  it('takes the workspace folder from the first file root, else a working folder that is neither / nor home', () => {
+    const win = process.platform === 'win32';
+    const root = win ? 'file:///C:/work/proj' : 'file:///work/proj';
+    const path = win ? 'C:\\work\\proj' : '/work/proj';
+    assert.equal(workspaceFolderFrom(['https://example.com/x', root], '/elsewhere', '/home/me'), path);
+    assert.equal(workspaceFolderFrom([], '/home/me/proj', '/home/me'), '/home/me/proj');
+    assert.equal(workspaceFolderFrom(undefined, '/home/me', '/home/me'), undefined);
+    if (!win) assert.equal(workspaceFolderFrom(undefined, '/', '/home/me'), undefined);
   });
 });

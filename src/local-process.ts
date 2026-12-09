@@ -17,7 +17,7 @@ import { extname, isAbsolute, win32 } from 'node:path';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { deserializeMessage, serializeMessage } from '@modelcontextprotocol/sdk/shared/stdio.js';
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
-import { childEnvironment, describeRun, type LocalRun } from './local.ts';
+import { childEnvironment, describeRun, fillRun, type LocalRun } from './local.ts';
 import { log } from './log.ts';
 import { DISPLAY_NAME } from './meta.ts';
 
@@ -46,6 +46,8 @@ export interface LocalTransportOptions {
   logLine?: (line: string) => void;
   /** Whether a file exists, for finding a command through PATH on Windows. */
   exists?: (path: string) => boolean;
+  /** The client's workspace folder, for `${workspaceFolder}` (asked each time the server starts). */
+  workspaceFolder?: () => Promise<string | undefined>;
 }
 
 /** Local servers still running, by process id: how to signal each one's process group. */
@@ -229,8 +231,11 @@ export class LocalProcessTransport implements Transport {
 
   async start(): Promise<void> {
     if (this.#child) throw new Error(`${this.#opts.label}: already started`);
-    const run = this.#run;
-    const env = childEnvironment(run, this.#opts.env ?? process.env);
+    const source = this.#opts.env ?? process.env;
+    const filled = fillRun(this.#run, source, await this.#opts.workspaceFolder?.().catch(() => undefined));
+    for (const note of filled.notes) this.#log(`${this.#opts.label}: ${note}`);
+    const run = filled.run;
+    const env = childEnvironment(run, source);
     const spawnFn = this.#opts.spawn ?? spawn;
     const target =
       this.#platform === 'win32' ? windowsCommand(run.command, run.args, env, run.cwd, this.#opts.exists ?? existsSync) : { file: run.command, args: run.args };

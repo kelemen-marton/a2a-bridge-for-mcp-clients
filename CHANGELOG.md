@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Placeholders in a local server's `args`, `env` and `cwd`: `${workspaceFolder}` (the client's first `file:` root, else Pro-Tool-Call's working folder unless it is `/` or the home folder), `${NAME}` and `${NAME:-fallback}` from Pro-Tool-Call's environment, and `$${` for a literal `${`. A value whose placeholder is unset is left out, with a note in the log. `PTC_SECRET_*` can't be used in placeholders.
 - `"logPayloads": true` at the top level of the profile file turns on request logging, like `PTC_LOG_PAYLOADS=1`, for every client that reads the file. Either one turns it on, so the extension's or the plugin's unticked box doesn't override the file.
 - The README says when to install the Claude Desktop extension and when the Claude Code plugin, and how to keep their settings in the profile file instead of in each of them.
 - `ptc claude-connectors hide|show|status` hides the connectors of your claude.ai account from new Claude Code sessions (`ENABLE_CLAUDEAI_MCP_SERVERS=false` in Claude Code's `settings.json`) and enables the Pro-Tool-Call plugin, or shows them and disables the plugin. Only those two entries of the file change.

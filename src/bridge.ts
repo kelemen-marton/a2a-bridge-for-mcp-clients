@@ -287,7 +287,13 @@ async function findAgent(profile: AgentProfile, site: string | undefined, fetchF
  * A local server's connection (docs/design/local-stdio-servers.md): no card, no sign-in and no sites, only
  * the plain-mode client, which starts the server's process for each session. The A2A client is never used.
  */
-export function localBridge(profile: AgentProfile, config: Config, env: NodeJS.ProcessEnv = process.env): Bridge {
+/** What a local server's placeholders need from the MCP client. */
+export interface LocalContext {
+  /** The client's workspace folder, for `${workspaceFolder}`. */
+  workspaceFolder?: () => Promise<string | undefined>;
+}
+
+export function localBridge(profile: AgentProfile, config: Config, env: NodeJS.ProcessEnv = process.env, context: LocalContext = {}): Bridge {
   const run = profile.localRun;
   if (!run) throw new Error(`${profile.name}: no command line for this environment`);
   const endpoint: Endpoint = { url: `stdio:${profile.name}`, version: '1.0' };
@@ -306,7 +312,13 @@ export function localBridge(profile: AgentProfile, config: Config, env: NodeJS.P
     label: profile.name,
     ...(config.logPayloads ? { logPayloads: true } : {}),
     // A message may carry a tool result at its largest, twice over for its JSON encoding.
-    transport: () => new LocalProcessTransport(run, { label: profile.name, maxMessageBytes: 2 * MAX_TOOL_RESULT_BYTES, env }),
+    transport: () =>
+      new LocalProcessTransport(run, {
+        label: profile.name,
+        maxMessageBytes: 2 * MAX_TOOL_RESULT_BYTES,
+        env,
+        ...(context.workspaceFolder ? { workspaceFolder: context.workspaceFolder } : {}),
+      }),
     restarts: new RestartPolicy(),
   });
   return {
@@ -332,8 +344,9 @@ export async function connect(
   site?: string,
   /** Read the agent card and authorization server metadata again, not from the shared results. */
   reload = false,
+  local: LocalContext = {},
 ): Promise<Bridge> {
-  if (profile.local) return localBridge(profile, config, env);
+  if (profile.local) return localBridge(profile, config, env, local);
   if (site && !profile.sites.includes(site)) throw new Error(`Agent "${profile.name}" has no site ${site}`);
   const { mcpTools } = profile;
   // A named site with its own URL is an MCP server of its own: no card to find.

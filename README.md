@@ -634,6 +634,28 @@ A plain-mode agent can also be a program on your machine, started over stdio, in
 
 A local agent runs one instance per environment: its own parameters, a named instance (`agent:instance`), or one the environment defines inline. An instance's `args` are added after the agent's, or replace them with `"inheritArgs": false`; `env` and `secretEnv` are merged; `cwd` is replaced. Local servers load only from a profile file that you own and that only you can change, in folders that only you or root can change, all the way up (sticky folders like `/tmp` are fine); on Windows, set `PTC_LOCAL_SERVERS=1` instead. They can't be added from the chat. A server gets only `HOME`, `PATH` and the few other variables the MCP SDK passes by default, plus its own `env` and `secretEnv`. Its stderr goes to Pro-Tool-Call's log (at most 20 lines a second), never to the client. A server that exits is started again on the next call, after 1, 2, 4 and 8 seconds; after 5 failures within 10 minutes it stays stopped until Pro-Tool-Call restarts, and its tools answer with the reason. With `"relay": { "roots": true }`, a local server gets the client's roots (its open folders) and hears when they change; the filesystem server, for one, can take its allowed folders from them. Clients such as Claude Desktop start Pro-Tool-Call with a short `PATH`: if a command like `npx` isn't found, give its absolute path (`/opt/homebrew/bin/npx`). On Windows, batch files such as `npx.cmd` run through `cmd.exe`.
 
+###### Placeholders
+
+A local server's `args`, `env` values and `cwd` (an agent's or an instance's) can hold placeholders, filled each time the server starts:
+
+| Placeholder | Filled with |
+| --- | --- |
+| `${workspaceFolder}` | The client's workspace folder: its first `file:` root, else the folder Pro-Tool-Call was started in, unless that is `/` or your home folder. Claude Code gives the session's folder; Claude Desktop gives none. |
+| `${NAME}` | Pro-Tool-Call's environment variable `NAME`, such as `CLAUDE_PROJECT_DIR`, which Claude Code sets. |
+| `${NAME:-fallback}` | `fallback` when `NAME` is unset or empty (`${workspaceFolder:-…}` works too). |
+| `$${` | A literal `${`. |
+
+An argument, variable or `cwd` with a placeholder that has no value and no fallback is left out, and the log says so. That keeps a folder only some clients have optional:
+
+```json
+"filesystem": {
+  "mcpMode": "plain",
+  "mcpTools": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "~/Documents", "${workspaceFolder}"] }
+}
+```
+
+In a Claude Code session this also allows the session's folder; in Claude Desktop it allows `~/Documents` only. Put a flag and its value in one argument (`--root=${workspaceFolder}`), so nothing is left dangling. `PTC_SECRET_*` variables can't be placeholders: a command line is visible to other processes, so secrets go in `secretEnv`. `pro-tool-call agents` shows the placeholders as written.
+
 The same entries can be written from the command line. Each command shows the change, writes it only after you confirm (or with `--yes`), keeps the previous file as `agents.json.bak`, and refuses a profile file you don't own. Everything after `--` is stored as given:
 
 ```bash

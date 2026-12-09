@@ -194,6 +194,28 @@ describe('local servers: a real process', () => {
     await Promise.all(clients.map((c) => c.close()));
   });
 
+  it('fills placeholders when it starts, leaving out what is unset', async () => {
+    const folder = process.cwd();
+    const c = new PlainMcpClient({ url: 'stdio:fixture', version: '1.0' }, undefined, undefined, {
+      label: 'fixture',
+      requestTimeoutMs: 20_000,
+      transport: () =>
+        new LocalProcessTransport(run({ args: [FIXTURE, '/data', '${workspaceFolder}', '--name=${PTC_TEST_NAME}', '${NOT_SET_IN_TESTS}', '--mode=${NOT_SET_IN_TESTS:-ro}'], cwd: '${workspaceFolder}' }), {
+          label: 'fixture',
+          maxMessageBytes: 1024 * 1024,
+          env: { ...process.env, PTC_TEST_NAME: 'demo' },
+          workspaceFolder: async () => folder,
+          logLine: (l) => logged.push(l),
+        }),
+    });
+    clients.push(c);
+    const me = await whoami(c);
+    assert.deepEqual(me.args, ['/data', folder, '--name=demo', '--mode=ro']);
+    assert.equal(me.cwd, folder);
+    assert.ok(logged.includes('fixture: argument "${NOT_SET_IN_TESTS}" left out: NOT_SET_IN_TESTS is not set'));
+    await c.close();
+  });
+
   it('lists and calls its tools, with its parameters, folder and only its own environment', async () => {
     const c = client(run({ args: [FIXTURE, '--root', '/data'], env: { LOG_LEVEL: 'warn' }, secretEnv: { TOKEN: 'PTC_SECRET_FIXTURE' }, cwd: process.cwd() }));
     const names = (await c.listTools()).map((t) => t.name).sort();

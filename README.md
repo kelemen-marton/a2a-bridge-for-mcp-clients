@@ -94,6 +94,23 @@ or use **Settings → Extensions → Advanced settings → Install Extension…*
 (Node.js 22 or later still is). Its settings can pick a profile file, the environment, and request logging. Secrets for
 profiles (`PTC_SECRET_*`) still come from the environment Claude Desktop is started with.
 
+**Extension or plugin?** Install one of them, not both:
+
+- **Claude Desktop, including its Code tab:** the extension. Claude Desktop also runs it in Code sessions.
+- **Claude Code in a terminal or an IDE:** the plugin, which updates itself.
+
+Both run in Claude Desktop's Code tab, so with both installed every tool shows up twice there.
+
+Each keeps its own copy of the settings, and neither sees the other's. To keep them from drifting apart, leave
+the settings empty and make the choices in the profile file, which both read:
+
+- **Profile file:** empty means `~/.config/pro-tool-call/agents.json`.
+- **Environment:** empty means the profile's `default` environment, or every agent without one
+  (see [Environments](#environments-which-agents-load-where)).
+- **Request logging:** `"logPayloads": true` at the top of the profile file turns it on; an unticked box leaves it on.
+
+A setting filled in on one client is then an override for that client only, such as `all` for the environment.
+
 To register it by hand instead, add it to `~/Library/Application Support/Claude/claude_desktop_config.json` as below.
 **Cursor**: `~/.cursor/mcp.json`. **Windsurf**: `~/.codeium/windsurf/mcp_config.json`.
 
@@ -756,7 +773,7 @@ Each variable also works under its name from before the rename (`A2A_BRIDGE_` in
 | `PTC_CARD_TTL_MS` | `3600000` (how long an agent card, and the endpoint and OAuth settings from it, is reused) |
 | `PTC_SESSIONS_FILE` | `<credentials dir>/_sessions.json` (saved conversations) |
 | `PTC_SESSION_TITLES` | on. `0` saves no message text in saved conversations (see [Conversations](#conversations-and-task-lifecycle)) |
-| `PTC_LOG_PAYLOADS` | off. `1` logs every JSON-RPC request (or MCP tool call) sent to an agent; see [Inspecting what is sent](#inspecting-what-is-sent) |
+| `PTC_LOG_PAYLOADS` | off. `1` logs every JSON-RPC request (or MCP tool call) sent to an agent; so does `"logPayloads": true` in the profile file. See [Inspecting what is sent](#inspecting-what-is-sent) |
 | `PTC_ENABLED` | `true`. `false` loads no agents (see [Environments](#environments-which-agents-load-where)) |
 | `PTC_ENV` | `default` if the profile defines it, else every agent loads; `all` loads every agent and site |
 | `PTC_LOCAL_SERVERS` | off. On Windows, `1` allows local servers (see [Local servers](#local-servers)); elsewhere the profile file's owner decides |
@@ -764,7 +781,7 @@ Each variable also works under its name from before the rename (`A2A_BRIDGE_` in
 
 ### Inspecting what is sent
 
-Set `PTC_LOG_PAYLOADS=1` in the `env` block of the bridge's entry in your MCP client's configuration, and restart the client. The bridge then writes one line per JSON-RPC request to stderr, which the MCP client keeps in its log (Claude Desktop: `~/Library/Logs/Claude/mcp-server-<name>.log`):
+Set `PTC_LOG_PAYLOADS=1` in the `env` block of the bridge's entry in your MCP client's configuration (or tick **Log requests to agents** in the extension's or the plugin's settings), and restart the client. To turn it on for every client at once, add `"logPayloads": true` at the top level of the profile file instead; logging is on when either one turns it on. The bridge then writes one line per JSON-RPC request to stderr, which the MCP client keeps in its log (Claude Desktop: `~/Library/Logs/Claude/mcp-server-<name>.log`):
 
 ```text
 [ptc 98221d9b] rovo@abc.atlassian.net request: {"method":"message/stream","url":"https://…","headers":{},"params":{"message":{"role":"user","parts":[{"kind":"text","text":"@my-awesome-agent Use the my-awesome-agent agent …"}],"metadata":{"agentKey":"…"},…}}}
@@ -773,7 +790,7 @@ Set `PTC_LOG_PAYLOADS=1` in the `env` block of the bridge's entry in your MCP cl
 - **What is logged:** the method, the endpoint URL, routing headers (such as `A2A-Extensions`) and the full params: message text, data parts, `metadata`, `contextId` and `taskId`. The 8-character prefix is the start of the `trace:` id shown with the answer, so a line can be matched to its call. Lines are capped at 64 KB.
 - **What is not:** credentials sent as headers (`Authorization` and `auth.valueEnv` header secrets are added separately and never reach the log), the endpoint URL's query string (shown as `?…`), and the agent's answers.
 - **Profile `metadata` and `siteMetadata` are logged verbatim**, like the rest of the message. Never put secrets in them; header secrets belong in `auth.valueEnv`.
-- **Turn it off afterwards.** The log keeps your messages, which can contain confidential content, in a file the MCP client writes outside the bridge's private credentials folder.
+- **Turn it off afterwards**, in the profile file too if you set it there. The log keeps your messages, which can contain confidential content, in a file the MCP client writes outside the bridge's private credentials folder.
 
 Commands: `ptc [serve]`, `agents`, `login [agent] [--site <host>]`, `logout [agent] [--site <host>]` (without `--site`, `logout` forgets all of the agent's sign-ins), `help` (also `--help`, `-h`: commands, MCP tools, files and environment variables) and `--version`.
 

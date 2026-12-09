@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it, mock } from 'node:test';
 import { A2AClient, PAYLOAD_LOG_LIMIT, payloadLine, type TokenProvider } from '../src/a2a.ts';
-import { loadConfig } from '../src/config.ts';
+import { loadConfig, withProfileSettings } from '../src/config.ts';
+import { parseProfiles } from '../src/profiles.ts';
 
 const ENDPOINT = { url: 'https://agents.example/a2a', version: '0.3' as const };
 const API_KEY = 'header-secret-0123456789';
@@ -31,6 +32,21 @@ afterEach(() => mock.restoreAll());
 const message = { text: '@my-awesome-agent Use the my-awesome-agent agent: hello', metadata: { agentKey: 'my-awesome-agent-key', tenant: 'my-awesome-agent' } };
 
 describe('payload logging', () => {
+  it('is also turned on by the profile file, which an unticked setting does not override', () => {
+    const file = (logPayloads?: unknown) => ({ agents: { rovo: { preset: 'rovo' } }, ...(logPayloads !== undefined ? { logPayloads } : {}) });
+    assert.equal(parseProfiles(file()).logPayloads, undefined);
+    assert.equal(parseProfiles(file(true)).logPayloads, true);
+    assert.throws(() => parseProfiles(file('yes')), /logPayloads/);
+    const on = parseProfiles(file(true));
+    const off = parseProfiles(file(false));
+    // The extension and the plugin pass "false" for an unticked box.
+    assert.equal(withProfileSettings(loadConfig({ PTC_LOG_PAYLOADS: 'false' }), on).logPayloads, true);
+    assert.equal(withProfileSettings(loadConfig({}), on).logPayloads, true);
+    assert.equal(withProfileSettings(loadConfig({ PTC_LOG_PAYLOADS: '1' }), off).logPayloads, true);
+    assert.equal(withProfileSettings(loadConfig({}), off).logPayloads, false);
+    assert.equal(withProfileSettings(loadConfig({}), parseProfiles(file())).logPayloads, false);
+  });
+
   it('is off by default and accepts the usual on/off spellings', () => {
     assert.equal(loadConfig({}).logPayloads, false);
     for (const on of ['1', 'true', 'YES', ' on ']) assert.equal(loadConfig({ A2A_BRIDGE_LOG_PAYLOADS: on }).logPayloads, true);

@@ -105,6 +105,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, exists: (path: 
 }
 
 /**
+ * The settings the profile file can also make. Request logging is on when either `PTC_LOG_PAYLOADS` or the
+ * profile's `logPayloads` turns it on: the extension's and the plugin's checkbox always pass a value, so an
+ * unticked box must not override the profile file.
+ */
+export function withProfileSettings(config: Config, profiles: { logPayloads?: boolean }): Config {
+  return profiles.logPayloads && !config.logPayloads ? { ...config, logPayloads: true } : config;
+}
+
+/**
  * Credentials file for one agent, or for one of its sites. Agent names and
  * site hostnames are validated, so they are safe as file names.
  */

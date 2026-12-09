@@ -111,6 +111,11 @@ the settings empty and make the choices in the profile file, which both read:
 
 A setting filled in on one client is then an override for that client only, such as `all` for the environment.
 
+Connectors added to your claude.ai account (Gmail, Atlassian and so on) show up in local clients too, next to
+Pro-Tool-Call. Claude Code hides them with `"env": { "ENABLE_CLAUDEAI_MCP_SERVERS": "false" }` in
+`~/.claude/settings.json`; they stay available on the web and mobile. Claude Desktop's chat tab has no such switch:
+turning a connector off there turns it off for the whole account.
+
 To register it by hand instead, add it to `~/Library/Application Support/Claude/claude_desktop_config.json` as below.
 **Cursor**: `~/.cursor/mcp.json`. **Windsurf**: `~/.codeium/windsurf/mcp_config.json`.
 

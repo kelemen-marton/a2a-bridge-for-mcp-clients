@@ -58,7 +58,7 @@ The agent describes the program once, with the parameters every setup shares:
 ```
 
 - `command`: the program. Found through `PATH` of the minimal environment (below), or an absolute path.
-- `args`: an array, passed as it is. There is no shell: no expansion of `$VAR`, globs or pipes, so nothing in a value can run a second command. `~/` at the start of an argument and of `cwd` is expanded to the home folder, since paths are the common case; nothing else is.
+- `args`: an array, passed as it is. There is no shell: no expansion of `$VAR`, globs or pipes, so nothing in a value can run a second command. `~/` at the start of an argument and of `cwd` is expanded to the home folder, since paths are the common case. Placeholders (`${workspaceFolder}`, `${NAME}`, `${NAME:-fallback}`) are filled by the bridge itself when the server starts, each into the one value it is in, so a filled value can't split into more arguments or start a command; a value whose placeholder is unset is left out, and `PTC_SECRET_*` can't be used (see the README's Placeholders).
 - `env`: plain values only. Secrets come from `secretEnv`, which maps a variable the server reads to a `PTC_SECRET_*` (or `A2A_BRIDGE_SECRET_*`) variable of the bridge's own environment, the one place profile secrets come from today. They are never written to disk or logged.
 - `cwd`: an absolute path (after `~/`); by default the bridge's own working folder.
 - `forwardedTools`, `forwardedContent`, `relay.*`, `description`, `instructions` and `tags` work as for any plain-mode agent.

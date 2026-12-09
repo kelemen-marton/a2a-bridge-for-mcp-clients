@@ -14,7 +14,7 @@ import { DiscoveryError } from './mcp-tools.ts';
 import { SignInRequiredError, withoutSignIn } from './oauth.ts';
 import { AuthStore } from './store.ts';
 import { errorMessage, sameOrigin } from './http.ts';
-import { describeRun } from './local.ts';
+import { describeRun, workspaceFolderFrom } from './local.ts';
 import { log } from './log.ts';
 import { APP_NAME, CLI_NAME, DESCRIPTION, DISPLAY_NAME, ICONS, REPOSITORY_URL, VERSION } from './meta.ts';
 import { describeSiteFacets, findSite, inheritedCredential, newUserSite, userSitesRefused, type AgentProfile, type NamedSite, type Profiles } from './profiles.ts';
@@ -164,9 +164,19 @@ export function createServer(
     refreshing?: boolean;
   }
   const bridges = new Map<string, Cached>();
+  // For ${workspaceFolder}: the client's roots if it has them, else the folder the bridge was started in.
+  const workspaceFolder = async (): Promise<string | undefined> => {
+    const roots = server.server.getClientCapabilities()?.roots
+      ? await server.server.listRoots(undefined, { timeout: Math.min(config.requestTimeoutMs, 10_000) }).then(
+          (r) => r.roots.map((root) => root.uri),
+          () => undefined,
+        )
+      : undefined;
+    return workspaceFolderFrom(roots, process.cwd());
+  };
   const getBridge = (profile: AgentProfile, site?: string): Promise<Bridge> => {
     const id = `${profile.name}@${site ?? ''}`;
-    const open = (reload = false): Promise<Bridge> => connect(profile, config, undefined, undefined, site, reload);
+    const open = (reload = false): Promise<Bridge> => connect(profile, config, undefined, undefined, site, reload, { workspaceFolder });
     const cached = bridges.get(id);
     if (!cached) {
       const entry: Cached = { bridge: open(), at: now() };

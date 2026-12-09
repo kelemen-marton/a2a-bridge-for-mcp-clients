@@ -196,7 +196,11 @@ async function main(argv: string[]): Promise<void> {
     return;
   }
   const profiles = await loadProfiles(config.profilesFile);
+  const loggingFromEnv = config.logPayloads;
   config = withProfileSettings(config, profiles);
+  if (config.logPayloads) {
+    log(`Request logging is on (${loggingFromEnv ? 'PTC_LOG_PAYLOADS' : `"logPayloads" in ${config.profilesFile}`}): every message sent to an agent is written to this log.`);
+  }
   checkEnvironments(profiles, config.profilesFile);
   if (profiles.localServersSkipped) log(`Note: ${profiles.localServersSkipped}.`);
   for (const note of await mergeUserSites(config, profiles)) log(note);

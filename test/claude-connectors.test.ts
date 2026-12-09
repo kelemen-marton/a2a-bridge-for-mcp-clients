@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
@@ -31,7 +31,7 @@ describe('claude-connectors', () => {
   });
 
   it('hide sets the variable and enables the plugin, keeping every other setting', async () => {
-    await installPlugins('pro-tool-call@pro-tool-call', 'other@market');
+    await installPlugins('pro-tool-call@pro-tool-call', 'pro-tool-call@lookalike', 'other@market');
     await writeSettings({ model: 'opus', env: { KEEP: '1' }, enabledPlugins: { 'other@market': true, 'pro-tool-call@pro-tool-call': false } });
     const { state, changed } = await setConnectors(true, env);
     assert.equal(changed, true);
@@ -41,7 +41,9 @@ describe('claude-connectors', () => {
       enabledPlugins: { 'other@market': true, 'pro-tool-call@pro-tool-call': true },
     });
     assert.equal(state.hidden, true);
+    // A same-named plugin from another marketplace is never touched.
     assert.deepEqual(state.plugins, [{ id: 'pro-tool-call@pro-tool-call', enabled: true }]);
+    assert.deepEqual((await readdir(dir)).filter((f) => f.endsWith('.tmp')), []);
     // Windows has no POSIX file modes.
     if (process.platform !== 'win32') assert.equal((await stat(settingsFile())).mode & 0o777, 0o644);
     assert.equal((await setConnectors(true, env)).changed, false);

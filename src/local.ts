@@ -4,7 +4,7 @@
  * the rule for which profile files may start programs, and the environment a server is started with.
  */
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, parse } from 'node:path';
+import { dirname, isAbsolute, join, parse, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Stats } from 'node:fs';
 import { DEFAULT_INHERITED_ENV_VARS } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -48,6 +48,7 @@ export function placeholderProblem(text: string): string | undefined {
     if (whole === '$${') continue;
     const name = PLACEHOLDER_BODY.exec(body!)?.[1];
     if (!name) return `has "${whole}", which is not \${NAME} or \${NAME:-fallback}`;
+    if (body!.includes('${')) return `has "${whole}}": a fallback can't hold another placeholder`;
     if (SECRET_PLACEHOLDER.test(name)) return `uses ${name} in "${whole}": secrets go in secretEnv, not in placeholders`;
   }
   return undefined;
@@ -168,20 +169,27 @@ export function localRun(
 }
 
 /**
- * The client's workspace folder: its first `file:` root, else the folder the bridge was started in, unless that
- * is the file system's root or the home folder (where clients without a workspace start servers). Claude Code
- * gives the session's folder both ways; Claude Desktop gives neither.
+ * The client's workspace folder: its first `file:` root (MCP roots, the protocol's way to name the folders a client
+ * works in) that is a local folder other than the file system's root or the home folder, which would hand a
+ * server far more than one project. Not the folder the bridge was started in: GUI clients start servers in
+ * their own install or system folders. Claude Code gives the session's folder; Claude Desktop gives none.
  */
-export function workspaceFolderFrom(roots: readonly string[] | undefined, cwd: string, home: string = homedir()): string | undefined {
+export function workspaceFolderFrom(roots: readonly string[] | undefined, home: string = homedir()): string | undefined {
   for (const uri of roots ?? []) {
     if (!uri.startsWith('file:')) continue;
+    let path: string;
     try {
-      return fileURLToPath(uri);
+      path = resolve(fileURLToPath(uri));
     } catch {
       // Not a local path on this system (a file URL with a host): the next one may be.
+      continue;
     }
+    // A network share (\\host\share on Windows) is not a local folder.
+    if (path.startsWith('\\\\')) continue;
+    if (path === parse(path).root || path === resolve(home)) continue;
+    return path;
   }
-  return cwd === parse(cwd).root || cwd === home ? undefined : cwd;
+  return undefined;
 }
 
 /**

@@ -164,7 +164,7 @@ export function createServer(
     refreshing?: boolean;
   }
   const bridges = new Map<string, Cached>();
-  // For ${workspaceFolder}: the client's roots if it has them, else the folder the bridge was started in.
+  // For ${workspaceFolder}: the client's roots, if it has them.
   const workspaceFolder = async (): Promise<string | undefined> => {
     const roots = server.server.getClientCapabilities()?.roots
       ? await server.server.listRoots(undefined, { timeout: Math.min(config.requestTimeoutMs, 10_000) }).then(
@@ -172,7 +172,7 @@ export function createServer(
           () => undefined,
         )
       : undefined;
-    return workspaceFolderFrom(roots, process.cwd());
+    return workspaceFolderFrom(roots);
   };
   const getBridge = (profile: AgentProfile, site?: string): Promise<Bridge> => {
     const id = `${profile.name}@${site ?? ''}`;

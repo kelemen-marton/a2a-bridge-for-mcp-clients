@@ -640,7 +640,7 @@ A local server's `args`, `env` values and `cwd` (an agent's or an instance's) ca
 
 | Placeholder | Filled with |
 | --- | --- |
-| `${workspaceFolder}` | The client's workspace folder: its first `file:` root, else the folder Pro-Tool-Call was started in, unless that is `/` or your home folder. Claude Code gives the session's folder; Claude Desktop gives none. |
+| `${workspaceFolder}` | The client's workspace folder: its first `file:` root (MCP roots), skipping the whole disk, your home folder and network shares. Claude Code gives the session's folder; Claude Desktop gives none. Never the folder Pro-Tool-Call was started in, which GUI clients set to their own install or system folders. |
 | `${NAME}` | Pro-Tool-Call's environment variable `NAME`, such as `CLAUDE_PROJECT_DIR`, which Claude Code sets. |
 | `${NAME:-fallback}` | `fallback` when `NAME` is unset or empty (`${workspaceFolder:-…}` works too). |
 | `$${` | A literal `${`. |
@@ -654,7 +654,17 @@ An argument, variable or `cwd` with a placeholder that has no value and no fallb
 }
 ```
 
-In a Claude Code session this also allows the session's folder; in Claude Desktop it allows `~/Documents` only. Put a flag and its value in one argument (`--root=${workspaceFolder}`), so nothing is left dangling. `PTC_SECRET_*` variables can't be placeholders: a command line is visible to other processes, so secrets go in `secretEnv`. `pro-tool-call agents` shows the placeholders as written.
+In a Claude Code session this also allows the session's folder; in Claude Desktop it allows `~/Documents` only. An instance can add it on top of the agent's own folders instead, since an instance's `args` come after the agent's (unless `"inheritArgs": false`):
+
+```json
+"filesystem": {
+  "mcpMode": "plain",
+  "mcpTools": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "~/Projects", "~/Documents"] },
+  "instances": { "here": { "args": ["${workspaceFolder}"] } }
+}
+```
+
+Put a flag and its value in one argument (`--root=${workspaceFolder}`), so nothing is left dangling. `PTC_SECRET_*` variables can't be placeholders: a command line is visible to other processes, so secrets go in `secretEnv`. `pro-tool-call agents` shows the placeholders as written.
 
 The same entries can be written from the command line. Each command shows the change, writes it only after you confirm (or with `--yes`), keeps the previous file as `agents.json.bak`, and refuses a profile file you don't own. Everything after `--` is stored as given:
 

@@ -250,7 +250,8 @@ export class LocalProcessTransport implements Transport {
       detached: this.#platform !== 'win32',
     });
     this.#child = child;
-    this.#log(`${this.#opts.label}: starting ${describeRun(run)}`);
+    // As written: filled placeholders may hold values of the bridge's environment that don't belong in a log.
+    this.#log(`${this.#opts.label}: starting ${describeRun(this.#run)}`);
 
     const reader = new MessageReader(this.#opts.maxMessageBytes);
     let broken = false;

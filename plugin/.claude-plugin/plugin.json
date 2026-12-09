@@ -10,6 +10,7 @@
   "homepage": "https://github.com/kelemen-marton/pro-tool-call",
   "repository": "https://github.com/kelemen-marton/pro-tool-call",
   "license": "MIT",
+  "icon": "./icon.png",
   "keywords": [
     "mcp-gateway",
     "a2a",

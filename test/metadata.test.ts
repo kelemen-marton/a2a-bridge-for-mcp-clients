@@ -168,8 +168,10 @@ describe('plugin marketplace (.claude-plugin/marketplace.json, plugin/)', () => 
     assert.deepEqual(plugin.userConfig, manifest.user_config);
   });
 
-  it('carries a copy of branding/icon.png', async () => {
+  it('declares a copy of branding/icon.png as its icon', async () => {
+    const plugin = await readJson('plugin/.claude-plugin/plugin.json');
+    assert.equal(plugin.icon, './icon.png');
     const read = (file: string) => readFile(new URL(`../${file}`, import.meta.url));
-    assert.ok((await read('plugin/.claude-plugin/icon.png')).equals(await read('branding/icon.png')));
+    assert.ok((await read('plugin/icon.png')).equals(await read('branding/icon.png')));
   });
 });

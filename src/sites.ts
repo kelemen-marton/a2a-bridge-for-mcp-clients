@@ -43,6 +43,11 @@ export interface SiteIdentity {
  * `10-0-0-1.sslip.io`): wildcard DNS services resolve these to the address itself.
  */
 const IPV4_IN_NAME = /(^|[.-])\d{1,3}[.-]\d{1,3}[.-]\d{1,3}[.-]\d{1,3}($|[.-])/;
+/**
+ * Wildcard DNS services, refused whatever the name: besides dotted and dashed addresses they resolve hex
+ * (`0a000001.nip.io`) and IPv6 (`--1.sslip.io`) forms, and some answer 127.0.0.1 for every name (`lvh.me`).
+ */
+const WILDCARD_DNS = /(^|\.)(nip\.io|sslip\.io|xip\.io|traefik\.me|localtest\.me|lvh\.me|vcap\.me|localho\.st|lacolhost\.com)$/;
 
 /**
  * Normalises a site as typed by people or models: `https://ABC.atlassian.net/wiki`
@@ -65,7 +70,7 @@ export function normaliseSite(input: string, hook?: SiteIdentityHook): string | 
   host = host.replace(/\.$/, '');
   if (hook && /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(host)) host = hook.expand(host);
   // Sites are public names: no IP literals or local-only names (lookups must not reach the local network).
-  if (/\.\d+$/.test(host) || IPV4_IN_NAME.test(host) || /(^|\.)(localhost|local|internal|localdomain|home\.arpa)$/.test(host)) return undefined;
+  if (/\.\d+$/.test(host) || IPV4_IN_NAME.test(host) || WILDCARD_DNS.test(host) || /(^|\.)(localhost|local|internal|localdomain|home\.arpa)$/.test(host)) return undefined;
   return HOSTNAME.test(host) ? host : undefined;
 }
 

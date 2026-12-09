@@ -16,6 +16,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Site names on wildcard DNS services (`nip.io`, `sslip.io`, `lvh.me` and the like) are refused in every form, including hex and IPv6 ones, not only dotted or dashed addresses.
+- `list_agents` shows the warning for Atlassian sign-ins without `"siteIdentity"` under the agent, not only the startup log.
 - The plugin declares its icon in `plugin.json`, for its listing in Anthropic's plugin directory.
 
 ## [0.8.0] - 2026-12-09

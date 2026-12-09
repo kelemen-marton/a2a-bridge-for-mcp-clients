@@ -1,6 +1,6 @@
 # Design note: local stdio MCP servers in plain mode
 
-Status: proposed, not scheduled. It builds on [plain MCP mode](plain-mcp-mode.md), the [site-aware MCP router](multi-site-mcp-router.md) and [forwarding all of MCP](full-mcp-forwarding.md).
+Status: implemented in 0.7.0 (all four steps of the plan below); placeholders in `args`, `env` and `cwd` followed in 0.9.0. It builds on [plain MCP mode](plain-mcp-mode.md), the [site-aware MCP router](multi-site-mcp-router.md) and [forwarding all of MCP](full-mcp-forwarding.md).
 
 ## Problem
 

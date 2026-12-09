@@ -105,8 +105,14 @@ describe('#27: site names that resolve to an IP address are refused', () => {
     }
   });
 
+  it('refuses wildcard DNS services in every form they take', () => {
+    for (const name of ['0a000001.nip.io', 'app-0a000001.nip.io', '--1.sslip.io', 'jira.lvh.me', 'x.localtest.me', 'a.traefik.me', 'nip.io']) {
+      assert.equal(normaliseSite(name), undefined, name);
+    }
+  });
+
   it('keeps ordinary names, including ones with numbers in them', () => {
-    for (const name of ['abc.atlassian.net', 'v1-2-3-4.example.com', 'jira2.example.com', 'a1.b22.example.com']) {
+    for (const name of ['abc.atlassian.net', 'v1-2-3-4.example.com', 'jira2.example.com', 'a1.b22.example.com', 'snip.io.example.com', 'mylvh.me.example.com']) {
       assert.equal(normaliseSite(name), name, name);
     }
   });
@@ -169,5 +175,24 @@ describe('#29: the siteIdentity warning is given for Atlassian profiles without 
 
   it('is not produced for the built-in profile', () => {
     assert.deepEqual(missingSiteIdentity([{ name: 'rovo', siteIdentity: 'atlassian', auth: { type: 'oauth', authorizationEndpoint: 'https://auth.atlassian.com/authorize' } }]), []);
+  });
+});
+
+describe('#29: list_agents repeats the siteIdentity warning under the agent', () => {
+  it('shows it for an Atlassian sign-in without siteIdentity, and not with it', async () => {
+    const { describeSignIns } = await import('../src/server.ts');
+    const { config } = await setup();
+    const auth = { type: 'oauth', authorizationEndpoint: 'https://auth.atlassian.com/authorize', tokenEndpoint: 'https://auth.atlassian.com/oauth/token' };
+    const profiles = parseProfiles({
+      default: 'checked',
+      agents: {
+        checked: { endpoint: { url: 'https://a2a.example/v1/rovo', version: '0.3' }, auth, siteIdentity: 'atlassian' },
+        unchecked: { endpoint: { url: 'https://a2a.example/v1/other', version: '0.3' }, auth },
+      },
+    });
+    const lines = (await describeSignIns(config, profiles)).split('\n');
+    const warning = lines.findIndex((l) => l.startsWith('  WARNING: unchecked signs in with Atlassian'));
+    assert.ok(warning > lines.indexOf('- unchecked: A2A agent'));
+    assert.equal(lines.filter((l) => l.includes('WARNING')).length, 1);
   });
 });

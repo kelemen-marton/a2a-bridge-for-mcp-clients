@@ -3,7 +3,8 @@
 // that isn't set yet, and only ever sets it. `pro-tool-call claude-connectors show` removes it and disables the
 // plugin. Claude Code reads the variable before this runs, so a change applies from the next session; the session's
 // own environment says whether this one already started with the connectors hidden.
-import { readFile, rename, stat, writeFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -30,9 +31,14 @@ export async function sessionStart(env = process.env) {
   const hiddenInFile = isOff(settings.env?.[VARIABLE]);
   if (!hiddenInFile) {
     const mode = await stat(file).then((s) => s.mode & 0o777, () => 0o600);
-    const temporary = `${file}.${process.pid}.tmp`;
-    await writeFile(temporary, `${JSON.stringify({ ...settings, env: { ...settings.env, [VARIABLE]: 'false' } }, null, 2)}\n`, { mode });
-    await rename(temporary, file);
+    const temporary = `${file}.${randomBytes(6).toString('hex')}.tmp`;
+    try {
+      await writeFile(temporary, `${JSON.stringify({ ...settings, env: { ...settings.env, [VARIABLE]: 'false' } }, null, 2)}\n`, { mode, flag: 'wx' });
+      await rename(temporary, file);
+    } catch (err) {
+      await rm(temporary, { force: true });
+      throw err;
+    }
   }
   if (hiddenNow) return `Your claude.ai connectors are hidden while Pro-Tool-Call is on. ${SHOW}`;
   return `Pro-Tool-Call hides your claude.ai connectors from your next Claude Code session (${VARIABLE}=false in ${file}); this one still has them. ${SHOW}`;

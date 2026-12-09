@@ -4,12 +4,15 @@
  * enables the Pro-Tool-Call plugin; `show` removes the variable and disables the plugin. Only those entries of the
  * user's Claude Code settings file change, and the file is replaced in one step.
  */
-import { readFile, rename, stat, writeFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { APP_NAME, DISPLAY_NAME } from './meta.ts';
 
 export const CONNECTORS_VARIABLE = 'ENABLE_CLAUDEAI_MCP_SERVERS';
+/** The plugin as this repository's marketplace (`.claude-plugin/marketplace.json`) installs it. */
+export const PLUGIN_ID = `${APP_NAME}@${APP_NAME}`;
 
 type Json = Record<string, unknown>;
 const isObject = (value: unknown): value is Json => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -46,11 +49,14 @@ function section(settings: Json, key: string, file: string): Json | undefined {
   return value;
 }
 
-/** The installed Pro-Tool-Call plugins (`pro-tool-call@<marketplace>`), from Claude Code's plugin registry. */
+/**
+ * The installed Pro-Tool-Call plugin, from Claude Code's plugin registry: only the one from this repository's
+ * marketplace (also named pro-tool-call), never a same-named plugin from another marketplace.
+ */
 async function installedPlugins(dir: string): Promise<string[]> {
   const registry = await readJson(join(dir, 'plugins', 'installed_plugins.json'), {}).catch(() => ({}) as Json);
   const plugins = isObject(registry['plugins']) ? registry['plugins'] : {};
-  return Object.keys(plugins).filter((id) => id.startsWith(`${APP_NAME}@`)).sort();
+  return Object.keys(plugins).filter((id) => id === PLUGIN_ID);
 }
 
 export interface ConnectorsState {
@@ -77,9 +83,15 @@ async function writeJson(file: string, value: Json): Promise<void> {
     (s) => s.mode & 0o777,
     () => 0o600,
   );
-  const temporary = `${file}.${process.pid}.tmp`;
-  await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode });
-  await rename(temporary, file);
+  const temporary = `${file}.${randomBytes(6).toString('hex')}.tmp`;
+  try {
+    // A new file of its own: never one that is already there.
+    await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode, flag: 'wx' });
+    await rename(temporary, file);
+  } catch (err) {
+    await rm(temporary, { force: true });
+    throw err;
+  }
 }
 
 /** Hides (`hide`) or shows the claude.ai connectors, enabling or disabling the Pro-Tool-Call plugin with them. */

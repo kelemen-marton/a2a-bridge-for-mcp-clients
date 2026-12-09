@@ -387,6 +387,7 @@ describe('local servers: placeholders', () => {
     assert.match(placeholderProblem('${A')!, /closing/);
     assert.match(placeholderProblem('${}')!, /which is not/);
     assert.match(placeholderProblem('${PTC_SECRET_X}')!, /secretEnv/);
+    assert.match(placeholderProblem('${A:-${workspaceFolder}}')!, /another placeholder/);
   });
 
   it('fills variables, fallbacks, the workspace folder and $${', () => {
@@ -415,13 +416,19 @@ describe('local servers: placeholders', () => {
     assert.throws(() => fillRun({ ...base, cwd: '${REL}' }, { REL: 'relative' }, undefined), /not an absolute path/);
   });
 
-  it('takes the workspace folder from the first file root, else a working folder that is neither / nor home', () => {
+  it('takes the workspace folder from the first file root that is neither the disk nor the home folder', () => {
     const win = process.platform === 'win32';
     const root = win ? 'file:///C:/work/proj' : 'file:///work/proj';
     const path = win ? 'C:\\work\\proj' : '/work/proj';
-    assert.equal(workspaceFolderFrom(['https://example.com/x', root], '/elsewhere', '/home/me'), path);
-    assert.equal(workspaceFolderFrom([], '/home/me/proj', '/home/me'), '/home/me/proj');
-    assert.equal(workspaceFolderFrom(undefined, '/home/me', '/home/me'), undefined);
-    if (!win) assert.equal(workspaceFolderFrom(undefined, '/', '/home/me'), undefined);
+    const home = win ? 'C:\\Users\\me' : '/home/me';
+    const homeUri = win ? 'file:///C:/Users/me/' : 'file:///home/me/';
+    assert.equal(workspaceFolderFrom(['https://example.com/x', root], home), path);
+    // Not the whole disk or the home folder: the next root, if any.
+    assert.equal(workspaceFolderFrom([win ? 'file:///C:/' : 'file:///', homeUri, root], home), path);
+    assert.equal(workspaceFolderFrom([homeUri], home), undefined);
+    // Never the folder the bridge runs in.
+    assert.equal(workspaceFolderFrom([], home), undefined);
+    assert.equal(workspaceFolderFrom(undefined, home), undefined);
+    if (win) assert.equal(workspaceFolderFrom(['file://server/share/proj'], home), undefined);
   });
 });

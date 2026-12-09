@@ -18,7 +18,7 @@ import { describeRun, workspaceFolderFrom } from './local.ts';
 import { log } from './log.ts';
 import { APP_NAME, CLI_NAME, DESCRIPTION, DISPLAY_NAME, ICONS, REPOSITORY_URL, VERSION } from './meta.ts';
 import { describeSiteFacets, findSite, inheritedCredential, newUserSite, userSitesRefused, type AgentProfile, type NamedSite, type Profiles } from './profiles.ts';
-import { describeAccount, matchSite, normaliseSite, siteIdentityHook, sitesMentioned, type SiteIdentity } from './sites.ts';
+import { describeAccount, matchSite, missingSiteIdentity, normaliseSite, siteIdentityHook, sitesMentioned, type SiteIdentity } from './sites.ts';
 import { cleanText, oneLine } from './text.ts';
 import { currentTrace, inTrace } from './trace.ts';
 import { currentTask, isInterruptedState, isTerminalState, SessionStore, type SessionRecord } from './sessions.ts';
@@ -123,6 +123,7 @@ export async function describeSignIns(config: Config, profiles: Profiles, cards?
       lines.push(`  auth: ${p.auth.type === 'header' ? 'API key' : 'none'}; no sign-in needed${p.sites.length ? `; sites: ${p.sites.join(', ')}` : ''}`);
       continue;
     }
+    for (const warning of missingSiteIdentity([p])) lines.push(`  ${warning}`);
     const entries = await signIns(config, p);
     if (entries.length === 1 && !entries[0]!.site) lines.push(`  sign-in: ${describeSignIn(entries[0]!)}`);
     else for (const entry of entries) lines.push(`  site ${describeSignIn(entry)}`);

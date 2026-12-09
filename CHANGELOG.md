@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `"logPayloads": true` at the top level of the profile file turns on request logging, like `PTC_LOG_PAYLOADS=1`, for every client that reads the file. Either one turns it on, so the extension's or the plugin's unticked box doesn't override the file.
+- The README says when to install the Claude Desktop extension and when the Claude Code plugin, and how to keep their settings in the profile file instead of in each of them.
+
 ### Changed
 
 - The plugin declares its icon in `plugin.json`, for its listing in Anthropic's plugin directory.

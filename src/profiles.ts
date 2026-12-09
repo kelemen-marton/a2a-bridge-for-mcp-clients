@@ -469,6 +469,8 @@ const FileSchema = z
      * as one (see the README for a list to start from).
      */
     terminalClients: z.array(z.string().trim().min(1).max(100)).max(200).optional(),
+    /** Log every request sent to an agent, like `PTC_LOG_PAYLOADS=1`: either one turns logging on. */
+    logPayloads: z.boolean().optional(),
   })
   .strict();
 
@@ -578,6 +580,8 @@ export interface Profiles {
   localServersSkipped?: string;
   /** Clients that render no views, by part of their `clientInfo.name` (the profile file's `terminalClients`). */
   terminalClients?: string[];
+  /** The profile file's `logPayloads`: log every request sent to an agent, whatever `PTC_LOG_PAYLOADS` says. */
+  logPayloads?: boolean;
 }
 
 export const ROVO_CARD_URL = 'https://a2a.atlassian.com/.well-known/agent.json';
@@ -1043,13 +1047,14 @@ export function parseProfiles(raw: unknown, source = 'profiles'): Profiles {
     }
     (environmentInstances ??= {})[env] = definition.instances;
   }
-  const terminalClients = parsed.data.terminalClients;
+  const { terminalClients, logPayloads } = parsed.data;
   return {
     defaultAgent,
     agents,
     ...(environments ? { environments } : {}),
     ...(environmentInstances ? { environmentInstances } : {}),
     ...(terminalClients ? { terminalClients } : {}),
+    ...(logPayloads !== undefined ? { logPayloads } : {}),
   };
 }
 

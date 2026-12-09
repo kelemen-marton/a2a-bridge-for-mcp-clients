@@ -50,7 +50,7 @@
     "log_payloads": {
       "type": "boolean",
       "title": "Log requests to agents",
-      "description": "Log every request sent to an agent (message text and metadata, never credentials) to the MCP log.",
+      "description": "Log every request sent to an agent (message text and metadata, never credentials) to the MCP log. Also on when your profile file sets \"logPayloads\": true.",
       "default": false,
       "required": false
     }

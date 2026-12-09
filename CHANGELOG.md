@@ -10,6 +10,8 @@ All notable changes to this project are documented here. The format follows
 
 - `"logPayloads": true` at the top level of the profile file turns on request logging, like `PTC_LOG_PAYLOADS=1`, for every client that reads the file. Either one turns it on, so the extension's or the plugin's unticked box doesn't override the file.
 - The README says when to install the Claude Desktop extension and when the Claude Code plugin, and how to keep their settings in the profile file instead of in each of them.
+- `ptc claude-connectors hide|show|status` hides the connectors of your claude.ai account from new Claude Code sessions (`ENABLE_CLAUDEAI_MCP_SERVERS=false` in Claude Code's `settings.json`) and enables the Pro-Tool-Call plugin, or shows them and disables the plugin. Only those two entries of the file change.
+- The Claude Code plugin hides the claude.ai connectors while it is enabled: a SessionStart hook sets the variable if it isn't set, and says whether this session or the next one is the first without them.
 
 ### Changed
 

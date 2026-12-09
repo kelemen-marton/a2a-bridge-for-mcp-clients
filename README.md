@@ -88,6 +88,21 @@ The plugin runs `npx -y pro-tool-call@<version>` for its own version, with the s
 `/plugin`, or run `/plugin marketplace update pro-tool-call`. The plugin also works in Cowork sessions on your computer; for
 Claude Desktop chats, use the extension below.
 
+Claude Code also loads the connectors of your claude.ai account (Gmail, Atlassian and so on) next to Pro-Tool-Call.
+While the plugin is enabled, it hides them: at the start of a session it sets `ENABLE_CLAUDEAI_MCP_SERVERS=false` in
+`~/.claude/settings.json` if that isn't set yet. Claude Code reads the variable at start-up, so the first time it takes
+effect from the next session; the plugin says which applies. The connectors stay available on the web and mobile.
+To switch both at once:
+
+```bash
+npx -y pro-tool-call claude-connectors show     # connectors back, plugin disabled
+npx -y pro-tool-call claude-connectors hide     # connectors hidden, plugin enabled
+npx -y pro-tool-call claude-connectors status
+```
+
+The command changes only that variable and the plugin's entry in `enabledPlugins` (in `$CLAUDE_CONFIG_DIR` if set),
+and works whether the plugin is enabled or not. Sessions already open keep what they loaded.
+
 **Claude Desktop**: install the extension, which shows as Pro-Tool-Call with its icon. Download
 `pro-tool-call-<version>.mcpb` from the [latest release](https://github.com/kelemen-marton/pro-tool-call/releases/latest) and open it,
 or use **Settings → Extensions → Advanced settings → Install Extension…**. It runs the bundled server, so it needs no `npx`
@@ -797,7 +812,7 @@ Set `PTC_LOG_PAYLOADS=1` in the `env` block of the bridge's entry in your MCP cl
 - **Profile `metadata` and `siteMetadata` are logged verbatim**, like the rest of the message. Never put secrets in them; header secrets belong in `auth.valueEnv`.
 - **Turn it off afterwards**, in the profile file too if you set it there. The log keeps your messages, which can contain confidential content, in a file the MCP client writes outside the bridge's private credentials folder.
 
-Commands: `ptc [serve]`, `agents`, `login [agent] [--site <host>]`, `logout [agent] [--site <host>]` (without `--site`, `logout` forgets all of the agent's sign-ins), `help` (also `--help`, `-h`: commands, MCP tools, files and environment variables) and `--version`.
+Commands: `ptc [serve]`, `agents`, `claude-connectors hide|show|status`, `login [agent] [--site <host>]`, `logout [agent] [--site <host>]` (without `--site`, `logout` forgets all of the agent's sign-ins), `help` (also `--help`, `-h`: commands, MCP tools, files and environment variables) and `--version`.
 
 ## Renamed from a2a-bridge-for-mcp-clients
 

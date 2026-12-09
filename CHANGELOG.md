@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The plugin declares its icon in `plugin.json`, for its listing in Anthropic's plugin directory.
+
 ## [0.8.0] - 2026-12-09
 
 ### Added

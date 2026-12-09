@@ -18,6 +18,7 @@ import { existsSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { addSavedSites, connect, type Bridge } from './bridge.ts';
+import { claudeConnectorsCommand } from './claude-connectors.ts';
 import { APP_DIR_NAME, configDir, credentialsFile, LEGACY_APP_DIR_NAME, loadConfig, type Config } from './config.ts';
 import { formatError } from './format.ts';
 import { signInPrompt } from './oauth.ts';
@@ -182,6 +183,11 @@ async function main(argv: string[]): Promise<void> {
   if (first === 'init') {
     await initProfiles(config.profilesFile);
     log(`Wrote ${config.profilesFile}: the Rovo agent and the terminal clients that show no MCP Apps views. Edit it to add agents; see the README.`);
+    return;
+  }
+  // Claude Code's settings, not the profiles: works with a broken profile file too.
+  if (first === 'claude-connectors') {
+    log(await claudeConnectorsCommand(argv.slice(1)));
     return;
   }
   // Before the profiles are read: these change the file they come from.

@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `ptc claude-connectors hide|show|status` hides the connectors of your claude.ai account from new Claude Code sessions (`ENABLE_CLAUDEAI_MCP_SERVERS=false` in Claude Code's `settings.json`) and enables the Pro-Tool-Call plugin, or shows them and disables the plugin. Only those two entries of the file change.
+- The Claude Code plugin hides the claude.ai connectors while it is enabled: a SessionStart hook sets the variable if it isn't set, and says whether this session or the next one is the first without them.
+
 ### Changed
 
 - The plugin declares its icon in `plugin.json`, for its listing in Anthropic's plugin directory.

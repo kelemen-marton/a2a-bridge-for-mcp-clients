@@ -58,6 +58,7 @@ export function helpText(config?: Config): string {
     ['logout [agent] [--site <host>]', 'forget saved sign-ins (all of the agent\'s sites without --site)'],
     ['sites add <agent> <label> --url <url> [--description <text>] [--alias <a>]... [--tag <t>]...', 'add a named site to a plain MCP agent (saved in the user sites file)'],
     ['sites remove <agent> <label>', 'remove a site added with sites add or add_site, and its sign-in'],
+    ['claude-connectors hide | show | status', "hide your claude.ai account's connectors from new Claude Code sessions and enable the Pro-Tool-Call plugin, or the reverse (edits Claude Code's settings.json)"],
     ['help, --help, -h', 'show this help'],
     ['--version, -v', 'print the version'],
   ];

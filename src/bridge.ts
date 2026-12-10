@@ -374,7 +374,7 @@ export async function connect(
   // was added; again here, before anything is sent).
   const named = site ? profile.namedSites?.get(site) : undefined;
   if (named?.userAdded && !named.auth && inheritedCredential(profile) && !trustedOrigins(profile).includes(new URL(endpoint.url).origin)) {
-    throw new Error(`${profile.name}: site ${site} is not on one of the agent's own origins, so it gets no credential of the agent; refusing it`);
+    throw new Error(`${profile.name}: site ${site} is not on one of its own origins, so it gets none of its credentials; refusing it`);
   }
   // A url profile's card may name an endpoint or MCP server on another origin than the url only if the profile
   // lists that origin. Refused here, before any credential is attached to a request.

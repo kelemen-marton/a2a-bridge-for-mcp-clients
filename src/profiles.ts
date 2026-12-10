@@ -789,7 +789,7 @@ export function userSitesRefused(profile: Integration): string | undefined {
   if (profile.mcpMode !== 'plain') return `agent ${profile.name} is not in plain MCP mode`;
   if (profile.local) return `agent ${profile.name} is a local server; its instances are set in the profile file`;
   if (!profile.namedSites) return `agent ${profile.name} has no named sites (its sites, if any, are hostnames)`;
-  if (profile.userSites === false) return `the profile of agent ${profile.name} doesn't allow adding sites ("userSites": false)`;
+  if (profile.userSites === false) return `the profile of ${profile.name} doesn't allow adding sites ("userSites": false)`;
   return undefined;
 }
 
@@ -815,7 +815,7 @@ export function newUserSite(profile: Integration, label: string, input: unknown)
     const trusted = trustedOrigins(profile);
     if (!trusted.includes(origin)) {
       throw new Error(
-        `A site of agent ${profile.name} would get ${credential}, so it must be on one of the agent's own origins ` +
+        `A site of ${profile.name} would get ${credential}, so it must be on one of its own origins ` +
           `(${trusted.join(', ') || 'none'}), not ${origin}. Whoever manages the profile can add the site there, or its origin to "allowedOrigins".`,
       );
     }
@@ -843,9 +843,9 @@ export function newUserSite(profile: Integration, label: string, input: unknown)
  */
 export function inheritedCredential(profile: Pick<Integration, 'auth'>): string | undefined {
   const { auth } = profile;
-  if (auth.type === 'header') return `the agent's secret header ${auth.name}`;
+  if (auth.type === 'header') return `the integration's secret header ${auth.name}`;
   if (auth.type === 'oauth' && (auth.clientId || auth.authorizationEndpoint || auth.tokenEndpoint || auth.issuer || auth.resource)) {
-    return `a sign-in with the agent's OAuth ${auth.clientId ? `client ${auth.clientId}` : 'settings'}`;
+    return `a sign-in with the integration's OAuth ${auth.clientId ? `client ${auth.clientId}` : 'settings'}`;
   }
   return undefined;
 }

@@ -87,7 +87,7 @@ describe('passing a site’s requests on', () => {
     r.release();
     await answered;
     const params = r.sent[0]!.params;
-    assert.match(params['message'] as string, /^Agent mon, site prod-eu asks: Pick one x+…$/);
+    assert.match(params['message'] as string, /^Integration mon, site prod-eu asks: Pick one x+…$/);
     assert.equal('task' in params, false);
   });
 
@@ -104,7 +104,7 @@ describe('passing a site’s requests on', () => {
     await Promise.all([a, b]);
     assert.deepEqual(
       r.sent.map((s) => s.params['message']),
-      ['Agent mon, site eu asks: A?', 'Agent mon, site us asks: B?'],
+      ['Integration mon, site eu asks: A?', 'Integration mon, site us asks: B?'],
     );
   });
 
@@ -128,7 +128,7 @@ describe('passing a site’s requests on', () => {
     await first;
     const sent = r.sent[0]!.params;
     assert.equal(sent['includeContext'], 'none');
-    assert.match(sent['systemPrompt'] as string, /^This request comes from agent mon, site eu, through Pro-Tool-Call\..*\n\nBe brief\.$/s);
+    assert.match(sent['systemPrompt'] as string, /^This request comes from integration mon, site eu, through Pro-Tool-Call\..*\n\nBe brief\.$/s);
     await assert.rejects(relay.sample({ ...params, tools: [{ name: 't', inputSchema: { type: 'object' } }] }, new AbortController().signal), /does not support tools/);
   });
 });
@@ -186,7 +186,7 @@ describe('plain MCP mode: elicitation and sampling end to end', () => {
     const { result, text } = await call('relay__ask');
     assert.equal(result.isError, undefined, text);
     assert.equal(asked.length, 1);
-    assert.equal(asked[0]!.message, 'Agent relay asks: Which region?');
+    assert.equal(asked[0]!.message, 'Integration relay asks: Which region?');
     assert.match(text, /\{"action":"accept","content":\{"region":"eu"\}\}/);
   });
 
@@ -213,7 +213,7 @@ describe('plain MCP mode: elicitation and sampling end to end', () => {
     assert.equal(result.isError, undefined, text);
     assert.equal(asked[0]!.mode, 'url');
     assert.equal((asked[0] as { url: string }).url, server.askUrl);
-    assert.equal(asked[0]!.message, 'Agent relay asks: Connect your account.');
+    assert.equal(asked[0]!.message, 'Integration relay asks: Connect your account.');
   });
 
   it('passes sampling on for an agent that opts in, with no context and a label', async () => {
@@ -222,7 +222,7 @@ describe('plain MCP mode: elicitation and sampling end to end', () => {
     assert.equal(result.isError, undefined, text);
     assert.match(text, /"text":"Short\."/);
     assert.equal(sampled[0]!.includeContext, 'none');
-    assert.match(sampled[0]!.systemPrompt!, /^This request comes from agent relay, through Pro-Tool-Call\./);
+    assert.match(sampled[0]!.systemPrompt!, /^This request comes from integration relay, through Pro-Tool-Call\./);
   });
 
   it('tells a site of an agent that doesn’t opt in that sampling isn’t supported', async () => {

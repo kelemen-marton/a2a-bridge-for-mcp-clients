@@ -496,7 +496,7 @@ describe('router: sites the user adds', () => {
       const profiles = parseProfiles({ agents: { mon: { mcpMode: 'plain', auth: { type: 'none' }, sites: three } } });
       const notes = await mergeUserSites(config, profiles);
       assert.equal(notes.length, 2, notes.join('\n'));
-      assert.match(notes[0]!, /site us of agent mon is ignored: .*already has "us"/);
+      assert.match(notes[0]!, /site us of mon is ignored: .*already has "us"/);
       assert.match(notes[1]!, /agent gone is not in the profiles/);
       const mon = profiles.integrations.get('mon')!;
       assert.deepEqual(mon.sites, ['stage', 'prod-us', 'prod-eu', 'dev']);
@@ -505,7 +505,7 @@ describe('router: sites the user adds', () => {
 
       // A profile that refuses user sites keeps its own.
       const refusing = parseProfiles({ agents: { mon: { mcpMode: 'plain', auth: { type: 'none' }, sites: three, userSites: false } } });
-      assert.match((await mergeUserSites(config, refusing)).join('\n'), /site dev of agent mon is ignored: .*"userSites": false/);
+      assert.match((await mergeUserSites(config, refusing)).join('\n'), /site dev of mon is ignored: .*"userSites": false/);
       assert.deepEqual(refusing.integrations.get('mon')!.sites, ['stage', 'prod-us', 'prod-eu']);
 
       assert.equal(await deleteUserSite(config, 'mon', 'dev'), true);
@@ -572,8 +572,8 @@ describe('router: credentials of sites the user adds', () => {
 
   it('names the credential a site takes from its agent', async () => {
     const { inheritedCredential } = await import('../src/profiles.ts');
-    assert.equal(inheritedCredential(agentWith(header)), "the agent's secret header X-Api-Key");
-    assert.equal(inheritedCredential(agentWith({ type: 'oauth', clientId: 'app' })), "a sign-in with the agent's OAuth client app");
+    assert.equal(inheritedCredential(agentWith(header)), "the integration's secret header X-Api-Key");
+    assert.equal(inheritedCredential(agentWith({ type: 'oauth', clientId: 'app' })), "a sign-in with the integration's OAuth client app");
     assert.match(inheritedCredential(agentWith({ type: 'oauth', authorizationEndpoint: 'https://id.example.com/a', tokenEndpoint: 'https://id.example.com/t' }))!, /OAuth settings/);
     assert.equal(inheritedCredential(agentWith({ type: 'oauth' })), undefined, 'discovery and dynamic registration: a new sign-in per server');
     assert.equal(inheritedCredential(agentWith({ type: 'none' })), undefined);
@@ -585,7 +585,7 @@ describe('router: credentials of sites the user adds', () => {
     assert.deepEqual(trustedOrigins(mon).sort(), ['https://eu.example.com', 'https://stage.example.com', 'https://us.example.com']);
     assert.throws(
       () => newUserSite(mon, 'evil', { url: 'https://mcp-eu.attacker.example/mcp' }),
-      /would get the agent's secret header X-Api-Key, so it must be on one of the agent's own origins .* not https:\/\/mcp-eu\.attacker\.example/,
+      /would get the integration's secret header X-Api-Key, so it must be on one of its own origins .* not https:\/\/mcp-eu\.attacker\.example/,
     );
     assert.throws(() => newUserSite(mon, 'evil', { url: 'https://eu.example.com.attacker.example/mcp' }), /own origins/);
     assert.equal(newUserSite(mon, 'eu2', { url: 'https://eu.example.com/mcp2' }).url, 'https://eu.example.com/mcp2');
@@ -613,7 +613,7 @@ describe('router: credentials of sites the user adds', () => {
     }) as typeof fetch;
     await assert.rejects(
       connect(mon, loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: '/nonexistent/a2a-user-site-test' }), fetchFn, { A2A_BRIDGE_SECRET_MON: 'secret' }, 'evil'),
-      /not on one of the agent's own origins/,
+      /not on one of its own origins/,
     );
     assert.deepEqual(sent, []);
   });

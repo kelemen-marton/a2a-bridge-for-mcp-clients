@@ -8,6 +8,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The README explains integrations and how they connect, replacing "Why a bridge" and "Three ways to reach an agent". "Agent" now means an A2A agent and "integration" any entry. The profile-file chapter is grouped into A2A agents, plain MCP mode (remote and local servers), environments and callback URLs, and its example adds an MCP server and a local server.
+- Messages about MCP server integrations no longer call them agents: forwarded tool and prompt descriptions, the questions about tool limits and views, site questions ("Integration mon, site eu asks: …"), `add_site` and `remove_site`, and credential checks. The `<agent-answer>` delimiters and the `agent:` metadata line are unchanged. The extension's and plugin's logging setting is now titled "Log requests".
+- In the code, the profile entry type, the profiles map and the plain-mode server class are named for integrations and forwarded MCP servers (`Integration`, `profiles.integrations`, `ForwardedMcpServer`).
+
+### Changed
+
 - The profile file's entries are now called integrations: A2A agents, remote MCP servers and local MCP servers. The key is `"integrations"`, the default file `integrations.json`, and the commands `ptc integrations` and `integrations add`. Nothing breaks: `"agents"` is still read (one of the two per file), `agents.json` is still used while there is no `integrations.json`, `ptc agents` and `agents add` still work, and the CLI writes the key a file already has. The A2A tools (`ask_agent`, `list_agents`, …) keep their names. Sign-ins are stored by entry name and need no migration.
 
 ### Added

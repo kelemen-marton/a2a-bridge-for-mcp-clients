@@ -71,7 +71,7 @@ describe('plain MCP mode: the tool limit', () => {
   it('asks with every left-out tool on its own line, and what forwarding them costs', () => {
     const { dropped } = planTools(profile(), [{ tools: tools(260) }]);
     const question = toolLimitQuestion('big', 260, DEFAULT_PLAIN_TOOLS, dropped);
-    assert.match(question, /^The MCP server of agent big lists 260 tools, more than the 256 Pro-Tool-Call forwards per agent, so 4 tools are left out:\n- t0256: Tool 256\. Second line\.\n- t0257/);
+    assert.match(question, /^The MCP server of big lists 260 tools, more than the 256 Pro-Tool-Call forwards per integration, so 4 tools are left out:\n- t0256: Tool 256\. Second line\.\n- t0257/);
     assert.match(question, /Forward all 260 for big from now on\? Every forwarded tool’s name, description and input schema goes to the model/);
     assert.match(question, /forwardedTools\.max/);
     // Over the ceiling, the question offers the ceiling; a long list is cut with a count.

@@ -46,7 +46,7 @@ export async function mergeUserSites(config: Config, profiles: Profiles): Promis
       try {
         addToProfile(profile, newUserSite(profile, label, input));
       } catch (err) {
-        notes.push(`${config.userSitesFile}: site ${label} of agent ${agent} is ignored: ${(err as Error).message}`);
+        notes.push(`${config.userSitesFile}: site ${label} of ${agent} is ignored: ${(err as Error).message}`);
       }
     }
   }

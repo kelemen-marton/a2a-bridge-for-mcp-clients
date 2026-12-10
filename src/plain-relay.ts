@@ -179,7 +179,7 @@ function decodeCursor(raw: string | undefined, sources: number): Cursor {
 }
 
 export interface RelayRouterDeps {
-  agents: ReadonlyMap<string, ForwardedMcpServer>;
+  servers: ReadonlyMap<string, ForwardedMcpServer>;
   /** Asks the user to pick one of `sites` (throws when that is not possible). */
   askForSite(profile: Integration, sites: string[]): Promise<string>;
   /** How long a site may take to list (default `SITE_LIST_DEADLINE_MS`); for tests. */
@@ -219,7 +219,7 @@ export class RelayRouter {
       server.setRequestHandler(ReadResourceRequestSchema, async (req) => {
         const view = parseViewUri(req.params.uri);
         if (view) {
-          const agent = this.#deps.agents.get(view.agent);
+          const agent = this.#deps.servers.get(view.agent);
           if (!agent) throw new McpError(ErrorCode.InvalidParams, `Unknown resource: ${oneLine(req.params.uri, 300)}`);
           return agent.readView(view.upstream);
         }
@@ -228,13 +228,13 @@ export class RelayRouter {
         const bridged = parseBridgedUri(req.params.uri);
         if (bridged?.upstream.startsWith('ui://') || req.params.uri.startsWith('ui://')) {
           if (bridged) {
-            const agent = this.#deps.agents.get(bridged.agent);
+            const agent = this.#deps.servers.get(bridged.agent);
             if (!agent?.appsActive) throw new McpError(ErrorCode.InvalidParams, `Unknown resource: ${oneLine(req.params.uri, 300)}`);
             return agent.readViewFile(bridged.site, bridged.upstream);
           }
-          const single = [...this.#deps.agents.values()].filter((a) => a.appsActive && !takesSite(a.profile));
+          const single = [...this.#deps.servers.values()].filter((a) => a.appsActive && !takesSite(a.profile));
           if (single.length !== 1) {
-            throw new McpError(ErrorCode.InvalidParams, `Unknown resource: ${oneLine(req.params.uri, 300)}${single.length ? ': several agents could serve it' : ''}`);
+            throw new McpError(ErrorCode.InvalidParams, `Unknown resource: ${oneLine(req.params.uri, 300)}${single.length ? ': several integrations could serve it' : ''}`);
           }
           return single[0]!.readViewFile(single[0]!.sites[0], req.params.uri);
         }
@@ -304,7 +304,7 @@ export class RelayRouter {
 
   /** The sites of the agents that forward `what`, in order. */
   #sources(forwards: (p: Integration) => boolean): Source[] {
-    return [...this.#deps.agents.values()].filter((a) => forwards(a.profile)).flatMap((agent) => agent.sites.map((site) => ({ agent, site })));
+    return [...this.#deps.servers.values()].filter((a) => forwards(a.profile)).flatMap((agent) => agent.sites.map((site) => ({ agent, site })));
   }
 
   /**
@@ -340,7 +340,7 @@ export class RelayRouter {
   /** The agent, site and site URI a bridged resource URI names, and the site's client. */
   async #resourceSite(uri: string, signIn = true): Promise<{ agent: ForwardedMcpServer; site: string | undefined; upstream: string; client: PlainMcpClient }> {
     const parsed = parseBridgedUri(uri);
-    const agent = parsed ? this.#deps.agents.get(parsed.agent) : undefined;
+    const agent = parsed ? this.#deps.servers.get(parsed.agent) : undefined;
     if (!parsed || !agent || !forwardsResources(agent.profile) || !agent.sites.includes(parsed.site)) {
       throw new McpError(ErrorCode.InvalidParams, `Unknown resource: ${oneLine(uri, 300)}`);
     }
@@ -401,7 +401,7 @@ export class RelayRouter {
   /** The prompt as the client sees it: its name, cleaned text, and `bridge_site` for an agent with several sites. */
   #exposedPrompt(name: string, { agent, prompt, sites }: ExposedPrompt): Prompt {
     const text = description(undefined, prompt.description);
-    const label = `Prompt "${prompt.name}" of agent ${agent.profile.name}, forwarded by ${DISPLAY_NAME}.`;
+    const label = `Prompt "${prompt.name}" of ${agent.profile.name}, forwarded by ${DISPLAY_NAME}.`;
     const offering = sites.filter((s): s is string => s !== undefined);
     const args = (prompt.arguments ?? []).map((a) => ({
       name: a.name,

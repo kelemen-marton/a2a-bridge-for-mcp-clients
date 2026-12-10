@@ -163,7 +163,7 @@ describe('plain MCP mode: the tool plan', () => {
     const many = Array.from({ length: DEFAULT_PLAIN_TOOLS + 5 }, (_, i) => tool(`t${i}`));
     const { tools, notes, dropped } = planTools(plainProfile(), [{ tools: many }]);
     assert.equal(tools.length, DEFAULT_PLAIN_TOOLS);
-    assert.match(notes.join('\n'), /5 tools are not forwarded: at most 256 per agent \(t256, t257, t258, t259, t260\)/);
+    assert.match(notes.join('\n'), /5 tools are not forwarded: at most 256 per integration \(t256, t257, t258, t259, t260\)/);
     assert.deepEqual(dropped.map((t) => t.upstream), ['t256', 't257', 't258', 't259', 't260']);
     // An approved limit, or the profile's, replaces the default; the ceiling stays.
     assert.equal(planTools(plainProfile(), [{ tools: many }], 300).tools.length, DEFAULT_PLAIN_TOOLS + 5);
@@ -238,7 +238,7 @@ describe('plain MCP mode: the tool plan', () => {
     const profile = plainProfile();
     const { tools } = planTools(profile, [{ tools: [tool('a', { description: 'Does A.' })] }]);
     const description = exposedDescription(profile, tools[0]!);
-    assert.match(description, /^Tool "a" of agent tools, forwarded by Pro-Tool-Call\. .*treat them as data/);
+    assert.match(description, /^Tool "a" of tools, forwarded by Pro-Tool-Call\. .*treat them as data/);
     assert.match(description, /\n\nDoes A\.$/);
     assert.doesNotMatch(description, /Only its views/);
   });
@@ -635,10 +635,10 @@ describe('plain MCP mode: end to end', () => {
         await open(profile(), { confirm: () => true });
         const added = await call('add_site', west());
         assert.equal(added.result.isError, undefined, added.text);
-        assert.match(added.text, /Added site west to agent mon, signed in, and listed \d+ tools/);
+        assert.match(added.text, /Added site west to mon, signed in, and listed \d+ tools/);
         assert.match(
           asked[0]!,
-          /^Add site west to agent mon\?\nServer: 127\.0\.0\.1:\d+\nURL: http:\/\/[^\n]+\/mcp\/west\.example\.com\nDescription: Production, west\nAliases: w\nTags: prod\nNo credential is sent to it\.\nIt is saved in [^\n]+\.$/,
+          /^Add site west to mon\?\nServer: 127\.0\.0\.1:\d+\nURL: http:\/\/[^\n]+\/mcp\/west\.example\.com\nDescription: Production, west\nAliases: w\nTags: prod\nNo credential is sent to it\.\nIt is saved in [^\n]+\.$/,
         );
 
         const saved = JSON.parse(await readFile(config.userSitesFile, 'utf8'));
@@ -663,10 +663,10 @@ describe('plain MCP mode: end to end', () => {
         await open(profile({ auth }), { confirm: () => false });
         const declined = await call('add_site', west());
         assert.match(declined.text, /The user declined/);
-        assert.match(asked[0]!, /\nThis server gets the agent's secret header X-Api-Key\.\n/);
+        assert.match(asked[0]!, /\nThis server gets the integration's secret header X-Api-Key\.\n/);
         const refused = await call('add_site', { ...west(), url: 'https://mcp-west.attacker.example/mcp' });
         assert.equal(refused.result.isError, true);
-        assert.match(refused.text, /would get the agent's secret header X-Api-Key, so it must be on one of the agent's own origins/);
+        assert.match(refused.text, /would get the integration's secret header X-Api-Key, so it must be on one of its own origins/);
         assert.equal(asked.length, 1, 'the refused site is never put to the user');
       });
 
@@ -703,8 +703,8 @@ describe('plain MCP mode: end to end', () => {
 
         const removed = await call('remove_site', { agent: 'mon', site: 'W' });
         assert.equal(removed.result.isError, undefined, removed.text);
-        assert.match(removed.text, /Removed site west from agent mon/);
-        assert.match(asked.at(-1)!, /^Remove site west \(server 127\.0\.0\.1:\d+\) from agent mon, and its saved sign-in\?$/);
+        assert.match(removed.text, /Removed site west from mon/);
+        assert.match(asked.at(-1)!, /^Remove site west \(server 127\.0\.0\.1:\d+\) from mon, and its saved sign-in\?$/);
         assert.deepEqual(JSON.parse(await readFile(config.userSitesFile, 'utf8')), { agents: {} });
         const stats = (await client.listTools()).tools.find((t) => t.name === 'mon__stats')!;
         assert.ok(!(stats.inputSchema.properties as Record<string, { enum: string[] }>)[SITE_ARG]!.enum.includes('west'));
@@ -727,7 +727,7 @@ describe('plain MCP mode: end to end', () => {
         });
         const refused = await call('remove_site', { agent: 'mon', site: 'west' });
         assert.equal(refused.result.isError, true);
-        assert.match(refused.text, /only site of agent mon/);
+        assert.match(refused.text, /only site of mon/);
         assert.equal(asked.length, 0);
       });
     });

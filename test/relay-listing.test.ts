@@ -36,7 +36,7 @@ describe('plain MCP mode: listing prompts from many sites', () => {
       }),
     } as unknown as ForwardedMcpServer;
     const server = new Server({ name: 't', version: '0' }, { capabilities: { prompts: {} } });
-    new RelayRouter({ agents: new Map([['mon', agent]]), askForSite: async () => 'quick.example.com', listDeadlineMs: 400 }).register(server, { prompts: {} });
+    new RelayRouter({ servers: new Map([['mon', agent]]), askForSite: async () => 'quick.example.com', listDeadlineMs: 400 }).register(server, { prompts: {} });
     const [a, b] = InMemoryTransport.createLinkedPair();
     const client = new Client({ name: 'c', version: '0' });
     await Promise.all([server.connect(b), client.connect(a)]);

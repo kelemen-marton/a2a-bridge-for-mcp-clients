@@ -1037,19 +1037,19 @@ export function createServer(
     }
   };
 
-  // Plain MCP agents: their own tools, kept in step with their servers in the background.
+  // Integrations in plain mode: their MCP servers' own tools, kept in step with their servers in the background.
   const forwardedServers = new Map<string, ForwardedMcpServer>();
   // The level the client set: passed on to every site that supports logging. Until it is set, nothing is.
   let logLevel: LoggingLevel | undefined;
   if (plainProfiles.length) {
     server.server.setRequestHandler(SetLevelRequestSchema, async (request) => {
       logLevel = request.params.level;
-      for (const agent of forwardedServers.values()) agent.setLogLevel(request.params.level);
+      for (const forwarded of forwardedServers.values()) forwarded.setLogLevel(request.params.level);
       return {};
     });
   }
   for (const profile of plainProfiles) {
-    const agent = new ForwardedMcpServer(profile, {
+    const forwarded = new ForwardedMcpServer(profile, {
       server,
       config,
       getBridge,
@@ -1070,24 +1070,24 @@ export function createServer(
         return errorResult(text);
       },
     });
-    forwardedServers.set(profile.name, agent);
-    void agent.start({ listInBackground: false }).catch((err: unknown) => log(`${profile.name}: ${oneLine(errorMessage(err), 300)}`));
+    forwardedServers.set(profile.name, forwarded);
+    void forwarded.start({ listInBackground: false }).catch((err: unknown) => log(`${profile.name}: ${oneLine(errorMessage(err), 300)}`));
   }
   // Local servers with relay.roots hear when the client's roots change.
   if (plainProfiles.some((p) => p.local && p.relay?.roots)) {
     server.server.setNotificationHandler(RootsListChangedNotificationSchema, () => {
-      for (const agent of forwardedServers.values()) agent.rootsChanged();
+      for (const forwarded of forwardedServers.values()) forwarded.rootsChanged();
     });
   }
   if (Object.keys(relayed).length) {
-    new RelayRouter({ agents: forwardedServers, askForSite: (p, sites) => askForSite(p, sites, SITE_ARG) }).register(server.server, relayed);
+    new RelayRouter({ servers: forwardedServers, askForSite: (p, sites) => askForSite(p, sites, SITE_ARG) }).register(server.server, relayed);
   }
   // Whether views are forwarded depends on the client, known once it has connected.
   if (forwardedServers.size) {
     const previous = server.server.oninitialized;
     server.server.oninitialized = () => {
       previous?.();
-      for (const agent of forwardedServers.values()) agent.clientConnected();
+      for (const forwarded of forwardedServers.values()) forwarded.clientConnected();
     };
   }
   // The sites are listed once the client has said what it supports: a site's session tells the site
@@ -1096,7 +1096,7 @@ export function createServer(
     const previous = server.server.oninitialized;
     server.server.oninitialized = () => {
       previous?.();
-      for (const agent of forwardedServers.values()) void agent.listAll().catch((err: unknown) => log(`${agent.profile.name}: ${oneLine(errorMessage(err), 300)}`));
+      for (const forwarded of forwardedServers.values()) void forwarded.listAll().catch((err: unknown) => log(`${forwarded.profile.name}: ${oneLine(errorMessage(err), 300)}`));
     };
   }
 
@@ -1116,13 +1116,13 @@ export function createServer(
     server.registerTool(
       'add_site',
       {
-        title: 'Add a site to an agent',
+        title: 'Add a site to an MCP server integration',
         description:
-          `Add a named site (another instance of the same MCP server, e.g. another region or environment) to agent ${owners.join(', ')}, when the user asks to and gives its URL. ` +
-          `Use it only to add a server; to use a site the agent already has, pass ${SITE_ARG} to its tools, and to take an added site away, use remove_site. ` +
+          `Add a named site (another instance of the same MCP server, e.g. another region or environment) to ${owners.join(', ')}, when the user asks to and gives its URL. ` +
+          `Use it only to add a server; to use a site it already has, pass ${SITE_ARG} to its tools, and to take an added site away, use remove_site. ` +
           'The user is shown the server, the credential it will get and what will be saved, and must confirm. Then the site is saved in the user\'s own file (not the profile file), ' +
           'signed in to (this may open a browser window) and its tools are listed. Refused when the URL is not https, the label or an alias is taken, ' +
-          "or the site would get the agent's API key or OAuth client on a server the profile does not name. Only the URL the user gave may be used. " +
+          "or the site would get the integration's API key or OAuth client on a server the profile does not name. Only the URL the user gave may be used. " +
           'Returns one line saying whether the site was added and how many tools it lists.',
         inputSchema: {
           agent: agentArg,
@@ -1145,7 +1145,7 @@ export function createServer(
         }
         const credential = inheritedCredential(profile);
         const details = [
-          `Add site ${site.label} to agent ${agent}?`,
+          `Add site ${site.label} to ${agent}?`,
           `Server: ${new URL(site.url!).host}`,
           `URL: ${site.url}`,
           ...(site.description ? [`Description: ${site.description}`] : []),
@@ -1171,10 +1171,10 @@ export function createServer(
         log(`${agent}: added site ${site.label} (${site.url})`);
         try {
           const count = await plain.addSite(site.label);
-          return text(`Added site ${site.label} to agent ${agent}, signed in, and listed ${count} tools. Pass ${SITE_ARG}: "${site.label}" to use it.`);
+          return text(`Added site ${site.label} to ${agent}, signed in, and listed ${count} tools. Pass ${SITE_ARG}: "${site.label}" to use it.`);
         } catch (err) {
           return text(
-            `Added site ${site.label} to agent ${agent}, but could not list its tools yet: ${oneLine(cleanText(errorMessage(err)), 500)}. ` +
+            `Added site ${site.label} to ${agent}, but could not list its tools yet: ${oneLine(cleanText(errorMessage(err)), 500)}. ` +
               `${connectToolName(profile)} with ${SITE_ARG}: "${site.label}" tries again.`,
           );
         }
@@ -1183,11 +1183,11 @@ export function createServer(
     server.registerTool(
       'remove_site',
       {
-        title: 'Remove a site from an agent',
+        title: 'Remove a site from an MCP server integration',
         description:
-          'Remove a site the user added with add_site from an agent, together with its saved sign-in and cached tool list, when the user asks to. ' +
-          "Use it only for sites the user added: sites from the profile file can't be removed here (the answer says how to leave them out instead), nor an agent's only site. " +
-          `To stop using a site for one call, just don't pass it in ${SITE_ARG}. Parameters: agent is one of the agents that accept added sites; ` +
+          'Remove a site the user added with add_site, together with its saved sign-in and cached tool list, when the user asks to. ' +
+          "Use it only for sites the user added: sites from the profile file can't be removed here (the answer says how to leave them out instead), nor an integration's only site. " +
+          `To stop using a site for one call, just don't pass it in ${SITE_ARG}. Parameters: agent is one of the integrations that accept added sites; ` +
           "site is the added site's label or any of its aliases, case-insensitive, as the server instructions or add_site's answer name it. " +
           "The user must confirm; the site's tools then disappear from the tool list. " +
           'Returns one line saying whether the site was removed.',
@@ -1205,8 +1205,8 @@ export function createServer(
               `(for example "!${agent}:${label}" in the profile's environments); to forget its sign-in, run \`${CLI_NAME} logout ${agent} --site ${label}\`.`,
           );
         }
-        if (profile.sites.length === 1) return errorResult(`Site ${label} is the only site of agent ${agent}, so it can't be removed.`);
-        const ok = await confirm(`Remove site ${label} (server ${new URL(site.url!).host}) from agent ${agent}, and its saved sign-in?`);
+        if (profile.sites.length === 1) return errorResult(`Site ${label} is the only site of ${agent}, so it can't be removed.`);
+        const ok = await confirm(`Remove site ${label} (server ${new URL(site.url!).host}) from ${agent}, and its saved sign-in?`);
         if (ok === undefined) return errorResult('The user could not be asked to confirm, so the site was not removed.');
         if (!ok) return text(`The user declined: site ${label} was not removed.`);
         try {
@@ -1222,7 +1222,7 @@ export function createServer(
         void removed?.bridge.then((b) => b.close()).catch(() => undefined);
         await forwardedServers.get(agent)!.removeSite(label);
         log(`${agent}: removed site ${label}`);
-        return text(`Removed site ${label} from agent ${agent}, with its saved sign-in.`);
+        return text(`Removed site ${label} from ${agent}, with its saved sign-in.`);
       },
     );
   };

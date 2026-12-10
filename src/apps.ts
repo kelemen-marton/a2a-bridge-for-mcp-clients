@@ -241,7 +241,7 @@ export function viewsHeldBack(profile: Integration, agents: Iterable<Integration
   if (profile.relay?.apps === 'always') return undefined;
   const sharing = [...agents].filter((a) => a.name !== profile.name && a.mcpMode === 'plain' && a.relay?.resources === true).map((a) => a.name);
   if (sharing.length) {
-    return `its views could read the resources of agent${sharing.length > 1 ? 's' : ''} ${sharing.join(', ')}, which forward${sharing.length > 1 ? '' : 's'} them`;
+    return `its views could read the resources of integration${sharing.length > 1 ? 's' : ''} ${sharing.join(', ')}, which forward${sharing.length > 1 ? '' : 's'} them`;
   }
   const trusted = trustedOrigins(profile);
   const added = [...(profile.namedSites?.values() ?? [])].filter((site) => site.userAdded && site.url && !trusted.includes(new URL(site.url).origin)).map((site) => site.label);

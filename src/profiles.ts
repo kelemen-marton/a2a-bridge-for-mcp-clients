@@ -442,12 +442,21 @@ const EnvironmentSchema = z.union([
   z.string().max(2000),
   z
     .object({
-      select: z.string().max(2000),
+      /** What the environment is for: shown by `agents`, `list_agents` and the server instructions. */
+      description: z.string().trim().min(1).max(500).optional(),
+      /** Another environment whose selectors and own instances this one starts from. */
+      extends: z.string().optional(),
+      select: z.string().max(2000).optional(),
       /** Per local agent: this environment's own instance. */
       instances: z.record(z.string(), InstanceSchema).optional(),
     })
-    .strict(),
+    .strict()
+    .refine((e) => e.select !== undefined || e.extends !== undefined, 'needs "select", "extends" or both'),
 ]);
+type EnvironmentInput = z.infer<typeof EnvironmentSchema>;
+
+/** At most this many environments in one `extends` chain. */
+const MAX_EXTENDS_DEPTH = 10;
 
 export const AGENT_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
@@ -576,6 +585,10 @@ export interface Profiles {
   environments?: Record<string, string>;
   /** Per environment and local agent: the environment's own instance (the object form of an environment). */
   environmentInstances?: Record<string, Record<string, LocalInstance>>;
+  /** What each environment is for, where the profile says. */
+  environmentDescriptions?: Record<string, string>;
+  /** The environment each one extends, where it does. */
+  environmentParents?: Record<string, string>;
   /** Why the profile file's local servers were left out, when they were. */
   localServersSkipped?: string;
   /** Clients that render no views, by part of their `clientInfo.name` (the profile file's `terminalClients`). */
@@ -1035,17 +1048,27 @@ export function parseProfiles(raw: unknown, source = 'profiles'): Profiles {
   }
   let environments: Record<string, string> | undefined;
   let environmentInstances: Record<string, Record<string, LocalInstance>> | undefined;
-  for (const [env, definition] of Object.entries(parsed.data.environments ?? {})) {
+  let environmentDescriptions: Record<string, string> | undefined;
+  let environmentParents: Record<string, string> | undefined;
+  const definitions = parsed.data.environments ?? {};
+  for (const env of Object.keys(definitions)) {
     if (!ENVIRONMENT_NAME.test(env)) throw new Error(`Invalid ${source}: environment names must be lowercase letters, digits, - and _ (got "${env}")`);
     if (env === ALL_ENVIRONMENT) throw new Error(`Invalid ${source}: the environment name "${ALL_ENVIRONMENT}" is reserved: PTC_ENV=${ALL_ENVIRONMENT} loads every agent and site`);
-    (environments ??= {})[env] = typeof definition === 'string' ? definition : definition.select;
-    if (typeof definition === 'string' || !definition.instances) continue;
-    for (const agent of Object.keys(definition.instances)) {
+  }
+  for (const [env, definition] of Object.entries(definitions)) {
+    const { select, instances } = resolveEnvironment(definitions, env, source);
+    (environments ??= {})[env] = select;
+    if (typeof definition !== 'string') {
+      if (definition.description) (environmentDescriptions ??= {})[env] = definition.description;
+      if (definition.extends) (environmentParents ??= {})[env] = definition.extends;
+    }
+    if (!instances) continue;
+    for (const agent of Object.keys(instances)) {
       const profile = agents.get(agent);
       if (!profile) throw new Error(`Invalid ${source}: environment ${env} has instances.${agent}, but there is no agent ${agent}`);
       if (!profile.local) throw new Error(`Invalid ${source}: environment ${env} has instances.${agent}, but agent ${agent} is not a local server (mcpTools.command)`);
     }
-    (environmentInstances ??= {})[env] = definition.instances;
+    (environmentInstances ??= {})[env] = instances;
   }
   const { terminalClients, logPayloads } = parsed.data;
   return {
@@ -1053,9 +1076,37 @@ export function parseProfiles(raw: unknown, source = 'profiles'): Profiles {
     agents,
     ...(environments ? { environments } : {}),
     ...(environmentInstances ? { environmentInstances } : {}),
+    ...(environmentDescriptions ? { environmentDescriptions } : {}),
+    ...(environmentParents ? { environmentParents } : {}),
     ...(terminalClients ? { terminalClients } : {}),
     ...(logPayloads !== undefined ? { logPayloads } : {}),
   };
+}
+
+/**
+ * An environment's selectors and own instances, with those of the environments it extends first: its own
+ * selectors come after the parent's (exclusions apply after every inclusion, so `!x` can drop what the parent
+ * selects), and its own instance of an agent replaces the parent's.
+ */
+function resolveEnvironment(
+  definitions: Record<string, EnvironmentInput>,
+  env: string,
+  source: string,
+  chain: string[] = [],
+): { select: string; instances?: Record<string, LocalInstance> } {
+  const definition = definitions[env]!;
+  if (typeof definition === 'string') return { select: definition };
+  const own = definition.select ?? '';
+  const parentName = definition.extends;
+  if (parentName === undefined) return { select: own, ...(definition.instances ? { instances: definition.instances } : {}) };
+  const path = [...chain, env];
+  if (parentName === ALL_ENVIRONMENT) throw new Error(`Invalid ${source}: environment ${env} extends "${ALL_ENVIRONMENT}", which is not an environment of the profile`);
+  if (!Object.hasOwn(definitions, parentName)) throw new Error(`Invalid ${source}: environment ${env} extends ${parentName}, which the profile doesn't define`);
+  if (path.includes(parentName)) throw new Error(`Invalid ${source}: environments extend each other in a loop: ${[...path, parentName].join(' -> ')}`);
+  if (path.length >= MAX_EXTENDS_DEPTH) throw new Error(`Invalid ${source}: environment ${env} is more than ${MAX_EXTENDS_DEPTH} environments deep in "extends"`);
+  const parent = resolveEnvironment(definitions, parentName, source, path);
+  const instances = parent.instances || definition.instances ? { ...parent.instances, ...definition.instances } : undefined;
+  return { select: [parent.select, own].filter((s) => s.trim()).join(', '), ...(instances ? { instances } : {}) };
 }
 
 /** Built-in configuration when no profile file exists: just Rovo. */

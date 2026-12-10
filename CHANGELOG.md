@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Environments can say what they are for and build on each other. In the object form, `"description"` (up to 500 characters) is shown by `ptc agents` and named in the server instructions, and `"extends": "<environment>"` starts from that environment's selectors and own instances, adding its own selectors after them (so `!x` can drop what the parent selects) and replacing its instances. Loops, unknown parents and chains deeper than 10 are refused. `ptc agents` now lists the environments.
+
 ## [0.9.0] - 2026-12-09
 
 ### Added

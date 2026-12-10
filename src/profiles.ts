@@ -1132,7 +1132,17 @@ function resolveEnvironment(
   if (path.includes(parentName)) throw new Error(`Invalid ${source}: environments extend each other in a loop: ${[...path, parentName].join(' -> ')}`);
   if (path.length >= MAX_EXTENDS_DEPTH) throw new Error(`Invalid ${source}: environment ${env} is more than ${MAX_EXTENDS_DEPTH} environments deep in "extends"`);
   const parent = resolveEnvironment(definitions, parentName, source, path);
-  const instances = parent.instances || definition.instances ? { ...parent.instances, ...definition.instances } : undefined;
+  // A parent's own instance of a local server is not inherited when this environment leaves the server out
+  // (`!x`) or picks one of its named instances (`x:name`): this environment's choice wins.
+  const overridden = new Set<string>();
+  for (const raw of own.split(',')) {
+    const item = raw.trim();
+    const excluded = item.startsWith('!') ? item.slice(1).trim() : undefined;
+    if (excluded && !excluded.includes(':')) overridden.add(excluded);
+    else if (!excluded && item.includes(':') && !item.startsWith('tag:')) overridden.add(item.slice(0, item.indexOf(':')).trim());
+  }
+  const inherited = Object.fromEntries(Object.entries(parent.instances ?? {}).filter(([agent]) => !overridden.has(agent)));
+  const instances = Object.keys(inherited).length || definition.instances ? { ...inherited, ...definition.instances } : undefined;
   return { select: [parent.select, own].filter((s) => s.trim()).join(', '), ...(instances ? { instances } : {}) };
 }
 

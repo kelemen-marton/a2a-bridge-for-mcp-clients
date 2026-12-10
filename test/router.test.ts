@@ -150,7 +150,7 @@ describe('router: activation', () => {
       assert.equal(a.profiles.defaultAgent, 'rovo');
       assert.equal(a.environment, 'all');
       assert.equal(a.disabled, undefined);
-      assert.match(describeActivation(a, all)!, /^Environment: all, every agent and site in the profile \(PTC_ENV\)\. Other environments in the profile: default, payments\./);
+      assert.match(describeActivation(a, all)!, /^Environment: all, every integration and site in the profile \(PTC_ENV\)\. Other environments in the profile: default, payments\./);
     }
     // Without environments, too; PTC_ENABLED=false still wins.
     assert.deepEqual(loaded(activate(profiles(), { PTC_ENV: 'all' })), { rovo: 'all', other: 'all', mon: 'stage,prod-us,prod-eu' });

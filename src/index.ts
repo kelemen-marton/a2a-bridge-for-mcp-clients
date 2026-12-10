@@ -240,7 +240,7 @@ async function main(argv: string[]): Promise<void> {
       if (rest.length && rest[0] !== 'list') throw new Error('Usage: agents [list]  |  agents add <agent> ... -- <command> [args...]');
       const local = describeLocalServers(profiles);
       const environments = describeEnvironments(profiles);
-      const remote = { ...profiles, agents: new Map([...profiles.integrations].filter(([, p]) => !p.local)) };
+      const remote: Profiles = { ...profiles, integrations: new Map([...profiles.integrations].filter(([, p]) => !p.local)) };
       log(`Profiles: ${config.profilesFile}\n${describeIntegrations(remote)}${local ? `\n${local}` : ''}${environments ? `\n${environments}` : ''}`);
       return;
     }

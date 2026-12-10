@@ -14,6 +14,7 @@
 import { setting } from './config.ts';
 import { describeRun, localRun } from './local.ts';
 import { ALL_ENVIRONMENT, findSite, type Integration, type Profiles } from './profiles.ts';
+import { oneLine } from './text.ts';
 import { DISPLAY_NAME } from './meta.ts';
 
 export const ENABLED_VAR = 'PTC_ENABLED';
@@ -244,8 +245,9 @@ export function describeActivation(activation: Activation, all: Profiles): strin
   const others = names.filter((n) => n !== activation.environment);
   const how = activation.source === 'variable' ? (activation.variable ?? ENV_VAR) : `the default; set ${ENV_VAR} to choose another`;
   const descriptions = all.environmentDescriptions ?? {};
-  const about = (name: string): string => (descriptions[name] ? ` (${descriptions[name]})` : '');
-  const what = activation.environment === ALL_ENVIRONMENT ? ', every agent and site in the profile' : descriptions[activation.environment] ? `: ${descriptions[activation.environment]}` : '';
+  // One line each: the active environment's description in full, the others' cut short (`ptc agents` shows them whole).
+  const about = (name: string): string => (descriptions[name] ? ` (${oneLine(descriptions[name], 100)})` : '');
+  const what = activation.environment === ALL_ENVIRONMENT ? ', every integration and site in the profile' : descriptions[activation.environment] ? `: ${oneLine(descriptions[activation.environment]!, 500)}` : '';
   return (
     `Environment: ${activation.environment}${what} (${how}).` +
     (others.length ? ` Other environments in the profile: ${others.map((n) => `${n}${about(n)}`).join(', ')}.` : '') +
@@ -284,7 +286,7 @@ export function describeLocalServers(profiles: Profiles): string | undefined {
     for (const [where, active] of runs) {
       const run = active.integrations.get(profile.name)?.localRun;
       if (!run) continue;
-      const from = run.source === 'named' ? `instance ${run.instance}` : run.source === 'environment' ? "the environment's own instance" : "the agent's own parameters";
+      const from = run.source === 'named' ? `instance ${run.instance}` : run.source === 'environment' ? "the environment's own instance" : 'its own parameters';
       lines.push(`  ${where}: ${describeRun(run)} (${from})`);
     }
   }

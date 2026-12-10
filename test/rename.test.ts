@@ -66,7 +66,7 @@ describe('rename: the config directory', () => {
   });
 
   it('keeps the profile file, saved sign-ins and added sites of an upgrade together', () => {
-    const config = loadConfig({ XDG_CONFIG_HOME: base }, (p) => p === before);
+    const config = loadConfig({ XDG_CONFIG_HOME: base }, (p) => p === before || p === join(before, 'agents.json'));
     assert.equal(config.profilesFile, join(before, 'agents.json'));
     assert.equal(config.credentialsDir, join(before, 'credentials'));
     assert.equal(config.userSitesFile, join(before, 'user-sites.json'));

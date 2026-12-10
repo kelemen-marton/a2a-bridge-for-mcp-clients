@@ -61,7 +61,7 @@ describe('profile edits: options', () => {
   it('refuses unknown or misplaced options', () => {
     assert.throws(() => parseLocalOptions(['x', '--bogus'], 'agents'), /Unknown option --bogus/);
     assert.throws(() => parseLocalOptions(['x', '--environment', 'e'], 'agents'), /--environment is for instances add/);
-    assert.throws(() => parseLocalOptions(['x', 'y', '--description', 'd'], 'instances'), /--description is for agents add/);
+    assert.throws(() => parseLocalOptions(['x', 'y', '--description', 'd'], 'instances'), /--description is for integrations add/);
     assert.throws(() => parseLocalOptions(['x', '--var', 'NOEQUALS'], 'agents'), /--var takes NAME=value/);
     assert.throws(() => parseLocalOptions(['x', '--cwd'], 'agents'), /--cwd needs a value/);
   });
@@ -139,7 +139,7 @@ describe('profile edits: instances add', () => {
 
   it('refuses what the server would refuse', async () => {
     await assert.rejects(edit(['rovo', 'x', '--yes', '--', 'a'], 'instances'), /instances are for local servers/);
-    await assert.rejects(edit(['nobody', 'x', '--yes'], 'instances'), /no agent nobody .*agents add first/);
+    await assert.rejects(edit(['nobody', 'x', '--yes'], 'instances'), /no integration nobody .*integrations add first/);
     await assert.rejects(edit(['filesystem', 'Bad', '--yes'], 'instances'), /instance name "Bad"/);
     await assert.rejects(edit(['filesystem', '--yes'], 'instances'), /either an instance name or --environment/);
     await assert.rejects(edit(['filesystem', '--environment', 'all', '--yes'], 'instances'), /"all" is reserved/);

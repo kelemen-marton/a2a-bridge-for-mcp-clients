@@ -84,11 +84,18 @@ export function configDir(env: NodeJS.ProcessEnv = process.env, exists: (path: s
   return !exists(dir) && exists(legacy) ? legacy : dir;
 }
 
+/** `integrations.json` in the config folder, or `agents.json` (the name from before) while only that one exists. */
+export function defaultProfilesFile(dir: string, exists: (path: string) => boolean = existsSync): string {
+  const current = join(dir, 'integrations.json');
+  const legacy = join(dir, 'agents.json');
+  return !exists(current) && exists(legacy) ? legacy : current;
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env, exists: (path: string) => boolean = existsSync): Config {
   const dir = configDir(env, exists);
   const credentialsDir = setting(env, 'CREDENTIALS_DIR').value || join(dir, 'credentials');
   return {
-    profilesFile: setting(env, 'PROFILES').value || join(dir, 'agents.json'),
+    profilesFile: setting(env, 'PROFILES').value || defaultProfilesFile(dir, exists),
     credentialsDir,
     callbackPort: positiveInt(env, 'CALLBACK_PORT', 33418, 65535),
     askTimeoutMs: positiveInt(env, 'ASK_TIMEOUT_MS', 180_000),

@@ -941,16 +941,43 @@ function formatIssues(error: z.ZodError): string {
   return error.issues.map((i) => `  ${i.path.join('.') || '(root)'}: ${i.message}`).join('\n');
 }
 
+/**
+ * The profile file's entries are under `integrations`, or under `agents` in files from before the rename: A2A
+ * agents, remote MCP servers and local ones alike. Read as `agents` from here on; both at once is refused.
+ */
+export const INTEGRATIONS_KEY = 'integrations';
+export const LEGACY_INTEGRATIONS_KEY = 'agents';
+
+/** The key a profile file keeps its integrations under: `integrations` unless only `agents` is there. */
+export function integrationsKey(raw: unknown): typeof INTEGRATIONS_KEY | typeof LEGACY_INTEGRATIONS_KEY {
+  const has = (key: string) => typeof raw === 'object' && raw !== null && !Array.isArray(raw) && Object.hasOwn(raw, key);
+  return !has(INTEGRATIONS_KEY) && has(LEGACY_INTEGRATIONS_KEY) ? LEGACY_INTEGRATIONS_KEY : INTEGRATIONS_KEY;
+}
+
+function withLegacyKey(raw: unknown, source: string): unknown {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw) || !Object.hasOwn(raw, INTEGRATIONS_KEY)) return raw;
+  const { [INTEGRATIONS_KEY]: integrations, ...rest } = raw as Record<string, unknown>;
+  if (Object.hasOwn(rest, LEGACY_INTEGRATIONS_KEY)) {
+    throw new Error(`Invalid ${source}: it has both "${INTEGRATIONS_KEY}" and "${LEGACY_INTEGRATIONS_KEY}"; keep one ("${INTEGRATIONS_KEY}" is the current name)`);
+  }
+  return { ...rest, [LEGACY_INTEGRATIONS_KEY]: integrations };
+}
+
 export function parseProfiles(raw: unknown, source = 'profiles'): Profiles {
-  const parsed = FileSchema.safeParse(raw);
-  if (!parsed.success) throw new Error(`Invalid ${source}:\n${formatIssues(parsed.error)}`);
+  const key = integrationsKey(raw);
+  const parsed = FileSchema.safeParse(withLegacyKey(raw, source));
+  if (!parsed.success) {
+    // Name the key as the file has it.
+    const issues = formatIssues(parsed.error).replace(/^( {2})agents(\.|:)/gm, `$1${key}$2`);
+    throw new Error(`Invalid ${source}:\n${issues}`);
+  }
   const badNames = Object.keys(parsed.data.agents).filter((n) => !AGENT_NAME.test(n));
   if (badNames.length) {
-    throw new Error(`Invalid ${source}: agent names must be lowercase letters, digits, - and _ (got ${badNames.join(', ')})`);
+    throw new Error(`Invalid ${source}: integration names must be lowercase letters, digits, - and _ (got ${badNames.join(', ')})`);
   }
   const agents = new Map<string, AgentProfile>();
   for (const [name, input] of Object.entries(parsed.data.agents)) agents.set(name, resolveProfile(name, input));
-  if (agents.size === 0) throw new Error(`Invalid ${source}: no agents defined`);
+  if (agents.size === 0) throw new Error(`Invalid ${source}: no integrations defined`);
 
   for (const profile of agents.values()) {
     for (const target of profile.targets) {
@@ -1111,7 +1138,7 @@ function resolveEnvironment(
 
 /** Built-in configuration when no profile file exists: just Rovo. */
 export function defaultProfiles(): Profiles {
-  return parseProfiles({ agents: { [DEFAULT_AGENT]: { preset: 'rovo' } } }, 'built-in profiles');
+  return parseProfiles({ integrations: { [DEFAULT_AGENT]: { preset: 'rovo' } } }, 'built-in profiles');
 }
 
 /** The real file system and user, for the ownership check of local servers. */

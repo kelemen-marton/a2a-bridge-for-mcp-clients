@@ -52,13 +52,13 @@
     "profiles": {
       "type": "file",
       "title": "Agent profiles",
-      "description": "Your agents.json. Leave empty for the default (~/.config/pro-tool-call/agents.json); without a profile file, Atlassian Rovo is the only agent.",
+      "description": "Your profile file of integrations. Leave empty for the default (~/.config/pro-tool-call/integrations.json, or agents.json from before); without one, Atlassian Rovo is the only integration.",
       "required": false
     },
     "environment": {
       "type": "string",
       "title": "Environment",
-      "description": "The environment in your profile whose agents and sites load. Leave empty for the default; all loads every agent and site.",
+      "description": "The environment in your profile whose integrations and sites load. Leave empty for the default; all loads every integration and site.",
       "required": false
     },
     "log_payloads": {

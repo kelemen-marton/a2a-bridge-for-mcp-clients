@@ -24,13 +24,13 @@ import { formatError } from './format.ts';
 import { signInPrompt } from './oauth.ts';
 import { helpText } from './help.ts';
 import { initProfiles } from './init.ts';
-import { addInstance, addLocalAgent, editProfileFile, parseLocalOptions } from './profile-edit.ts';
+import { addInstance, addLocalIntegration, editProfileFile, parseLocalOptions } from './profile-edit.ts';
 import { log } from './log.ts';
 import { APP_NAME, CLI_NAME, VERSION } from './meta.ts';
 import { activate, checkEnvironments, describeActivation, describeEnvironments, describeLocalServers } from './activation.ts';
-import { AGENT_NAME, findSite, loadProfiles, newUserSite, type AgentProfile, type Profiles } from './profiles.ts';
+import { INTEGRATION_NAME, findSite, loadProfiles, newUserSite, type Integration, type Profiles } from './profiles.ts';
 import { deleteUserSite, mergeUserSites, saveUserSite } from './user-sites.ts';
-import { createServer, describeAgents } from './server.ts';
+import { createServer, describeIntegrations } from './server.ts';
 import { describeSite, matchSite, missingSiteIdentity, normaliseSite, siteIdentityHook, type SiteIdentity } from './sites.ts';
 import { AuthStore } from './store.ts';
 
@@ -73,11 +73,11 @@ async function sitesCommand(config: Config, profiles: Profiles, args: string[]):
   log(`Added site ${site.label} (${site.url}) to ${profile.name}, saved in ${config.userSitesFile}. Sign in with: ${CLI_NAME} login ${profile.name} --site ${site.label}`);
 }
 
-function pickProfile(profiles: Profiles, name: string | undefined): AgentProfile {
+function pickProfile(profiles: Profiles, name: string | undefined): Integration {
   const agent = name ?? profiles.defaultAgent;
-  if (!AGENT_NAME.test(agent)) throw new Error(`Invalid agent name "${agent}"`);
-  const profile = profiles.agents.get(agent);
-  if (!profile) throw new Error(`Unknown agent "${agent}". Configured: ${[...profiles.agents.keys()].join(', ')}`);
+  if (!INTEGRATION_NAME.test(agent)) throw new Error(`Invalid agent name "${agent}"`);
+  const profile = profiles.integrations.get(agent);
+  if (!profile) throw new Error(`Unknown agent "${agent}". Configured: ${[...profiles.integrations.keys()].join(', ')}`);
   if (profile.local) throw new Error(`Agent "${agent}" is a local server (stdio): it has no sign-in or sites. Its instances are set in the profile file.`);
   return profile;
 }
@@ -101,7 +101,7 @@ function parseArgs(args: string[]): { agent?: string; site?: string } {
  * The site a command targets. `--site` may name a new site (login adds it);
  * without it, an agent with several sites is ambiguous.
  */
-function pickSite(profile: AgentProfile, site: string | undefined, { allowNew = false } = {}): string | undefined {
+function pickSite(profile: Integration, site: string | undefined, { allowNew = false } = {}): string | undefined {
   if (site) {
     const match = findSite(profile, site);
     if (match) return match;
@@ -147,7 +147,7 @@ async function addLocalServer(file: string, kind: 'agents' | 'instances', args: 
     throw new Error(kind === 'agents' ? 'Usage: integrations add <name> [options] -- <command> [args...]' : 'Usage: instances add <agent> (<name> | --environment <environment>) [options] [-- args...]');
   }
   if (!options.yes && !process.stdin.isTTY) throw new Error('Pass --yes to change the profile file without a terminal to confirm on');
-  await editProfileFile(file, (raw) => (kind === 'agents' ? addLocalAgent(raw, agent, options) : addInstance(raw, agent, name, options)), {
+  await editProfileFile(file, (raw) => (kind === 'agents' ? addLocalIntegration(raw, agent, options) : addInstance(raw, agent, name, options)), {
     yes: options.yes ?? false,
     show: (text) => log(text),
     confirm: async (question) => {
@@ -205,7 +205,7 @@ async function main(argv: string[]): Promise<void> {
   if (profiles.localServersSkipped) log(`Note: ${profiles.localServersSkipped}.`);
   for (const note of await mergeUserSites(config, profiles)) log(note);
   await addSavedSites(config, profiles);
-  for (const message of missingSiteIdentity(profiles.agents.values())) log(message);
+  for (const message of missingSiteIdentity(profiles.integrations.values())) log(message);
   const [given = 'serve', ...rest] = argv;
   // `agents` is the command's name from before the rename.
   const command = given === 'integrations' ? 'agents' : given;
@@ -229,7 +229,7 @@ async function main(argv: string[]): Promise<void> {
       // The SDK's transport doesn't notice the client going away: closing the server ends the agents'
       // connections and stops the local servers, after which nothing keeps the process running.
       process.stdin.once('end', () => void server.close().catch(() => undefined));
-      const loaded = [...served.agents.keys()];
+      const loaded = [...served.integrations.keys()];
       log(
         `${APP_NAME} ${VERSION} ready on stdio with agents: ${loaded.join(', ') || 'none'}` +
           (activation.environment ? ` (environment ${activation.environment})` : ''),
@@ -240,8 +240,8 @@ async function main(argv: string[]): Promise<void> {
       if (rest.length && rest[0] !== 'list') throw new Error('Usage: agents [list]  |  agents add <agent> ... -- <command> [args...]');
       const local = describeLocalServers(profiles);
       const environments = describeEnvironments(profiles);
-      const remote = { ...profiles, agents: new Map([...profiles.agents].filter(([, p]) => !p.local)) };
-      log(`Profiles: ${config.profilesFile}\n${describeAgents(remote)}${local ? `\n${local}` : ''}${environments ? `\n${environments}` : ''}`);
+      const remote = { ...profiles, agents: new Map([...profiles.integrations].filter(([, p]) => !p.local)) };
+      log(`Profiles: ${config.profilesFile}\n${describeIntegrations(remote)}${local ? `\n${local}` : ''}${environments ? `\n${environments}` : ''}`);
       return;
     }
     case 'login': {

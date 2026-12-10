@@ -29,7 +29,7 @@ import {
   SITES_ARG,
   toolCacheFile,
 } from '../src/plain.ts';
-import { parseProfiles, type AgentProfile, type Profiles } from '../src/profiles.ts';
+import { parseProfiles, type Integration, type Profiles } from '../src/profiles.ts';
 import { createServer } from '../src/server.ts';
 import { startMcpToolsAgent, TOOL_PREFIX, TOOL_SUFFIX, type McpToolsAgent } from './fixtures/mcp-tools-agent.ts';
 import { startStaticCardServer, type StaticCardServer } from './fixtures/static-card-server.ts';
@@ -43,8 +43,8 @@ before(() => {
 after(() => mock.restoreAll());
 
 const MCP_URL = 'https://mcp.example.com/apps/abc';
-const plainProfile = (extra: Record<string, unknown> = {}, name = 'tools'): AgentProfile =>
-  parseProfiles({ agents: { [name]: { mcpTools: { url: MCP_URL }, mcpMode: 'plain', auth: { type: 'none' }, ...extra } } }).agents.get(name)!;
+const plainProfile = (extra: Record<string, unknown> = {}, name = 'tools'): Integration =>
+  parseProfiles({ agents: { [name]: { mcpTools: { url: MCP_URL }, mcpMode: 'plain', auth: { type: 'none' }, ...extra } } }).integrations.get(name)!;
 const tool = (name: string, extra: Partial<Tool> = {}): Tool => ({ name, inputSchema: { type: 'object', properties: {} }, ...extra });
 
 describe('plain MCP mode: profiles', () => {
@@ -55,7 +55,7 @@ describe('plain MCP mode: profiles', () => {
   });
 
   it('leaves a2a mode unmarked', () => {
-    const profile = parseProfiles({ agents: { a: { mcpTools: { url: MCP_URL }, mcpMode: 'a2a' } } }).agents.get('a')!;
+    const profile = parseProfiles({ agents: { a: { mcpTools: { url: MCP_URL }, mcpMode: 'a2a' } } }).integrations.get('a')!;
     assert.equal(profile.mcpMode, undefined);
   });
 
@@ -77,7 +77,7 @@ describe('plain MCP mode: profiles', () => {
     assert.throws(() => plainProfile({ forwardedTools: { prefix: 'kb__x' } }), /\(forwardedTools.prefix\) must not contain "__"/);
     assert.equal(plainProfile({ forwardedTools: { prefix: 'kb_x' } }, 'a__b').forwardedTools?.prefix, 'kb_x');
     // A2A agents have no forwarded tools, so their names may contain __.
-    assert.ok(parseProfiles({ agents: { a__b: { mcpTools: { url: MCP_URL } } } }).agents.get('a__b'));
+    assert.ok(parseProfiles({ agents: { a__b: { mcpTools: { url: MCP_URL } } } }).integrations.get('a__b'));
   });
 
   it('requires distinct prefixes', () => {
@@ -655,7 +655,7 @@ describe('plain MCP mode: end to end', () => {
         const { mergeUserSites } = await import('../src/user-sites.ts');
         const reloaded = parseProfiles({ agents: profile() });
         assert.deepEqual(await mergeUserSites(config, reloaded), []);
-        assert.deepEqual(reloaded.agents.get('mon')!.sites, ['north', 'south', 'west']);
+        assert.deepEqual(reloaded.integrations.get('mon')!.sites, ['north', 'south', 'west']);
       });
 
       it('says which credential the new site gets, and refuses one on another origin', async () => {
@@ -716,7 +716,7 @@ describe('plain MCP mode: end to end', () => {
         const { mergeUserSites, saveUserSite } = await import('../src/user-sites.ts');
         const { newUserSite } = await import('../src/profiles.ts');
         const { activate } = await import('../src/activation.ts');
-        await saveUserSite(config, 'mon', newUserSite(parseProfiles({ agents: profile() }).agents.get('mon')!, 'west', { url: url('west.example.com') }));
+        await saveUserSite(config, 'mon', newUserSite(parseProfiles({ agents: profile() }).integrations.get('mon')!, 'west', { url: url('west.example.com') }));
         // An environment where the user's site is the agent's only one.
         await open(profile(), {
           confirm: () => true,

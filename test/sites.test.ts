@@ -186,8 +186,8 @@ describe('site metadata and advice', () => {
 describe('profile sites', () => {
   it('normalises sites and rejects duplicates and non-hostnames', () => {
     const profiles = parseProfiles({ agents: { rovo: { preset: 'rovo', sites: ['https://ABC.atlassian.net', 'xyz'] } } });
-    assert.deepEqual(profiles.agents.get('rovo')!.sites, ['abc.atlassian.net', 'xyz.atlassian.net']);
-    assert.deepEqual(parseProfiles({ agents: { rovo: { preset: 'rovo' } } }).agents.get('rovo')!.sites, []);
+    assert.deepEqual(profiles.integrations.get('rovo')!.sites, ['abc.atlassian.net', 'xyz.atlassian.net']);
+    assert.deepEqual(parseProfiles({ agents: { rovo: { preset: 'rovo' } } }).integrations.get('rovo')!.sites, []);
     assert.throws(() => parseProfiles({ agents: { rovo: { preset: 'rovo', sites: ['abc', 'abc.atlassian.net'] } } }), /listed twice/);
     assert.throws(() => parseProfiles({ agents: { rovo: { preset: 'rovo', sites: ['not a host'] } } }), /must be a hostname/);
     assert.throws(() => parseProfiles({ agents: { rovo: { preset: 'rovo', sites: [] } } }), /sites/);
@@ -219,7 +219,7 @@ describe('per-site sign-ins', () => {
           siteIdentity: 'atlassian',
         },
       },
-    }).agents.get('rovo')!;
+    }).integrations.get('rovo')!;
     const record = (token: string) => ({
       issuer: 'https://auth.atlassian.com',
       tokenEndpoint: 'https://auth.atlassian.com/oauth/token',
@@ -473,7 +473,7 @@ describe('per-site endpoint templates ({site}, {cloudId})', () => {
     });
     assert.throws(() => parseProfiles({ agents: { app: { endpoint: { url: 'http://{site}/a2a', version: '1.0' }, auth: { type: 'none' } } } }), /https/);
     const config = loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: '/nonexistent' });
-    const app = profiles.agents.get('app')!;
+    const app = profiles.integrations.get('app')!;
     await assert.rejects(connect(app, config, tenantFetch().fetchFn, {}), /choose a site/);
     app.sites.push('abc.atlassian.net');
     const bridge = await connect(app, config, tenantFetch().fetchFn, {}, 'abc.atlassian.net');

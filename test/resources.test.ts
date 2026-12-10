@@ -49,7 +49,7 @@ describe('bridged resource URIs', () => {
 
 describe('what the bridge forwards', () => {
   const profiles = (relay?: Record<string, unknown>, mcpMode = 'plain') =>
-    [...parseProfiles({ agents: { mon: { url: 'https://mon.example.com/mcp', mcpMode, auth: { type: 'none' }, ...(relay ? { relay } : {}) } } }).agents.values()];
+    [...parseProfiles({ agents: { mon: { url: 'https://mon.example.com/mcp', mcpMode, auth: { type: 'none' }, ...(relay ? { relay } : {}) } } }).integrations.values()];
 
   it('offers resources, prompts and completions only for agents that opt in, and reading views unless they are off', () => {
     // Views (MCP Apps) are forwarded by default, and the client reads them as resources.

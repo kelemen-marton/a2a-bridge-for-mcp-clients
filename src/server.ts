@@ -2,7 +2,7 @@
 import { dirname } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { ListToolsRequestSchema, RootsListChangedNotificationSchema, SetLevelRequestSchema, type CallToolResult, type ListToolsResult, type LoggingLevel } from '@modelcontextprotocol/sdk/types.js';
-import { forwardsApps, keepViewsToTheirAgents } from './apps.ts';
+import { forwardsApps, keepViewsToTheirIntegrations } from './apps.ts';
 import { z } from 'zod';
 import { ask, followTask, isSettled, isTaskNotFound, type NormalisedTask, type Routing } from './a2a.ts';
 import { planRoute, resolveAddressing, targetFor, type Addressed, type RouteKind } from './addressing.ts';
@@ -17,13 +17,13 @@ import { errorMessage, sameOrigin } from './http.ts';
 import { describeRun, workspaceFolderFrom } from './local.ts';
 import { log } from './log.ts';
 import { APP_NAME, CLI_NAME, DESCRIPTION, DISPLAY_NAME, ICONS, REPOSITORY_URL, VERSION } from './meta.ts';
-import { describeSiteFacets, findSite, inheritedCredential, newUserSite, userSitesRefused, type AgentProfile, type NamedSite, type Profiles } from './profiles.ts';
+import { describeSiteFacets, findSite, inheritedCredential, newUserSite, userSitesRefused, type Integration, type NamedSite, type Profiles } from './profiles.ts';
 import { describeAccount, matchSite, missingSiteIdentity, normaliseSite, siteIdentityHook, sitesMentioned, type SiteIdentity } from './sites.ts';
 import { cleanText, oneLine } from './text.ts';
 import { currentTrace, inTrace } from './trace.ts';
 import { currentTask, isInterruptedState, isTerminalState, SessionStore, type SessionRecord } from './sessions.ts';
 import { describeSkills, MEDIA_TYPE_SCHEMAS, planSkill, skillCatalog, type SkillPlan } from './skills.ts';
-import { connectToolName, PlainAgent, prefixOf, SITE_ARG } from './plain.ts';
+import { connectToolName, ForwardedMcpServer, prefixOf, SITE_ARG } from './plain.ts';
 import { relayCapabilities, RelayRouter } from './plain-relay.ts';
 import { addToProfile, deleteUserSite, removeFromProfile, saveUserSite } from './user-sites.ts';
 
@@ -37,7 +37,7 @@ const SKILLS_NOTE =
 
 /** One line per target: name, agent, aliases and description. */
 export function describeTargets(profiles: Profiles): string {
-  return [...profiles.agents.values()]
+  return [...profiles.integrations.values()]
     .flatMap((p) =>
       p.targets.map((t) => {
         const enforced = p.defaultTarget === t.name ? `; every message to ${p.name} goes here` : '';
@@ -47,8 +47,8 @@ export function describeTargets(profiles: Profiles): string {
     .join('\n');
 }
 
-export function describeAgents(profiles: Profiles): string {
-  return [...profiles.agents.values()]
+export function describeIntegrations(profiles: Profiles): string {
+  return [...profiles.integrations.values()]
     .map((p) => {
       const sites = p.sites.length ? ` Sites: ${p.sites.join(', ')}.` : '';
       return `- ${p.name}${p.name === profiles.defaultAgent ? ' (default)' : ''}: ${p.description ?? 'A2A agent'}${sites}`;
@@ -88,9 +88,9 @@ function describeSignIn(entry: SignIn): string {
 }
 
 /** Fetches an agent's public card (no credentials), or undefined for agents without one. */
-export type CardSource = (profile: AgentProfile) => Promise<AgentCard | undefined>;
+export type CardSource = (profile: Integration) => Promise<AgentCard | undefined>;
 
-async function skillLine(profile: AgentProfile, cards: CardSource | undefined): Promise<string | undefined> {
+async function skillLine(profile: Integration, cards: CardSource | undefined): Promise<string | undefined> {
   // A plain MCP agent offers its own tools, not skills.
   if (profile.mcpMode === 'plain') return `  mode: plain MCP; its own tools are named ${prefixOf(profile)}__<tool>`;
   if (!cards) return undefined;
@@ -107,7 +107,7 @@ async function skillLine(profile: AgentProfile, cards: CardSource | undefined): 
 /** The agents, their skills, sites and sign-ins, for list_agents. */
 export async function describeSignIns(config: Config, profiles: Profiles, cards?: CardSource): Promise<string> {
   await addSavedSites(config, profiles);
-  const agents = [...profiles.agents.values()];
+  const agents = [...profiles.integrations.values()];
   // Cards are fetched in parallel; they only name the skills.
   const skills = await Promise.all(agents.map((p) => skillLine(p, cards)));
   const lines: string[] = [];
@@ -175,7 +175,7 @@ export function createServer(
       : undefined;
     return workspaceFolderFrom(roots);
   };
-  const getBridge = (profile: AgentProfile, site?: string): Promise<Bridge> => {
+  const getBridge = (profile: Integration, site?: string): Promise<Bridge> => {
     const id = `${profile.name}@${site ?? ''}`;
     const open = (reload = false): Promise<Bridge> => connect(profile, config, undefined, undefined, site, reload, { workspaceFolder });
     const cached = bridges.get(id);
@@ -196,7 +196,7 @@ export function createServer(
     // A named site with its own URL has no card to refresh: its connection is kept as it is.
     const hasCard = !profile.local && !(site && profile.namedSites?.get(site)?.url);
     if (hasCard && now() - cached.at > config.cardTtlMs && !cached.refreshing) {
-      void refresh(id, cached, open, () => plainAgents.get(profile.name)?.connectionReplaced(site));
+      void refresh(id, cached, open, () => forwardedServers.get(profile.name)?.connectionReplaced(site));
     }
     return cached.bridge;
   };
@@ -253,10 +253,10 @@ export function createServer(
   type Remembered = Pick<SessionRecord, 'route' | 'target' | 'metadata' | 'site'> & { routing: Routing };
   /** A site as typed, normalised the way its agent's profile does (bare names only with a site identity hook). */
   const siteOf = (input: string, agent: string): string | undefined =>
-    normaliseSite(input, siteIdentityHook(profiles.agents.get(agent)?.siteIdentity));
+    normaliseSite(input, siteIdentityHook(profiles.integrations.get(agent)?.siteIdentity));
   /** Whether `input` names a site for `agent` (or for any agent): else a site filter would match only site-less records. */
   const anySiteOf = (input: string, agent: string | undefined): boolean =>
-    (agent ? [agent] : [...profiles.agents.keys()]).some((a) => siteOf(input, a) !== undefined);
+    (agent ? [agent] : [...profiles.integrations.keys()]).some((a) => siteOf(input, a) !== undefined);
   /** A saved conversation on the site `input` names; never one without a site. */
   const sameSite = (input: string, s: SessionRecord): boolean => {
     const host = siteOf(input, s.agent);
@@ -283,7 +283,7 @@ export function createServer(
     const declared = tenantEndpoint((await bridge.resolved()).card, tenant);
     return declared && sameOrigin(declared.url, bridge.endpoint.url) ? { ...base, url: declared.url } : base;
   };
-  const keyOf = (profile: AgentProfile, bridge: Bridge) => ({ agent: profile.name, ...(bridge.site ? { site: bridge.site } : {}) });
+  const keyOf = (profile: Integration, bridge: Bridge) => ({ agent: profile.name, ...(bridge.site ? { site: bridge.site } : {}) });
 
   // Public agent cards for list_agents, kept for cardTtlMs; a failed fetch is retried next time.
   const cardCache = new Map<string, { card: Promise<AgentCard>; at: number }>();
@@ -311,7 +311,7 @@ export function createServer(
   };
 
   const run = async (agent: string | undefined, fn: (b: Bridge) => Promise<ToolOutput>, site?: string): Promise<CallToolResult> => {
-    const profile = profiles.agents.get(agent ?? profiles.defaultAgent);
+    const profile = profiles.integrations.get(agent ?? profiles.defaultAgent);
     if (!profile) return errorResult(`Unknown agent "${agent}".`);
     const trace = currentTrace();
     try {
@@ -343,7 +343,7 @@ export function createServer(
    * Asks the user to pick one of the agent's sites (or of `sites`), through MCP
    * elicitation when the client supports it. `param` names the argument to pass instead.
    */
-  const askForSite = async (profile: AgentProfile, sites: string[] = profile.sites, param = 'site'): Promise<string> => {
+  const askForSite = async (profile: Integration, sites: string[] = profile.sites, param = 'site'): Promise<string> => {
     const list = sites.join(', ');
     if (server.server.getClientCapabilities()?.elicitation) {
       let choice: unknown;
@@ -376,7 +376,7 @@ export function createServer(
    * else the only site, else the one site the message names; otherwise the user is asked.
    */
   const chooseSite = async (
-    profile: AgentProfile,
+    profile: Integration,
     { site, text, known }: { site: string | undefined; text?: string; known?: Pick<Remembered, 'site'> },
   ): Promise<string | undefined> => {
     // Sites signed in to (login --site) since the server started count too.
@@ -395,7 +395,7 @@ export function createServer(
   };
 
   /** For agents without configured sites, a requested site must be the one the sign-in is for. */
-  const checkSingleSite = async (profile: AgentProfile, site: string | undefined, identity: SiteIdentity | undefined): Promise<void> => {
+  const checkSingleSite = async (profile: Integration, site: string | undefined, identity: SiteIdentity | undefined): Promise<void> => {
     if (!site || profile.sites.length) return;
     const hook = siteIdentityHook(profile.siteIdentity);
     const host = normaliseSite(site, hook);
@@ -417,15 +417,15 @@ export function createServer(
   };
 
   // Agents in plain MCP mode take no A2A messages: the A2A tools list only the others.
-  const plainProfiles = [...profiles.agents.values()].filter((p) => p.mcpMode === 'plain');
-  const a2aProfiles: Profiles = { defaultAgent: profiles.defaultAgent, agents: new Map([...profiles.agents].filter(([, p]) => p.mcpMode !== 'plain')) };
-  const hasA2A = a2aProfiles.agents.size > 0;
-  const names = (hasA2A ? [...a2aProfiles.agents.keys()] : [profiles.defaultAgent]) as [string, ...string[]];
+  const plainProfiles = [...profiles.integrations.values()].filter((p) => p.mcpMode === 'plain');
+  const a2aProfiles: Profiles = { defaultAgent: profiles.defaultAgent, integrations: new Map([...profiles.integrations].filter(([, p]) => p.mcpMode !== 'plain')) };
+  const hasA2A = a2aProfiles.integrations.size > 0;
+  const names = (hasA2A ? [...a2aProfiles.integrations.keys()] : [profiles.defaultAgent]) as [string, ...string[]];
   const agentParam = z
     .enum(names)
     .optional()
     .describe(`Agent name, as list_agents shows it; default "${profiles.defaultAgent}"`);
-  const agentList = describeAgents(a2aProfiles);
+  const agentList = describeIntegrations(a2aProfiles);
   const plainList = plainProfiles
     .map((p) => {
       const sites = p.namedSites
@@ -438,7 +438,7 @@ export function createServer(
     })
     .join('\n');
   // Notes the user wrote in the profile (trusted, unlike agent output).
-  const userNotes = [...profiles.agents.values()]
+  const userNotes = [...profiles.integrations.values()]
     .filter((p) => p.instructions)
     .map((p) => `- ${p.name}: ${oneLine(p.instructions!, 500)}`)
     .join('\n');
@@ -447,7 +447,7 @@ export function createServer(
     ? `\nAgents or sub-agents behind these endpoints can be addressed by starting the message with an alias, or with the target parameter:\n${targetList}\n`
     : '';
 
-  const anySites = [...a2aProfiles.agents.values()].some((p) => p.sites.length > 0);
+  const anySites = [...a2aProfiles.integrations.values()].some((p) => p.sites.length > 0);
   const siteParam = z
     .string()
     .min(1)
@@ -476,7 +476,7 @@ export function createServer(
   ): Promise<CallToolResult> => {
     let addressed: Addressed | undefined;
     let chosen: string | undefined;
-    const profile = profiles.agents.get(agent ?? profiles.defaultAgent);
+    const profile = profiles.integrations.get(agent ?? profiles.defaultAgent);
     try {
       // An agent's enforced default target routes task calls too.
       if (targetName || profile?.defaultTarget) addressed = resolveAddressing(profiles, 'x', { agent, targetName });
@@ -539,7 +539,7 @@ export function createServer(
       // Tools are added and replaced in bursts (a site's list arriving re-registers every tool):
       // one tools/list_changed per burst, not one per tool, so the client lists the tools once.
       debouncedNotificationMethods: ['notifications/tools/list_changed', 'notifications/resources/list_changed', 'notifications/prompts/list_changed'],
-      // Plain-mode sites' log messages are passed on (see PlainAgent); resources, prompts and
+      // Plain-mode sites' log messages are passed on (see ForwardedMcpServer); resources, prompts and
       // completions only for agents that opt in (plain-relay.ts).
       ...(plainProfiles.length ? { capabilities: { logging: {}, ...relayed } } : {}),
     },
@@ -558,8 +558,8 @@ export function createServer(
         (schema === ListToolsRequestSchema
           ? async (...args: unknown[]) => {
               const result = (await handler(...args)) as ListToolsResult;
-              const owned = [...plainAgents.values()].flatMap((a) => a.viewCallable);
-              return owned.length ? keepViewsToTheirAgents(result, new Set(owned)) : result;
+              const owned = [...forwardedServers.values()].flatMap((a) => a.viewCallable);
+              return owned.length ? keepViewsToTheirIntegrations(result, new Set(owned)) : result;
             }
           : handler) as never,
       )) as typeof server.server.setRequestHandler;
@@ -612,7 +612,7 @@ export function createServer(
         addressed = resolveAddressing(profiles, message, { agent, targetName: target });
         // A site only one agent lists also picks that agent.
         if (site && !agent && !addressed.asked && !addressed.profile.sites.length) {
-          const owners = [...profiles.agents.values()].filter((p) => matchSite(site, p.sites, siteIdentityHook(p.siteIdentity)));
+          const owners = [...profiles.integrations.values()].filter((p) => matchSite(site, p.sites, siteIdentityHook(p.siteIdentity)));
           if (owners.length === 1) addressed = resolveAddressing(profiles, message, { agent: owners[0]!.name });
         }
         known = await recall(addressed.profile.name, taskId, contextId, site);
@@ -798,7 +798,7 @@ export function createServer(
           while (next < open.length) {
             const session = open[next++]!;
             const task = currentTask(session)!;
-            const profile = profiles.agents.get(session.agent);
+            const profile = profiles.integrations.get(session.agent);
             if (!profile) continue;
             try {
               const bridge = await getBridge(profile, session.site);
@@ -874,7 +874,7 @@ export function createServer(
     },
     ({ agent, target }) => {
       let profileName = agent;
-      if (target || profiles.agents.get(agent ?? profiles.defaultAgent)?.defaultTarget) {
+      if (target || profiles.integrations.get(agent ?? profiles.defaultAgent)?.defaultTarget) {
         try {
           profileName = resolveAddressing(profiles, 'x', { agent, targetName: target }).profile.name;
         } catch (err) {
@@ -882,7 +882,7 @@ export function createServer(
         }
       }
       // The card is the same for every site of an agent.
-      const first = profiles.agents.get(profileName ?? profiles.defaultAgent)?.sites[0];
+      const first = profiles.integrations.get(profileName ?? profiles.defaultAgent)?.sites[0];
       return run(profileName, async (bridge) => {
         const { profile, endpoint } = bridge;
         // Includes the authenticated extended card when the agent offers one (may sign in).
@@ -1038,18 +1038,18 @@ export function createServer(
   };
 
   // Plain MCP agents: their own tools, kept in step with their servers in the background.
-  const plainAgents = new Map<string, PlainAgent>();
+  const forwardedServers = new Map<string, ForwardedMcpServer>();
   // The level the client set: passed on to every site that supports logging. Until it is set, nothing is.
   let logLevel: LoggingLevel | undefined;
   if (plainProfiles.length) {
     server.server.setRequestHandler(SetLevelRequestSchema, async (request) => {
       logLevel = request.params.level;
-      for (const agent of plainAgents.values()) agent.setLogLevel(request.params.level);
+      for (const agent of forwardedServers.values()) agent.setLogLevel(request.params.level);
       return {};
     });
   }
   for (const profile of plainProfiles) {
-    const agent = new PlainAgent(profile, {
+    const agent = new ForwardedMcpServer(profile, {
       server,
       config,
       getBridge,
@@ -1070,33 +1070,33 @@ export function createServer(
         return errorResult(text);
       },
     });
-    plainAgents.set(profile.name, agent);
+    forwardedServers.set(profile.name, agent);
     void agent.start({ listInBackground: false }).catch((err: unknown) => log(`${profile.name}: ${oneLine(errorMessage(err), 300)}`));
   }
   // Local servers with relay.roots hear when the client's roots change.
   if (plainProfiles.some((p) => p.local && p.relay?.roots)) {
     server.server.setNotificationHandler(RootsListChangedNotificationSchema, () => {
-      for (const agent of plainAgents.values()) agent.rootsChanged();
+      for (const agent of forwardedServers.values()) agent.rootsChanged();
     });
   }
   if (Object.keys(relayed).length) {
-    new RelayRouter({ agents: plainAgents, askForSite: (p, sites) => askForSite(p, sites, SITE_ARG) }).register(server.server, relayed);
+    new RelayRouter({ agents: forwardedServers, askForSite: (p, sites) => askForSite(p, sites, SITE_ARG) }).register(server.server, relayed);
   }
   // Whether views are forwarded depends on the client, known once it has connected.
-  if (plainAgents.size) {
+  if (forwardedServers.size) {
     const previous = server.server.oninitialized;
     server.server.oninitialized = () => {
       previous?.();
-      for (const agent of plainAgents.values()) agent.clientConnected();
+      for (const agent of forwardedServers.values()) agent.clientConnected();
     };
   }
   // The sites are listed once the client has said what it supports: a site's session tells the site
   // which of the client's capabilities (elicitation, sampling) the bridge can pass on.
-  if (plainStartup && plainAgents.size) {
+  if (plainStartup && forwardedServers.size) {
     const previous = server.server.oninitialized;
     server.server.oninitialized = () => {
       previous?.();
-      for (const agent of plainAgents.values()) void agent.listAll().catch((err: unknown) => log(`${agent.profile.name}: ${oneLine(errorMessage(err), 300)}`));
+      for (const agent of forwardedServers.values()) void agent.listAll().catch((err: unknown) => log(`${agent.profile.name}: ${oneLine(errorMessage(err), 300)}`));
     };
   }
 
@@ -1135,8 +1135,8 @@ export function createServer(
         annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
       },
       async ({ agent, label, url, description, aliases, tags }) => {
-        const profile = profiles.agents.get(agent)!;
-        const plain = plainAgents.get(agent)!;
+        const profile = profiles.integrations.get(agent)!;
+        const plain = forwardedServers.get(agent)!;
         let site: NamedSite;
         try {
           site = newUserSite(profile, label, { url, ...(description ? { description } : {}), ...(aliases ? { aliases } : {}), ...(tags ? { tags } : {}) });
@@ -1195,7 +1195,7 @@ export function createServer(
         annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
       },
       async ({ agent, site: input }) => {
-        const profile = profiles.agents.get(agent)!;
+        const profile = profiles.integrations.get(agent)!;
         const label = findSite(profile, input);
         const site = label ? profile.namedSites?.get(label) : undefined;
         if (!label || !site) return errorResult(`Agent ${agent} has no site ${oneLine(input, 100)}. Its sites: ${profile.sites.join(', ')}.`);
@@ -1220,7 +1220,7 @@ export function createServer(
         const removed = bridges.get(`${agent}@${label}`);
         bridges.delete(`${agent}@${label}`);
         void removed?.bridge.then((b) => b.close()).catch(() => undefined);
-        await plainAgents.get(agent)!.removeSite(label);
+        await forwardedServers.get(agent)!.removeSite(label);
         log(`${agent}: removed site ${label}`);
         return text(`Removed site ${label} from agent ${agent}, with its saved sign-in.`);
       },

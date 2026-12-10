@@ -35,9 +35,9 @@ import { cleanUntrusted, MAX_ANSWER_CHARS, untrustedText } from './format.ts';
 import { errorMessage } from './http.ts';
 import { log } from './log.ts';
 import { SignInRequiredError } from './oauth.ts';
-import { exposedName, FAN_OUT_CONCURRENCY, FORWARDED_FILE_TYPES, forwardsType, MAX_DESCRIPTION_CHARS, MAX_ITEM_BYTES, MAX_RESULT_BYTES, NEVER_FORWARDED_TYPES, poolByKey, prefixOf, serverOf, SITE_ARG, takesSite, type PlainAgent } from './plain.ts';
+import { exposedName, FAN_OUT_CONCURRENCY, FORWARDED_FILE_TYPES, forwardsType, MAX_DESCRIPTION_CHARS, MAX_ITEM_BYTES, MAX_RESULT_BYTES, NEVER_FORWARDED_TYPES, poolByKey, prefixOf, serverOf, SITE_ARG, takesSite, type ForwardedMcpServer } from './plain.ts';
 import type { PlainMcpClient } from './plain-client.ts';
-import { findSite, type AgentProfile } from './profiles.ts';
+import { findSite, type Integration } from './profiles.ts';
 import { oneLine } from './text.ts';
 import { DISPLAY_NAME } from './meta.ts';
 
@@ -63,11 +63,11 @@ export const MAX_PLAIN_PROMPTS = 100;
 /** Completion values passed on at most (MCP's own limit). */
 const MAX_COMPLETIONS = 100;
 
-export const forwardsResources = (profile: AgentProfile): boolean => profile.mcpMode === 'plain' && profile.relay?.resources === true;
-export const forwardsPrompts = (profile: AgentProfile): boolean => profile.mcpMode === 'plain' && profile.relay?.prompts === true;
+export const forwardsResources = (profile: Integration): boolean => profile.mcpMode === 'plain' && profile.relay?.resources === true;
+export const forwardsPrompts = (profile: Integration): boolean => profile.mcpMode === 'plain' && profile.relay?.prompts === true;
 
 /** What the bridge offers the client for the active agents: nothing unless some agent opts in. */
-export function relayCapabilities(profiles: readonly AgentProfile[]): ServerCapabilities {
+export function relayCapabilities(profiles: readonly Integration[]): ServerCapabilities {
   const resources = profiles.some(forwardsResources);
   // Views are read as resources, so agents that may forward them need resources/read (and nothing more).
   const views = profiles.some(forwardsApps);
@@ -148,7 +148,7 @@ export function bridgedContents(agent: string, site: string | undefined, result:
 
 /** One forwarded prompt: the name the client sees, the site's name, and the sites that offer it. */
 interface ExposedPrompt {
-  agent: PlainAgent;
+  agent: ForwardedMcpServer;
   upstream: string;
   sites: (string | undefined)[];
   prompt: Prompt;
@@ -156,7 +156,7 @@ interface ExposedPrompt {
 
 /** The sites a list goes through, in order: each forwarding agent's sites. */
 interface Source {
-  agent: PlainAgent;
+  agent: ForwardedMcpServer;
   site: string | undefined;
 }
 
@@ -179,9 +179,9 @@ function decodeCursor(raw: string | undefined, sources: number): Cursor {
 }
 
 export interface RelayRouterDeps {
-  agents: ReadonlyMap<string, PlainAgent>;
+  agents: ReadonlyMap<string, ForwardedMcpServer>;
   /** Asks the user to pick one of `sites` (throws when that is not possible). */
-  askForSite(profile: AgentProfile, sites: string[]): Promise<string>;
+  askForSite(profile: Integration, sites: string[]): Promise<string>;
   /** How long a site may take to list (default `SITE_LIST_DEADLINE_MS`); for tests. */
   listDeadlineMs?: number;
 }
@@ -303,7 +303,7 @@ export class RelayRouter {
   }
 
   /** The sites of the agents that forward `what`, in order. */
-  #sources(forwards: (p: AgentProfile) => boolean): Source[] {
+  #sources(forwards: (p: Integration) => boolean): Source[] {
     return [...this.#deps.agents.values()].filter((a) => forwards(a.profile)).flatMap((agent) => agent.sites.map((site) => ({ agent, site })));
   }
 
@@ -313,8 +313,8 @@ export class RelayRouter {
    */
   async #page<T>(
     raw: string | undefined,
-    forwards: (p: AgentProfile) => boolean,
-    fetch: (client: PlainMcpClient, site: string | undefined, agent: PlainAgent, cursor: string | undefined) => Promise<{ items: T[]; nextCursor?: string | undefined }>,
+    forwards: (p: Integration) => boolean,
+    fetch: (client: PlainMcpClient, site: string | undefined, agent: ForwardedMcpServer, cursor: string | undefined) => Promise<{ items: T[]; nextCursor?: string | undefined }>,
   ): Promise<{ items: T[]; nextCursor?: string }> {
     const sources = this.#sources(forwards);
     let { i, c } = decodeCursor(raw, sources.length);
@@ -338,7 +338,7 @@ export class RelayRouter {
   }
 
   /** The agent, site and site URI a bridged resource URI names, and the site's client. */
-  async #resourceSite(uri: string, signIn = true): Promise<{ agent: PlainAgent; site: string | undefined; upstream: string; client: PlainMcpClient }> {
+  async #resourceSite(uri: string, signIn = true): Promise<{ agent: ForwardedMcpServer; site: string | undefined; upstream: string; client: PlainMcpClient }> {
     const parsed = parseBridgedUri(uri);
     const agent = parsed ? this.#deps.agents.get(parsed.agent) : undefined;
     if (!parsed || !agent || !forwardsResources(agent.profile) || !agent.sites.includes(parsed.site)) {
@@ -351,7 +351,7 @@ export class RelayRouter {
   /** Every forwarding agent's prompts, listed from its sites (without signing in) and merged by name. */
   async #listPrompts(): Promise<Map<string, ExposedPrompt>> {
     const prompts = new Map<string, ExposedPrompt>();
-    const perAgent = new Map<PlainAgent, number>();
+    const perAgent = new Map<ForwardedMcpServer, number>();
     // Listed side by side (a few at a time per server), each site within a deadline, then merged in site order.
     const sources = this.#sources(forwardsPrompts);
     const lists = await poolByKey(sources, ({ agent, site }) => `${agent.profile.name}\n${serverOf(agent.profile, site ?? '')}`, FAN_OUT_CONCURRENCY, async ({ agent, site }) => {
@@ -384,7 +384,7 @@ export class RelayRouter {
   }
 
   /** One site's prompts, all pages up to the limit, without signing in; none when the server offers none. */
-  async #sitePrompts(agent: PlainAgent, site: string | undefined): Promise<Prompt[]> {
+  async #sitePrompts(agent: ForwardedMcpServer, site: string | undefined): Promise<Prompt[]> {
     const client = await agent.siteClient(site, { signIn: false });
     if (!(await client.serverCapabilities()).prompts) return [];
     const listed: Prompt[] = [];

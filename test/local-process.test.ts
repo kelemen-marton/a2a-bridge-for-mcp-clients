@@ -302,7 +302,7 @@ describe('local servers: a real process', () => {
       agents: { files: { mcpMode: 'plain', mcpTools: { command: process.execPath, args: [FIXTURE] }, instances: { inbox: { args: ['inbox'] } } } },
       environments: { work: 'files:inbox' },
     });
-    const profile = activate(profiles, { PTC_ENV: 'work' }).profiles.agents.get('files')!;
+    const profile = activate(profiles, { PTC_ENV: 'work' }).profiles.integrations.get('files')!;
     const bridge = await connect(profile, loadConfig({}));
     assert.equal(await bridge.identify(), undefined);
     await assert.rejects(bridge.client.sendMessage({ role: 'user', parts: [] } as never), /is a local MCP server/);

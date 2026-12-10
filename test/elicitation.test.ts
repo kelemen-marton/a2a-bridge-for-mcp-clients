@@ -21,7 +21,7 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 import { loadConfig, type Config } from '../src/config.ts';
 import { MAX_RELAYED_MESSAGE_CHARS, serial, siteCapabilities, siteRelay, type CallExtra } from '../src/plain.ts';
-import { parseProfiles, type AgentProfile } from '../src/profiles.ts';
+import { parseProfiles, type Integration } from '../src/profiles.ts';
 import { createServer } from '../src/server.ts';
 import { startRelayServer, type RelayServer } from './fixtures/relay-mcp-server.ts';
 
@@ -30,8 +30,8 @@ before(() => {
 });
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const profile = (relay?: Record<string, unknown>): AgentProfile =>
-  parseProfiles({ agents: { mon: { url: 'https://mon.example.com/mcp', mcpMode: 'plain', auth: { type: 'none' }, ...(relay ? { relay } : {}) } } }).agents.get('mon')!;
+const profile = (relay?: Record<string, unknown>): Integration =>
+  parseProfiles({ agents: { mon: { url: 'https://mon.example.com/mcp', mcpMode: 'plain', auth: { type: 'none' }, ...(relay ? { relay } : {}) } } }).integrations.get('mon')!;
 
 describe('what sites are told the bridge supports', () => {
   it('mirrors the client’s elicitation modes', () => {

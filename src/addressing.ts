@@ -14,11 +14,11 @@
 import type { Routing } from './a2a.ts';
 import { declaredExtensions, isV1, tenantEndpoint, type AgentCard, type Endpoint } from './card.ts';
 import { sameOrigin } from './http.ts';
-import { rawMetadata, type AgentProfile, type Profiles, type Target } from './profiles.ts';
+import { rawMetadata, type Integration, type Profiles, type Target } from './profiles.ts';
 
 export interface Addressed {
   /** The agent that receives the message (a target's `agent` route already applied). */
-  profile: AgentProfile;
+  profile: Integration;
   target?: Target;
   /** The text to send: the alias is removed unless the target keeps it. */
   text: string;
@@ -39,14 +39,14 @@ export function leadingAlias(text: string): { alias: string; rest: string } | un
 }
 
 function findTarget(profiles: Profiles, agent: string | undefined, matches: (t: Target) => boolean) {
-  const candidates = agent ? [profiles.agents.get(agent)].filter((p) => p !== undefined) : [...profiles.agents.values()];
+  const candidates = agent ? [profiles.integrations.get(agent)].filter((p) => p !== undefined) : [...profiles.integrations.values()];
   return candidates.flatMap((profile) => profile.targets.filter(matches).map((target) => ({ profile, target })));
 }
 
 /** Follows a target's `agent` route to the profile that actually receives the message. */
-function receiver(profiles: Profiles, owner: AgentProfile, target: Target): AgentProfile {
+function receiver(profiles: Profiles, owner: Integration, target: Target): Integration {
   if (!target.agent) return owner;
-  const routed = profiles.agents.get(target.agent);
+  const routed = profiles.integrations.get(target.agent);
   if (!routed) throw new Error(`Target "${target.name}" routes to unknown agent "${target.agent}"`);
   return routed;
 }
@@ -64,7 +64,7 @@ export function resolveAddressing(
   message: string,
   { agent, targetName }: { agent?: string; targetName?: string } = {},
 ): Addressed {
-  const fallback = profiles.agents.get(agent ?? profiles.defaultAgent);
+  const fallback = profiles.integrations.get(agent ?? profiles.defaultAgent);
   if (!fallback) throw new Error(`Unknown agent "${agent}"`);
   const chosen = chooseTarget(profiles, message, { agent, targetName });
   const owner = chosen?.owner ?? fallback;
@@ -88,10 +88,10 @@ export function resolveAddressing(
 }
 
 /** The configured target named `name` whose messages are received by `profile` (its own, or one routed to it). */
-export function targetFor(profiles: Profiles, profile: AgentProfile, name: string): Target | undefined {
+export function targetFor(profiles: Profiles, profile: Integration, name: string): Target | undefined {
   const own = profile.targets.find((t) => t.name === name && !t.agent);
   if (own) return own;
-  for (const owner of profiles.agents.values()) {
+  for (const owner of profiles.integrations.values()) {
     const routed = owner.targets.find((t) => t.name === name && t.agent === profile.name);
     if (routed) return routed;
   }
@@ -103,7 +103,7 @@ function chooseTarget(
   profiles: Profiles,
   message: string,
   { agent, targetName }: { agent?: string; targetName?: string },
-): { owner: AgentProfile; target: Target; text: string } | undefined {
+): { owner: Integration; target: Target; text: string } | undefined {
   if (targetName) {
     const found = findTarget(profiles, agent, (t) => t.name === targetName);
     if (found.length === 0) throw new Error(`Unknown target "${targetName}"${agent ? ` for agent "${agent}"` : ''}`);

@@ -116,7 +116,7 @@ export interface ProfileChange {
 }
 
 /** `integrations add <name> … -- <command> [args…]`: a local server with its command and shared parameters. */
-export function addLocalAgent(raw: Json, agent: string, o: LocalOptions): ProfileChange {
+export function addLocalIntegration(raw: Json, agent: string, o: LocalOptions): ProfileChange {
   const [command, ...args] = o.rest;
   if (!command) throw new Error(`Give the command after --.\n${usage.agents}`);
   const key = integrationsKey(raw);

@@ -27,13 +27,13 @@ const withInstances = (environments: Record<string, unknown> = {}, extra: Record
     environments,
   });
 
-const run = (profiles: Profiles, agent: string): LocalRun | undefined => profiles.agents.get(agent)?.localRun;
+const run = (profiles: Profiles, agent: string): LocalRun | undefined => profiles.integrations.get(agent)?.localRun;
 
 describe('local servers: profile schema', () => {
   it('accepts a local server and keeps its command, parameters and environment', () => {
     const p = parseProfiles({
       agents: { filesystem: { ...fs, mcpTools: { ...fs.mcpTools, env: { LOG_LEVEL: 'warn' }, secretEnv: { TOKEN: 'PTC_SECRET_FS' }, cwd: '~/work' } } },
-    }).agents.get('filesystem')!;
+    }).integrations.get('filesystem')!;
     assert.deepEqual(p.local, { command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem'], env: { LOG_LEVEL: 'warn' }, secretEnv: { TOKEN: 'PTC_SECRET_FS' }, cwd: '~/work' });
     assert.equal(p.mcpTools, undefined);
     assert.equal(p.mcpMode, 'plain');
@@ -79,11 +79,11 @@ describe('local servers: profile schema', () => {
     const p = parseProfiles({
       agents: { filesystem: { ...fs, mcpTools: { command: 'npx', args: ['~/Documents', '${workspaceFolder}'], env: { ROOT: '${CLAUDE_PROJECT_DIR:-/tmp}' }, cwd: '${workspaceFolder}' } } },
     });
-    assert.equal(p.agents.get('filesystem')!.local!.cwd, '${workspaceFolder}');
+    assert.equal(p.integrations.get('filesystem')!.local!.cwd, '${workspaceFolder}');
   });
 
   it('allows roots on a local server', () => {
-    const p = parseProfiles({ agents: { filesystem: { ...fs, relay: { roots: true } } } }).agents.get('filesystem')!;
+    const p = parseProfiles({ agents: { filesystem: { ...fs, relay: { roots: true } } } }).integrations.get('filesystem')!;
     assert.deepEqual(p.relay, { roots: true });
   });
 
@@ -100,7 +100,7 @@ describe('local servers: profile schema', () => {
   });
 
   it('refuses sites added by the user for a local server', () => {
-    assert.match(userSitesRefused(withInstances().agents.get('filesystem')!)!, /is a local server/);
+    assert.match(userSitesRefused(withInstances().integrations.get('filesystem')!)!, /is a local server/);
   });
 });
 
@@ -125,12 +125,12 @@ describe('local servers: environments', () => {
       secretEnv: {},
       source: 'agent',
     });
-    assert.equal(a.profiles.agents.get('mon')!.localRun, undefined);
+    assert.equal(a.profiles.integrations.get('mon')!.localRun, undefined);
   });
 
   it('runs a named instance an environment selects, adding its parameters', () => {
     const a = activate(withInstances({ work: 'filesystem:inbox, mon' }), { PTC_ENV: 'work' });
-    assert.deepEqual([...a.profiles.agents.keys()], ['filesystem', 'mon']);
+    assert.deepEqual([...a.profiles.integrations.keys()], ['filesystem', 'mon']);
     assert.deepEqual(run(a.profiles, 'filesystem'), {
       command: 'npx',
       args: ['-y', '@modelcontextprotocol/server-filesystem', '/Users/me/Downloads'],
@@ -164,13 +164,13 @@ describe('local servers: environments', () => {
   });
 
   it('selects local servers by tag and leaves them out with !agent', () => {
-    assert.deepEqual([...activate(withInstances({ t: 'tag:tools' }), { PTC_ENV: 't' }).profiles.agents.keys()], ['thinking']);
-    assert.deepEqual([...activate(withInstances({ t: 'tag:tools, mon, !thinking' }), { PTC_ENV: 't' }).profiles.agents.keys()], ['mon']);
+    assert.deepEqual([...activate(withInstances({ t: 'tag:tools' }), { PTC_ENV: 't' }).profiles.integrations.keys()], ['thinking']);
+    assert.deepEqual([...activate(withInstances({ t: 'tag:tools, mon, !thinking' }), { PTC_ENV: 't' }).profiles.integrations.keys()], ['mon']);
   });
 
   it('warns about an unknown instance, as about any selector that matches nothing', () => {
     const a = activate(withInstances({ work: 'filesystem:nope, mon' }), { PTC_ENV: 'work' });
-    assert.deepEqual([...a.profiles.agents.keys()], ['mon']);
+    assert.deepEqual([...a.profiles.integrations.keys()], ['mon']);
     assert.match(a.warnings[0]!, /"filesystem:nope" matches no instance of filesystem \(it has: inbox, pinned\)/);
   });
 
@@ -184,7 +184,7 @@ describe('local servers: environments', () => {
       const p = withInstances(environments);
       assert.throws(() => checkEnvironments(p, 'agents.json'), new RegExp(`Invalid agents.json: environment work: .*${error.source}`));
       const a = activate(p, { PTC_ENV: 'work' });
-      assert.equal(a.profiles.agents.size, 0);
+      assert.equal(a.profiles.integrations.size, 0);
       assert.match(a.disabled!, error);
     });
   }
@@ -349,12 +349,12 @@ describe('local servers: which profile files may start programs', () => {
   it('leaves out the local servers of a refused file, with the reason, and keeps the others', async () => {
     const p = withInstances({ forge: { select: 'filesystem, mon', instances: { filesystem: { args: ['/x'] } } } });
     const checked = await checkLocalServers(p, file, deps({ ...mine, [file]: { uid: me, mode: 0o100666 } }));
-    assert.deepEqual([...checked.agents.keys()], ['mon']);
+    assert.deepEqual([...checked.integrations.keys()], ['mon']);
     assert.deepEqual(checked.environmentInstances, { forge: {} });
     assert.match(checked.localServersSkipped!, /^the local servers filesystem, thinking are left out: other users can change the profile file/);
     // The environment still loads what is left; its selector for the local server matches nothing.
     const a = activate(checked, { PTC_ENV: 'forge' });
-    assert.deepEqual([...a.profiles.agents.keys()], ['mon']);
+    assert.deepEqual([...a.profiles.integrations.keys()], ['mon']);
     assert.equal(a.disabled, undefined);
   });
 
@@ -371,10 +371,10 @@ describe('local servers: roots', () => {
       agents: { opted: { ...fs, relay: { roots: true } }, plainfs: fs, mon: remote },
     });
     const client = { roots: { listChanged: true } };
-    assert.deepEqual(siteCapabilities(client, p.agents.get('opted')!), { roots: { listChanged: true } });
-    assert.deepEqual(siteCapabilities({}, p.agents.get('opted')!), {});
-    assert.deepEqual(siteCapabilities(client, p.agents.get('plainfs')!), {});
-    assert.deepEqual(siteCapabilities(client, p.agents.get('mon')!), {});
+    assert.deepEqual(siteCapabilities(client, p.integrations.get('opted')!), { roots: { listChanged: true } });
+    assert.deepEqual(siteCapabilities({}, p.integrations.get('opted')!), {});
+    assert.deepEqual(siteCapabilities(client, p.integrations.get('plainfs')!), {});
+    assert.deepEqual(siteCapabilities(client, p.integrations.get('mon')!), {});
   });
 });
 

@@ -458,7 +458,7 @@ type EnvironmentInput = z.infer<typeof EnvironmentSchema>;
 /** At most this many environments in one `extends` chain. */
 const MAX_EXTENDS_DEPTH = 10;
 
-export const AGENT_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+export const INTEGRATION_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
 /** Environment names, as `PTC_ENV` gives them. */
 export const ENVIRONMENT_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
@@ -468,7 +468,7 @@ export const ALL_ENVIRONMENT = 'all';
 
 const FileSchema = z
   .object({
-    default: z.string().regex(AGENT_NAME).optional(),
+    default: z.string().regex(INTEGRATION_NAME).optional(),
     agents: z.record(z.string(), ProfileSchema),
     /** Named lists of selectors: which agents and sites to load (see activation.ts). */
     environments: z.record(z.string(), EnvironmentSchema).optional(),
@@ -522,7 +522,7 @@ export interface NamedSite {
 }
 export type OAuthConfig = z.infer<typeof OAuthAuth>;
 
-export interface AgentProfile {
+export interface Integration {
   name: string;
   description?: string;
   /** Set when the bridge finds the card and transport itself (see discovery.ts). */
@@ -580,7 +580,7 @@ export interface AgentProfile {
 
 export interface Profiles {
   defaultAgent: string;
-  agents: Map<string, AgentProfile>;
+  integrations: Map<string, Integration>;
   /** Named selector lists from the profile file. */
   environments?: Record<string, string>;
   /** Per environment and local agent: the environment's own instance (the object form of an environment). */
@@ -612,7 +612,7 @@ export const PRESETS: Record<'rovo', ProfileInput> = {
 };
 
 /** Applies a preset under the profile's own values. */
-export function resolveProfile(name: string, input: ProfileInput): AgentProfile {
+export function resolveProfile(name: string, input: ProfileInput): Integration {
   const preset = input.preset ? PRESETS[input.preset] : {};
   const merged: ProfileInput = {
     ...preset,
@@ -720,7 +720,7 @@ export function resolveProfile(name: string, input: ProfileInput): AgentProfile 
     ...(merged.userSites !== undefined ? { userSites: merged.userSites } : {}),
     ...(merged.siteIdentity ? { siteIdentity: merged.siteIdentity } : {}),
     targets: Object.entries(merged.targets ?? {}).map(([targetName, t]) => {
-      if (!AGENT_NAME.test(targetName)) {
+      if (!INTEGRATION_NAME.test(targetName)) {
         throw new Error(`Agent "${name}": target names must be lowercase letters, digits, - and _ (got "${targetName}")`);
       }
       return {
@@ -785,7 +785,7 @@ function namedSites(name: string, merged: ProfileInput, plain: boolean): Map<str
 }
 
 /** Why an agent takes no sites from the user, or undefined when it does. */
-export function userSitesRefused(profile: AgentProfile): string | undefined {
+export function userSitesRefused(profile: Integration): string | undefined {
   if (profile.mcpMode !== 'plain') return `agent ${profile.name} is not in plain MCP mode`;
   if (profile.local) return `agent ${profile.name} is a local server; its instances are set in the profile file`;
   if (!profile.namedSites) return `agent ${profile.name} has no named sites (its sites, if any, are hostnames)`;
@@ -797,7 +797,7 @@ export function userSitesRefused(profile: AgentProfile): string | undefined {
  * A site the user adds to `profile`, checked like a profile's named sites: the label and
  * aliases must be free among all its sites (the profile's included, active or not).
  */
-export function newUserSite(profile: AgentProfile, label: string, input: unknown): NamedSite {
+export function newUserSite(profile: Integration, label: string, input: unknown): NamedSite {
   const refused = userSitesRefused(profile);
   if (refused) throw new Error(`Can't add a site: ${refused}`);
   if (!SITE_LABEL.test(label)) throw new Error(`Site label "${label.slice(0, 40)}" must be 1-32 lowercase letters, digits and -, starting with a letter or digit`);
@@ -841,7 +841,7 @@ export function newUserSite(profile: AgentProfile, label: string, input: unknown
  * when it takes none. Header secrets and OAuth set up in the profile (a client, endpoints or a resource)
  * are the agent's; OAuth by discovery and dynamic registration is a new sign-in for each server.
  */
-export function inheritedCredential(profile: Pick<AgentProfile, 'auth'>): string | undefined {
+export function inheritedCredential(profile: Pick<Integration, 'auth'>): string | undefined {
   const { auth } = profile;
   if (auth.type === 'header') return `the agent's secret header ${auth.name}`;
   if (auth.type === 'oauth' && (auth.clientId || auth.authorizationEndpoint || auth.tokenEndpoint || auth.issuer || auth.resource)) {
@@ -851,7 +851,7 @@ export function inheritedCredential(profile: Pick<AgentProfile, 'auth'>): string
 }
 
 /** Origins the profile itself names for the agent: its URLs, its own named sites (not added ones) and allowedOrigins. */
-export function trustedOrigins(profile: AgentProfile): string[] {
+export function trustedOrigins(profile: Integration): string[] {
   const urls = [profile.url, profile.cardUrl, profile.endpoint?.url, profile.mcpTools?.url];
   for (const site of profile.namedSites?.values() ?? []) if (!site.userAdded) urls.push(site.url);
   const origins = new Set<string>(profile.allowedOrigins ?? []);
@@ -872,7 +872,7 @@ export function trustedOrigins(profile: AgentProfile): string[] {
  * The site `input` names, for an agent: a label or alias (case-insensitive) of a named site,
  * else a hostname as the agent's site identity hook normalises it.
  */
-export function findSite(profile: Pick<AgentProfile, 'sites' | 'namedSites' | 'siteIdentity'>, input: string): string | undefined {
+export function findSite(profile: Pick<Integration, 'sites' | 'namedSites' | 'siteIdentity'>, input: string): string | undefined {
   if (profile.namedSites) {
     const key = input.trim().toLowerCase();
     for (const site of profile.namedSites.values()) if (site.label === key || site.aliases.includes(key)) return profile.sites.includes(site.label) ? site.label : undefined;
@@ -882,12 +882,12 @@ export function findSite(profile: Pick<AgentProfile, 'sites' | 'namedSites' | 's
 }
 
 /** The auth settings for one site: the site's own, else the agent's. */
-export function authFor(profile: AgentProfile, site: string | undefined): AuthConfig {
+export function authFor(profile: Integration, site: string | undefined): AuthConfig {
   return (site && profile.namedSites?.get(site)?.auth) || profile.auth;
 }
 
 /** One line per site, for tool descriptions and instructions: `prod-eu: Production, EU (aliases: eu; tags: prod, eu)`. */
-export function describeSiteFacets(profile: AgentProfile, site: string): string {
+export function describeSiteFacets(profile: Integration, site: string): string {
   const named = profile.namedSites?.get(site);
   if (!named) return site;
   const facets = [named.aliases.length ? `aliases: ${named.aliases.join(', ')}` : '', named.tags.length ? `tags: ${named.tags.join(', ')}` : ''].filter(Boolean);
@@ -927,7 +927,7 @@ function normaliseSiteKeys(
  * through `target`, answered by `site`. Later entries win: the agent's metadata, its per-site
  * metadata, the target's metadata, the target's per-site metadata.
  */
-export function rawMetadata(profile: AgentProfile, target: Target | undefined, site: string | undefined): Record<string, unknown> {
+export function rawMetadata(profile: Integration, target: Target | undefined, site: string | undefined): Record<string, unknown> {
   const forSite = (bySite: Record<string, Record<string, unknown>> | undefined) =>
     site && bySite && Object.hasOwn(bySite, site) ? bySite[site] : undefined;
   return { ...profile.metadata, ...forSite(profile.siteMetadata), ...target?.metadata, ...forSite(target?.siteMetadata) };
@@ -971,11 +971,11 @@ export function parseProfiles(raw: unknown, source = 'profiles'): Profiles {
     const issues = formatIssues(parsed.error).replace(/^( {2})agents(\.|:)/gm, `$1${key}$2`);
     throw new Error(`Invalid ${source}:\n${issues}`);
   }
-  const badNames = Object.keys(parsed.data.agents).filter((n) => !AGENT_NAME.test(n));
+  const badNames = Object.keys(parsed.data.agents).filter((n) => !INTEGRATION_NAME.test(n));
   if (badNames.length) {
     throw new Error(`Invalid ${source}: integration names must be lowercase letters, digits, - and _ (got ${badNames.join(', ')})`);
   }
-  const agents = new Map<string, AgentProfile>();
+  const agents = new Map<string, Integration>();
   for (const [name, input] of Object.entries(parsed.data.agents)) agents.set(name, resolveProfile(name, input));
   if (agents.size === 0) throw new Error(`Invalid ${source}: no integrations defined`);
 
@@ -1006,7 +1006,7 @@ export function parseProfiles(raw: unknown, source = 'profiles'): Profiles {
   // Per-site metadata must name a site the receiving agent signs in to (when it lists sites),
   // and every merge must stay within the metadata size limit.
   for (const profile of agents.values()) {
-    const checkSites = (owner: string, receiver: AgentProfile, bySite: Record<string, unknown> | undefined) => {
+    const checkSites = (owner: string, receiver: Integration, bySite: Record<string, unknown> | undefined) => {
       for (const site of Object.keys(bySite ?? {})) {
         if (receiver.sites.length && !receiver.sites.includes(site)) {
           throw new Error(`Invalid ${source}: ${owner} has siteMetadata for ${site}, which is not one of agent ${receiver.name}'s sites`);
@@ -1014,7 +1014,7 @@ export function parseProfiles(raw: unknown, source = 'profiles'): Profiles {
       }
     };
     checkSites(`agent ${profile.name}`, profile, profile.siteMetadata);
-    const routes: { owner: string; receiver: AgentProfile; target?: Target }[] = [{ owner: `agent ${profile.name}`, receiver: profile }];
+    const routes: { owner: string; receiver: Integration; target?: Target }[] = [{ owner: `agent ${profile.name}`, receiver: profile }];
     for (const target of profile.targets) {
       const receiver = target.agent ? agents.get(target.agent)! : profile;
       checkSites(`target ${profile.name}/${target.name}`, receiver, target.siteMetadata);
@@ -1100,7 +1100,7 @@ export function parseProfiles(raw: unknown, source = 'profiles'): Profiles {
   const { terminalClients, logPayloads } = parsed.data;
   return {
     defaultAgent,
-    agents,
+    integrations: agents,
     ...(environments ? { environments } : {}),
     ...(environmentInstances ? { environmentInstances } : {}),
     ...(environmentDescriptions ? { environmentDescriptions } : {}),
@@ -1155,17 +1155,17 @@ export const realOwnership = (): OwnershipDeps => ({
  * in `localServersSkipped`. Environments keep naming them: their selectors then match nothing.
  */
 export async function checkLocalServers(profiles: Profiles, file: string, deps: OwnershipDeps = realOwnership(), opened?: Stats): Promise<Profiles> {
-  const local = [...profiles.agents.values()].filter((p) => p.local).map((p) => p.name);
+  const local = [...profiles.integrations.values()].filter((p) => p.local).map((p) => p.name);
   if (!local.length) return profiles;
   const refused = await localServersRefused(file, deps, opened);
   if (!refused) return profiles;
-  const agents = new Map([...profiles.agents].filter(([, p]) => !p.local));
+  const agents = new Map([...profiles.integrations].filter(([, p]) => !p.local));
   const environmentInstances = Object.fromEntries(
     Object.entries(profiles.environmentInstances ?? {}).map(([env, byAgent]) => [env, Object.fromEntries(Object.entries(byAgent).filter(([agent]) => agents.has(agent)))]),
   );
   return {
     ...profiles,
-    agents,
+    integrations: agents,
     environmentInstances,
     localServersSkipped: `the local servers ${local.join(', ')} are left out: ${refused}`,
   };

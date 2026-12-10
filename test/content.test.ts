@@ -194,7 +194,7 @@ describe('structured content and output schemas', () => {
     const exposedFor = (extra: Record<string, unknown>, sites?: Record<string, unknown>) => {
       const profile = parseProfiles({
         agents: { mon: { mcpMode: 'plain', auth: { type: 'none' }, ...(sites ? { sites } : { url: 'https://mon.example.com/mcp' }), ...extra } },
-      }).agents.get('mon')!;
+      }).integrations.get('mon')!;
       const lists = sites ? Object.keys(sites).map((site) => ({ site, tools: [tool] })) : [{ tools: [tool] }];
       return forwardsOutputSchema(profile, planTools(profile, lists).tools[0]!);
     };
@@ -240,7 +240,7 @@ describe('content in a fan-out', () => {
 });
 
 describe('profile: forwardedContent', () => {
-  const parse = (agent: Record<string, unknown>) => parseProfiles({ agents: { mon: { auth: { type: 'none' }, url: 'https://mon.example.com/mcp', ...agent } } }).agents.get('mon')!;
+  const parse = (agent: Record<string, unknown>) => parseProfiles({ agents: { mon: { auth: { type: 'none' }, url: 'https://mon.example.com/mcp', ...agent } } }).integrations.get('mon')!;
 
   it('adds MIME types in plain mode', () => {
     assert.deepEqual(parse({ mcpMode: 'plain', forwardedContent: { mimeTypes: ['image/avif'] } }).forwardedContent, { mimeTypes: ['image/avif'] });

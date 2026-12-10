@@ -49,7 +49,7 @@ const profileWith = (extra: object = {}) =>
         ...extra,
       },
     },
-  }).agents.get('app')!;
+  }).integrations.get('app')!;
 
 describe('agent card fallback chain', () => {
   it('reads the card next to the endpoint with credentials, without redirects, then the extended card it advertises', async () => {

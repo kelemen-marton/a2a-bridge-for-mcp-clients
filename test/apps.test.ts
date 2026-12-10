@@ -65,14 +65,14 @@ describe('MCP Apps: the parts', () => {
 
   it('accepts relay.apps "always", "if-declared" and "never", nothing else', () => {
     const profile = (apps: unknown) => ({ agents: { a: { mcpTools: { url: 'https://example.com/mcp' }, mcpMode: 'plain', auth: { type: 'none' }, relay: { apps } } } });
-    assert.equal(parseProfiles(profile('always')).agents.get('a')?.relay?.apps, 'always');
-    assert.equal(parseProfiles(profile('if-declared')).agents.get('a')?.relay?.apps, 'if-declared');
-    assert.equal(parseProfiles(profile('never')).agents.get('a')?.relay?.apps, 'never');
+    assert.equal(parseProfiles(profile('always')).integrations.get('a')?.relay?.apps, 'always');
+    assert.equal(parseProfiles(profile('if-declared')).integrations.get('a')?.relay?.apps, 'if-declared');
+    assert.equal(parseProfiles(profile('never')).integrations.get('a')?.relay?.apps, 'never');
     for (const wrong of [true, false, 'sometimes']) assert.throws(() => parseProfiles(profile(wrong)), String(wrong));
   });
 
   it('forwards views where declared unless the profile or the user says otherwise', () => {
-    const plain = (relay?: unknown) => parseProfiles({ agents: { a: { mcpTools: { url: 'https://example.com/mcp' }, mcpMode: 'plain', auth: { type: 'none' }, ...(relay ? { relay } : {}) } } }).agents.get('a')!;
+    const plain = (relay?: unknown) => parseProfiles({ agents: { a: { mcpTools: { url: 'https://example.com/mcp' }, mcpMode: 'plain', auth: { type: 'none' }, ...(relay ? { relay } : {}) } } }).integrations.get('a')!;
     assert.equal(forwardsApps(plain()), true);
     assert.equal(forwardsApps(plain({ apps: 'never' })), false);
     assert.equal(appsSetting(plain()), 'if-declared');
@@ -101,7 +101,7 @@ describe('MCP Apps: the parts', () => {
   });
 
   it('leaves view-only tools out unless views are forwarded', () => {
-    const profile = parseProfiles({ agents: { mon: { url: 'https://mon.example.com/mcp', mcpMode: 'plain', auth: { type: 'none' }, } } }).agents.get('mon')!;
+    const profile = parseProfiles({ agents: { mon: { url: 'https://mon.example.com/mcp', mcpMode: 'plain', auth: { type: 'none' }, } } }).integrations.get('mon')!;
     const tools: Tool[] = [
       { name: 'shown', inputSchema: { type: 'object' } },
       { name: 'view-only', inputSchema: { type: 'object' }, _meta: { ui: { visibility: ['app'] } } },
@@ -124,7 +124,7 @@ describe('MCP Apps: the parts', () => {
           mon: { mcpTools: { url: 'https://mcp.example.com/mcp' }, mcpMode: 'plain', auth: { type: 'none' }, sites: { eu: { url: 'https://mcp.example.com/eu' }, us: { url: 'https://us.example.com/mcp' } } },
           ...extra,
         },
-      }).agents;
+      }).integrations;
     const all = agents();
     assert.equal(viewsHeldBack(all.get('mon')!, all.values()), undefined, 'sites from the profile');
     const sharing = agents({ docs: { mcpTools: { url: 'https://docs.example.com/mcp' }, mcpMode: 'plain', auth: { type: 'none' }, relay: { resources: true } } });

@@ -16,10 +16,10 @@ import {
 
 describe('profiles', () => {
   it('defaults to the Rovo preset alone', () => {
-    const { defaultAgent, agents } = defaultProfiles();
+    const { defaultAgent, integrations } = defaultProfiles();
     assert.equal(defaultAgent, 'rovo');
-    assert.deepEqual([...agents.keys()], ['rovo']);
-    const rovo = agents.get('rovo')!;
+    assert.deepEqual([...integrations.keys()], ['rovo']);
+    const rovo = integrations.get('rovo')!;
     assert.equal(rovo.cardUrl, ROVO_CARD_URL);
     assert.deepEqual(rovo.auth, { type: 'oauth', authorizeParams: { prompt: 'consent' } });
     assert.equal(rovo.quirks.streamDeltasWithoutAppend, true);
@@ -55,9 +55,9 @@ describe('profiles', () => {
       },
     });
     assert.equal(profiles.defaultAgent, 'helper');
-    assert.deepEqual([...profiles.agents.keys()], ['rovo', 'helper', 'forge']);
-    assert.equal(profiles.agents.get('helper')!.quirks.streamDeltasWithoutAppend, undefined);
-    assert.equal(profiles.agents.get('forge')!.auth.type, 'oauth');
+    assert.deepEqual([...profiles.integrations.keys()], ['rovo', 'helper', 'forge']);
+    assert.equal(profiles.integrations.get('helper')!.quirks.streamDeltasWithoutAppend, undefined);
+    assert.equal(profiles.integrations.get('forge')!.auth.type, 'oauth');
   });
 
   const invalid: Array<[string, unknown, RegExp]> = [
@@ -82,7 +82,7 @@ describe('profiles', () => {
   ];
 
   it('takes one url to find the agent from', () => {
-    const profile = parseProfiles({ agents: { auto: { url: 'https://mcp.example.com/apps/abc', streaming: true } } }).agents.get('auto')!;
+    const profile = parseProfiles({ agents: { auto: { url: 'https://mcp.example.com/apps/abc', streaming: true } } }).integrations.get('auto')!;
     assert.equal(profile.url, 'https://mcp.example.com/apps/abc');
     assert.equal(profile.cardUrl, undefined);
     assert.equal(profile.auth.type, 'oauth');
@@ -94,7 +94,7 @@ describe('profiles', () => {
   it('loads from a file, falling back to Rovo when it is missing', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'a2a-profiles-'));
     try {
-      assert.deepEqual([...(await loadProfiles(join(dir, 'missing.json'))).agents.keys()], ['rovo']);
+      assert.deepEqual([...(await loadProfiles(join(dir, 'missing.json'))).integrations.keys()], ['rovo']);
       const file = join(dir, 'agents.json');
       await writeFile(file, JSON.stringify({ agents: { helper: { cardUrl: 'https://helper.example/card' } } }));
       assert.equal((await loadProfiles(file)).defaultAgent, 'helper');
@@ -131,7 +131,7 @@ describe('quirk resolution', () => {
 
 describe('site identity', () => {
   it('is set by the Rovo preset and nowhere else by default', () => {
-    assert.equal(defaultProfiles().agents.get('rovo')!.siteIdentity, 'atlassian');
+    assert.equal(defaultProfiles().integrations.get('rovo')!.siteIdentity, 'atlassian');
     assert.equal(resolveProfile('helper', { cardUrl: 'https://helper.example/card' }).siteIdentity, undefined);
   });
 

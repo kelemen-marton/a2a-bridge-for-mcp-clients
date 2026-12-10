@@ -79,7 +79,7 @@ async function connected(environment: string): Promise<Client> {
   await Promise.all([createServer(config, active).connect(serverTransport), client.connect(clientTransport)]);
   open.add(client);
   client.onclose = () => open.delete(client);
-  const wanted = [...active.agents.keys()].map((a) => `${a}__echo`);
+  const wanted = [...active.integrations.keys()].map((a) => `${a}__echo`);
   for (let i = 0; i < 100; i++) {
     const names = (await client.listTools()).tools.map((t) => t.name);
     if (wanted.every((w) => names.includes(w))) return client;

@@ -42,7 +42,7 @@ describe('card chain failures', () => {
     }) as typeof fetch;
     const profile = parseProfiles({
       agents: { app: { endpoint: { url: 'https://api.example/a2a', version: '1.0' }, auth: { type: 'header', name: 'X-Key', valueEnv: 'A2A_BRIDGE_SECRET_K' } } },
-    }).agents.get('app')!;
+    }).integrations.get('app')!;
     const bridge = await connect(profile, loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: '/nonexistent' }), fetchFn, { A2A_BRIDGE_SECRET_K: 'k' });
     await assert.rejects(bridge.resolved(), /certificate has expired/);
     await assert.rejects(bridge.resolved(), /certificate has expired/);

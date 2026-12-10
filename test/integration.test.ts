@@ -626,7 +626,7 @@ describe('card refresh', () => {
     assert.equal(agent.cardFetches() - start, 2, 'fetched again after the TTL, in the background');
 
     // A card that now names another endpoint origin is not adopted mid-session.
-    const profile = fresh.agents.get('cached')!;
+    const profile = fresh.integrations.get('cached')!;
     profile.endpoint = { url: agent.openUrl.replace('127.0.0.1', 'localhost'), version: '1.0' };
     clock = 2_002;
     assert.match((await call('ask_agent', { message: 'four' }, c)).answer ?? '', /Echo: four/);

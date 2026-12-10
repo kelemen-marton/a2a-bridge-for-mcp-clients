@@ -104,7 +104,7 @@ describe('target validation', () => {
 
   it('defaults aliases to /name and @name', () => {
     const p = parseProfiles(agent({ 'my-awesome-agent': { metadata: { agentId: 'X' } } }));
-    assert.deepEqual(p.agents.get('a')!.targets[0]!.aliases, ['/my-awesome-agent', '@my-awesome-agent']);
+    assert.deepEqual(p.integrations.get('a')!.targets[0]!.aliases, ['/my-awesome-agent', '@my-awesome-agent']);
   });
 
   const invalid: Array<[string, unknown, RegExp]> = [

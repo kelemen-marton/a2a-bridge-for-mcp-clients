@@ -6,10 +6,10 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { activate, describeActivation, select } from '../src/activation.ts';
 import { exposedSchema, SITE_ARG, type Exposed } from '../src/plain.ts';
-import { authFor, describeSiteFacets, findSite, parseProfiles, type AgentProfile } from '../src/profiles.ts';
+import { authFor, describeSiteFacets, findSite, parseProfiles, type Integration } from '../src/profiles.ts';
 
 const named = (sites: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
-  parseProfiles({ agents: { mon: { mcpMode: 'plain', auth: { type: 'none' }, sites, ...extra } } }).agents.get('mon')!;
+  parseProfiles({ agents: { mon: { mcpMode: 'plain', auth: { type: 'none' }, sites, ...extra } } }).integrations.get('mon')!;
 
 const three = {
   stage: { url: 'https://stage.example.com/mcp', description: 'Staging', aliases: ['staging', 'Test'], tags: ['stage'] },
@@ -33,7 +33,7 @@ describe('router: named sites', () => {
     assert.throws(() => named({ a: { url: 'https://a.example.com/mcp' }, b: {} }), /site b has no url, and the agent has no MCP server/);
     const withServer = parseProfiles({
       agents: { mon: { mcpMode: 'plain', auth: { type: 'none' }, mcpTools: { url: 'https://shared.example.com/mcp' }, sites: { a: {}, b: { url: 'https://b.example.com/mcp' } } } },
-    }).agents.get('mon')!;
+    }).integrations.get('mon')!;
     assert.deepEqual(withServer.sites, ['a', 'b']);
   });
 
@@ -80,7 +80,7 @@ describe('router: named sites', () => {
   it('keeps hostname sites as they were, with defaultSite and tags', () => {
     const p = parseProfiles({
       agents: { kb: { mcpMode: 'plain', mcpTools: { url: 'https://{site}/mcp' }, auth: { type: 'none' }, sites: ['a.example.com', 'b.example.com'], defaultSite: 'B.example.com' } },
-    }).agents.get('kb')!;
+    }).integrations.get('kb')!;
     assert.equal(p.namedSites, undefined);
     assert.equal(p.defaultSite, 'b.example.com');
     assert.equal(findSite(p, 'https://a.example.com/x'), 'a.example.com');
@@ -114,7 +114,7 @@ describe('router: activation', () => {
       ...(environments ? { environments } : {}),
     });
   const loaded = (a: ReturnType<typeof activate>) =>
-    Object.fromEntries([...a.profiles.agents.values()].map((p: AgentProfile) => [p.name, p.sites.length ? p.sites.join(',') : 'all']));
+    Object.fromEntries([...a.profiles.integrations.values()].map((p: Integration) => [p.name, p.sites.length ? p.sites.join(',') : 'all']));
 
   it('loads everything when nothing is set and the profile has no default environment', () => {
     const all = profiles();
@@ -136,7 +136,7 @@ describe('router: activation', () => {
     const all = profiles({ default: 'rovo', payments: 'tag:prod, other' });
     const a = activate(all, { A2A_BRIDGE_ENV: 'Payments' });
     assert.deepEqual(loaded(a), { other: 'all', mon: 'prod-us,prod-eu' });
-    assert.equal(a.profiles.agents.get('mon')!.sitesFixed, true);
+    assert.equal(a.profiles.integrations.get('mon')!.sitesFixed, true);
     // rovo is inactive, so the first active A2A agent is the default.
     assert.equal(a.profiles.defaultAgent, 'other');
     assert.match(describeActivation(a, all)!, /^Environment: payments \(A2A_BRIDGE_ENV\)\. Other environments in the profile: default\./);
@@ -154,7 +154,7 @@ describe('router: activation', () => {
     }
     // Without environments, too; PTC_ENABLED=false still wins.
     assert.deepEqual(loaded(activate(profiles(), { PTC_ENV: 'all' })), { rovo: 'all', other: 'all', mon: 'stage,prod-us,prod-eu' });
-    assert.equal(activate(all, { PTC_ENABLED: 'false', PTC_ENV: 'all' }).profiles.agents.size, 0);
+    assert.equal(activate(all, { PTC_ENABLED: 'false', PTC_ENV: 'all' }).profiles.integrations.size, 0);
   });
 
   it('refuses a profile that defines an environment named all', () => {
@@ -164,10 +164,10 @@ describe('router: activation', () => {
   it('loads nothing when disabled, for an unknown environment, or an invalid switch', () => {
     const all = profiles({ default: 'rovo' });
     const off = activate(all, { A2A_BRIDGE_ENABLED: 'false', A2A_BRIDGE_ENV: 'default' });
-    assert.equal(off.profiles.agents.size, 0);
+    assert.equal(off.profiles.integrations.size, 0);
     assert.match(describeActivation(off, all)!, /loads no agents in this environment: A2A_BRIDGE_ENABLED=false/);
     const unknown = activate(all, { A2A_BRIDGE_ENV: 'paymnts' });
-    assert.equal(unknown.profiles.agents.size, 0);
+    assert.equal(unknown.profiles.integrations.size, 0);
     assert.match(unknown.disabled!, /A2A_BRIDGE_ENV=paymnts matches no environment in the profile \(it has: default\)/);
     assert.match(activate(profiles(), { A2A_BRIDGE_ENV: 'x' }).disabled!, /it defines none/);
     assert.match(activate(all, { A2A_BRIDGE_ENABLED: 'yes' }).disabled!, /A2A_BRIDGE_ENABLED is "yes", not true or false/);
@@ -195,7 +195,7 @@ describe('router: activation', () => {
 
   it('drops a default site that is not active', () => {
     const all = parseProfiles({ agents: { mon: { mcpMode: 'plain', auth: { type: 'none' }, sites: three, defaultSite: 'stage' } }, environments: { prod: 'tag:prod' } });
-    const mon = activate(all, { A2A_BRIDGE_ENV: 'prod' }).profiles.agents.get('mon')!;
+    const mon = activate(all, { A2A_BRIDGE_ENV: 'prod' }).profiles.integrations.get('mon')!;
     assert.deepEqual(mon.sites, ['prod-us', 'prod-eu']);
     assert.equal(mon.defaultSite, undefined);
   });
@@ -292,7 +292,7 @@ describe('router: fan-out', () => {
     const { McpServer } = await import('@modelcontextprotocol/sdk/server/mcp.js');
     const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
     const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
-    const { PlainAgent, SITES_ARG } = await import('../src/plain.ts');
+    const { ForwardedMcpServer, SITES_ARG } = await import('../src/plain.ts');
     const { loadConfig } = await import('../src/config.ts');
     const { mkdtemp, rm } = await import('node:fs/promises');
     const { tmpdir } = await import('node:os');
@@ -325,7 +325,7 @@ describe('router: fan-out', () => {
       },
     });
     const server = new McpServer({ name: 't', version: '0' });
-    const agent = new PlainAgent(profile, {
+    const agent = new ForwardedMcpServer(profile, {
       server,
       config: loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: dir, A2A_BRIDGE_REQUEST_TIMEOUT_MS: '300' }),
       getBridge: async (_p, site) => bridgeFor(site!) as never,
@@ -370,7 +370,7 @@ describe('router: fan-out', () => {
     const { McpServer } = await import('@modelcontextprotocol/sdk/server/mcp.js');
     const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
     const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
-    const { PlainAgent, SITES_ARG } = await import('../src/plain.ts');
+    const { ForwardedMcpServer, SITES_ARG } = await import('../src/plain.ts');
     const { SignInRequiredError } = await import('../src/oauth.ts');
     const { loadConfig } = await import('../src/config.ts');
     const { mkdtemp, rm } = await import('node:fs/promises');
@@ -406,7 +406,7 @@ describe('router: fan-out', () => {
       signedIn.add('stage');
       events.length = 0;
       const server = new McpServer({ name: 't', version: '0' });
-      const agent = new PlainAgent(profile, {
+      const agent = new ForwardedMcpServer(profile, {
         server,
         config: loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: dir }),
         getBridge: async (_p, site) => bridgeFor(site!) as never,
@@ -453,7 +453,7 @@ describe('router: sites the user adds', () => {
     assert.throws(() => newUserSite(mon, 'dev', { url: 'https://dev.example.com/mcp', auth: { type: 'none' } }), /Invalid site dev/);
     assert.throws(() => newUserSite(mon, 'dev', { url: 'https://dev.example.com/mcp', aliases: ['dev'] }), /own label as an alias/);
     assert.throws(() => newUserSite(mon, 'staging', { url: 'https://x.example.com/mcp' }), /already has "staging"/);
-    const host = parseProfiles({ agents: { kb: { mcpMode: 'plain', mcpTools: { url: 'https://kb.example.com/mcp' }, auth: { type: 'none' }, sites: ['a.example.com'] } } }).agents.get('kb')!;
+    const host = parseProfiles({ agents: { kb: { mcpMode: 'plain', mcpTools: { url: 'https://kb.example.com/mcp' }, auth: { type: 'none' }, sites: ['a.example.com'] } } }).integrations.get('kb')!;
     assert.throws(() => newUserSite(host, 'dev', { url: 'https://dev.example.com/mcp' }), /no named sites/);
     assert.throws(() => newUserSite(named(three, { userSites: false }), 'dev', { url: 'https://dev.example.com/mcp' }), /"userSites": false/);
     // Written exactly as used: nothing the URL parser drops or rewrites.
@@ -498,7 +498,7 @@ describe('router: sites the user adds', () => {
       assert.equal(notes.length, 2, notes.join('\n'));
       assert.match(notes[0]!, /site us of agent mon is ignored: .*already has "us"/);
       assert.match(notes[1]!, /agent gone is not in the profiles/);
-      const mon = profiles.agents.get('mon')!;
+      const mon = profiles.integrations.get('mon')!;
       assert.deepEqual(mon.sites, ['stage', 'prod-us', 'prod-eu', 'dev']);
       assert.equal(mon.namedSites!.get('dev')!.userAdded, true);
       assert.equal(mon.namedSites!.get('stage')!.userAdded, undefined);
@@ -506,7 +506,7 @@ describe('router: sites the user adds', () => {
       // A profile that refuses user sites keeps its own.
       const refusing = parseProfiles({ agents: { mon: { mcpMode: 'plain', auth: { type: 'none' }, sites: three, userSites: false } } });
       assert.match((await mergeUserSites(config, refusing)).join('\n'), /site dev of agent mon is ignored: .*"userSites": false/);
-      assert.deepEqual(refusing.agents.get('mon')!.sites, ['stage', 'prod-us', 'prod-eu']);
+      assert.deepEqual(refusing.integrations.get('mon')!.sites, ['stage', 'prod-us', 'prod-eu']);
 
       assert.equal(await deleteUserSite(config, 'mon', 'dev'), true);
       assert.equal(await deleteUserSite(config, 'mon', 'dev'), false);
@@ -567,7 +567,7 @@ describe('router: the sites command', () => {
 
 describe('router: credentials of sites the user adds', () => {
   const agentWith = (auth: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
-    parseProfiles({ agents: { mon: { mcpMode: 'plain', auth, sites: three, ...extra } } }).agents.get('mon')!;
+    parseProfiles({ agents: { mon: { mcpMode: 'plain', auth, sites: three, ...extra } } }).integrations.get('mon')!;
   const header = { type: 'header', name: 'X-Api-Key', valueEnv: 'A2A_BRIDGE_SECRET_MON' };
 
   it('names the credential a site takes from its agent', async () => {

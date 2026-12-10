@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { after, before, beforeEach, describe, it } from 'node:test';
 import { stat as fsStat } from 'node:fs/promises';
 import type { OwnershipDeps } from '../src/local.ts';
-import { addInstance, addLocalAgent, describeChange, editProfileFile, parseLocalOptions } from '../src/profile-edit.ts';
+import { addInstance, addLocalIntegration, describeChange, editProfileFile, parseLocalOptions } from '../src/profile-edit.ts';
 
 const posix = process.platform !== 'win32';
 const ownership: OwnershipDeps = {
@@ -26,7 +26,7 @@ const shown: string[] = [];
 const edit = (args: string[], kind: 'agents' | 'instances', answer = true) => {
   const { positional, options } = parseLocalOptions(args, kind);
   const [agent, name] = positional;
-  return editProfileFile(file, (raw) => (kind === 'agents' ? addLocalAgent(raw, agent!, options) : addInstance(raw, agent!, name, options)), {
+  return editProfileFile(file, (raw) => (kind === 'agents' ? addLocalIntegration(raw, agent!, options) : addInstance(raw, agent!, name, options)), {
     yes: options.yes ?? false,
     ownership,
     show: (t) => shown.push(t),

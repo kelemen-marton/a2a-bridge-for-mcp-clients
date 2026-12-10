@@ -11,8 +11,8 @@ import { after, before, beforeEach, describe, it, mock } from 'node:test';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import { loadConfig, type Config } from '../src/config.ts';
-import { DEFAULT_PLAIN_TOOLS, MAX_PLAIN_TOOLS, PlainAgent, planTools, toolCacheFile, toolLimitQuestion } from '../src/plain.ts';
-import { parseProfiles, type AgentProfile } from '../src/profiles.ts';
+import { DEFAULT_PLAIN_TOOLS, MAX_PLAIN_TOOLS, ForwardedMcpServer, planTools, toolCacheFile, toolLimitQuestion } from '../src/plain.ts';
+import { parseProfiles, type Integration } from '../src/profiles.ts';
 import { AgentAnswers } from '../src/answers.ts';
 import { PrivateJsonFile } from '../src/store.ts';
 
@@ -24,8 +24,8 @@ before(() => {
 });
 after(() => mock.restoreAll());
 
-const profile = (extra: Record<string, unknown> = {}): AgentProfile =>
-  parseProfiles({ agents: { big: { mcpTools: { url: 'https://mcp.example.com/mcp' }, mcpMode: 'plain', auth: { type: 'none' }, ...extra } } }).agents.get('big')!;
+const profile = (extra: Record<string, unknown> = {}): Integration =>
+  parseProfiles({ agents: { big: { mcpTools: { url: 'https://mcp.example.com/mcp' }, mcpMode: 'plain', auth: { type: 'none' }, ...extra } } }).integrations.get('big')!;
 const tools = (count: number): Tool[] =>
   Array.from({ length: count }, (_, i) => ({ name: `t${String(i).padStart(4, '0')}`, description: `Tool ${i}.\nSecond line.`, inputSchema: { type: 'object' } }));
 
@@ -46,7 +46,7 @@ describe('plain MCP mode: the tool limit', () => {
   async function start(count: number, answer: boolean | undefined, p = profile()) {
     await new PrivateJsonFile(toolCacheFile(config, 'big', undefined)).save({ tools: tools(count) });
     const asked: string[] = [];
-    const agent = new PlainAgent(p, {
+    const agent = new ForwardedMcpServer(p, {
       server: new McpServer({ name: 't', version: '0' }),
       config,
       getBridge: () => Promise.reject(new Error('no network in this test')),

@@ -281,8 +281,8 @@ describe('router: fan-out', () => {
     // The short sections leave their unused share to the long one.
     const shortBodies = '[the call failed] timed out'.length + '[not run] not signed in'.length;
     assert.match(answer!, new RegExp(`\\[… ${shortBodies} more characters truncated\\]`));
-    assert.match(answer!, /<agent-answer site="prod-eu">\n\[the call failed\] timed out\n<\/agent-answer>/);
-    assert.match(answer!, /<agent-answer site="stage">\n\[not run\] not signed in/);
+    assert.match(answer!, /<tool-result site="prod-eu">\n\[the call failed\] timed out\n<\/tool-result>/);
+    assert.match(answer!, /<tool-result site="stage">\n\[not run\] not signed in/);
     assert.match(meta!, /^no answer from: prod-eu, stage$/m);
     const allFailed = combineResults([{ site: 'a', error: 'x' }, { site: 'b', skipped: 'y' }], { agent: 'mon', tool: 'q', selection: 'all', siteName: (s) => s });
     assert.equal(allFailed.isError, true);
@@ -344,9 +344,9 @@ describe('router: fan-out', () => {
     const text = result.content[0]!.text;
     assert.equal(mostChecks, 3, 'sign-ins of the three servers are checked at once');
     assert.ok(Date.now() - started < 2_000);
-    assert.match(text, /<agent-answer site="stage">\nfrom stage/);
-    assert.match(text, /<agent-answer site="prod-us">\nfrom prod-us/);
-    assert.match(text, /<agent-answer site="prod-eu">\n\[the call failed\] timed out: no answer within the fan-out's time limit/);
+    assert.match(text, /<tool-result site="stage">\nfrom stage/);
+    assert.match(text, /<tool-result site="prod-us">\nfrom prod-us/);
+    assert.match(text, /<tool-result site="prod-eu">\n\[the call failed\] timed out: no answer within the fan-out's time limit/);
     assert.equal(result.isError, undefined);
     await client.close();
     await rm(dir, { recursive: true, force: true });
@@ -432,11 +432,11 @@ describe('router: fan-out', () => {
       assert.equal(events[2], 'ask: mon needs a sign-in for prod-us, prod-eu. Sign in now? A browser window opens for each, one at a time; sites you skip are reported as not run.');
       if (answer) {
         assert.deepEqual(events.slice(3), ['sign in prod-us', 'sign in prod-eu']);
-        assert.match(text, /<agent-answer site="prod-eu">\nfrom prod-eu/);
+        assert.match(text, /<tool-result site="prod-eu">\nfrom prod-eu/);
       } else {
         assert.equal(events.length, 3);
-        assert.match(text, /<agent-answer site="prod-us">\n\[not run\] not signed in; the user skipped the sign-in/);
-        assert.match(text, /<agent-answer site="stage">\nfrom stage/);
+        assert.match(text, /<tool-result site="prod-us">\n\[not run\] not signed in; the user skipped the sign-in/);
+        assert.match(text, /<tool-result site="stage">\nfrom stage/);
       }
       await client.close();
     }

@@ -25,7 +25,7 @@ const posix = process.platform !== 'win32';
 
 const textOf = (result: CallToolResult): string => result.content.map((c) => (c.type === 'text' ? c.text : '')).join('');
 /** The fixture's own answer, without the bridge's delimiters around it. */
-const answer = (result: CallToolResult): string => /<agent-answer>\n([\s\S]*?)\n<\/agent-answer>/.exec(textOf(result))?.[1] ?? textOf(result);
+const answer = (result: CallToolResult): string => /<tool-result>\n([\s\S]*?)\n<\/tool-result>/.exec(textOf(result))?.[1] ?? textOf(result);
 
 const alive = (pid: number): boolean => {
   try {

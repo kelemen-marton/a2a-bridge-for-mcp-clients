@@ -10,6 +10,7 @@ All notable changes to this project are documented here. The format follows
 
 - The README explains integrations and how they connect, replacing "Why a bridge" and "Three ways to reach an agent". "Agent" now means an A2A agent and "integration" any entry. The profile-file chapter is grouped into A2A agents, plain MCP mode (remote and local servers), environments and callback URLs, and its example adds an MCP server and a local server.
 - Messages about MCP server integrations no longer call them agents: forwarded tool and prompt descriptions, the questions about tool limits and views, site questions ("Integration mon, site eu asks: …"), `add_site` and `remove_site`, and credential checks. The `<agent-answer>` delimiters and the `agent:` metadata line are unchanged. The extension's and plugin's logging setting is now titled "Log requests".
+- Results of forwarded MCP tools (plain mode) are delimited by `<tool-result>` tags instead of `<agent-answer>`, and their metadata names the `integration:` instead of the `agent:`. A2A answers, native or over MCP, keep `<agent-answer>` and `agent:`. Text inside either block can no longer open or close a block of the other kind.
 - In the code, the profile entry type, the profiles map and the plain-mode server class are named for integrations and forwarded MCP servers (`Integration`, `profiles.integrations`, `ForwardedMcpServer`).
 
 ### Changed

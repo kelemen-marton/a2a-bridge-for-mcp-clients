@@ -48,17 +48,28 @@ function cleanAndCut(text: string, maxChars: number): string {
   return more > 0 ? `${cleaned.slice(0, maxChars)}\n[… ${more} more characters truncated]` : cleaned;
 }
 
-/** Agent text as shown inside the delimiters: cleaned, cut to `maxChars`, and unable to close the block early. */
+/**
+ * The tags that delimit untrusted text: an A2A agent's answer (native or over MCP), and the result of an MCP
+ * server's tool forwarded in plain mode.
+ */
+export const AGENT_ANSWER_TAG = 'agent-answer';
+export const TOOL_RESULT_TAG = 'tool-result';
+export type UntrustedTag = typeof AGENT_ANSWER_TAG | typeof TOOL_RESULT_TAG;
+
+/**
+ * Untrusted text as shown inside the delimiters: cleaned, cut to `maxChars`, and unable to open or close a
+ * block of either kind, whichever kind it is shown in.
+ */
 export function untrustedText(text: string, maxChars: number): string {
-  return cleanAndCut(text, maxChars).replace(/<(\/?)agent-answer/gi, '&lt;$1agent-answer');
+  return cleanAndCut(text, maxChars).replace(/<(\/?)(agent-answer|tool-result)/gi, (_, slash: string, tag: string) => `&lt;${slash}${tag.toLowerCase()}`);
 }
 
 export function wrapUntrusted(
   text: string,
   note: string = UNTRUSTED_NOTE,
-  { site, maxChars = MAX_ANSWER_CHARS }: { /** A site label or hostname (restricted characters), shown on the opening tag. */ site?: string; maxChars?: number } = {},
+  { site, maxChars = MAX_ANSWER_CHARS, tag }: { /** A site label or hostname (restricted characters), shown on the opening tag. */ site?: string; maxChars?: number; tag?: UntrustedTag } = {},
 ): string {
-  return wrapUntrustedParts([text], note, { site, maxChars })[0] as string;
+  return wrapUntrustedParts([text], note, { site, maxChars, ...(tag ? { tag } : {}) })[0] as string;
 }
 
 /**
@@ -69,9 +80,9 @@ export function wrapUntrusted(
 export function wrapUntrustedParts<T extends object>(
   parts: readonly (string | T)[],
   note: string = UNTRUSTED_NOTE,
-  { site, maxChars = MAX_ANSWER_CHARS }: { site?: string | undefined; maxChars?: number } = {},
+  { site, maxChars = MAX_ANSWER_CHARS, tag = AGENT_ANSWER_TAG }: { site?: string | undefined; maxChars?: number; /** Which kind of block: an agent's answer (the default) or a forwarded tool's result. */ tag?: UntrustedTag } = {},
 ): (string | T)[] {
-  const open = site ? `<agent-answer site="${site.replace(/[^a-z0-9.-]/gi, '')}">` : '<agent-answer>';
+  const open = site ? `<${tag} site="${site.replace(/[^a-z0-9.-]/gi, '')}">` : `<${tag}>`;
   let left = maxChars;
   const shown: (string | T)[] = [];
   for (const part of parts) {
@@ -90,8 +101,8 @@ export function wrapUntrustedParts<T extends object>(
   else shown.unshift('');
   shown[0] = `${note ? `${note}\n` : ''}${open}${shown[0] as string}`;
   const end = shown.length - 1;
-  if (typeof shown[end] === 'string') shown[end] = `${shown[end] as string}\n</agent-answer>`;
-  else shown.push('</agent-answer>');
+  if (typeof shown[end] === 'string') shown[end] = `${shown[end] as string}\n</${tag}>`;
+  else shown.push(`</${tag}>`);
   return shown;
 }
 

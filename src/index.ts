@@ -27,7 +27,7 @@ import { initProfiles } from './init.ts';
 import { addInstance, addLocalAgent, editProfileFile, parseLocalOptions } from './profile-edit.ts';
 import { log } from './log.ts';
 import { APP_NAME, CLI_NAME, VERSION } from './meta.ts';
-import { activate, checkEnvironments, describeActivation, describeLocalServers } from './activation.ts';
+import { activate, checkEnvironments, describeActivation, describeEnvironments, describeLocalServers } from './activation.ts';
 import { AGENT_NAME, findSite, loadProfiles, newUserSite, type AgentProfile, type Profiles } from './profiles.ts';
 import { deleteUserSite, mergeUserSites, saveUserSite } from './user-sites.ts';
 import { createServer, describeAgents } from './server.ts';
@@ -237,8 +237,9 @@ async function main(argv: string[]): Promise<void> {
     case 'agents': {
       if (rest.length && rest[0] !== 'list') throw new Error('Usage: agents [list]  |  agents add <agent> ... -- <command> [args...]');
       const local = describeLocalServers(profiles);
+      const environments = describeEnvironments(profiles);
       const remote = { ...profiles, agents: new Map([...profiles.agents].filter(([, p]) => !p.local)) };
-      log(`Profiles: ${config.profilesFile}\n${describeAgents(remote)}${local ? `\n${local}` : ''}`);
+      log(`Profiles: ${config.profilesFile}\n${describeAgents(remote)}${local ? `\n${local}` : ''}${environments ? `\n${environments}` : ''}`);
       return;
     }
     case 'login': {

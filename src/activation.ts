@@ -243,12 +243,29 @@ export function describeActivation(activation: Activation, all: Profiles): strin
   if (!activation.environment) return undefined;
   const others = names.filter((n) => n !== activation.environment);
   const how = activation.source === 'variable' ? (activation.variable ?? ENV_VAR) : `the default; set ${ENV_VAR} to choose another`;
-  const what = activation.environment === ALL_ENVIRONMENT ? ', every agent and site in the profile' : '';
+  const descriptions = all.environmentDescriptions ?? {};
+  const about = (name: string): string => (descriptions[name] ? ` (${descriptions[name]})` : '');
+  const what = activation.environment === ALL_ENVIRONMENT ? ', every agent and site in the profile' : descriptions[activation.environment] ? `: ${descriptions[activation.environment]}` : '';
   return (
     `Environment: ${activation.environment}${what} (${how}).` +
-    (others.length ? ` Other environments in the profile: ${others.join(', ')}.` : '') +
+    (others.length ? ` Other environments in the profile: ${others.map((n) => `${n}${about(n)}`).join(', ')}.` : '') +
     ' If the user asks for something these tools do not cover, it may need another environment: say so.'
   );
+}
+
+/** The profile's environments, with what each is for and what it extends, for `agents` on the command line. */
+export function describeEnvironments(profiles: Profiles): string | undefined {
+  const names = Object.keys(profiles.environments ?? {});
+  if (!names.length) return undefined;
+  const lines = ['Environments:'];
+  for (const name of names) {
+    const description = profiles.environmentDescriptions?.[name];
+    const parent = profiles.environmentParents?.[name];
+    const selectors = profiles.environments![name]!.trim();
+    lines.push(`- ${name}${description ? `: ${description}` : ''}`);
+    lines.push(`  ${parent ? `extends ${parent}; ` : ''}selects: ${selectors || '(nothing)'}`);
+  }
+  return lines.join('\n');
 }
 
 /** Each local server's command line in each environment that runs it, for `agents` on the command line. */

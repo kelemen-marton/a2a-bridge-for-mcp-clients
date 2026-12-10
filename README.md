@@ -607,7 +607,16 @@ A project or client environment should load only the agents and sites it uses: t
 | unset or `true` | an unknown name | Nothing (a typo should not load the wrong tools) |
 | `false`, or any other value | ignored | Nothing |
 
-The bridge's server instructions name the active environment and the others, so the model can say when a request may need another environment. Selectors that match nothing are logged at startup. If the default agent is inactive, the first active A2A agent becomes the default. The CLI (`login`, `logout`, `agents`) always sees every agent.
+An environment can also be an object with `select`, a `description` (what it is for, up to 500 characters) and `extends`, which starts from another environment: its selectors come first, the environment's own follow (so `!x` can drop what the parent selects), and its own instances (see below) replace the parent's. A change to the parent applies to every environment that extends it. Loops and chains deeper than 10 are refused.
+
+```json
+"environments": {
+  "app-dev": { "description": "App development", "select": "rovo, filesystem" },
+  "irt": { "description": "Development plus monitoring and incident response", "extends": "app-dev", "select": "monitoring" }
+}
+```
+
+`pro-tool-call agents` lists each environment with its description and what it selects. The bridge's server instructions name the active environment and the others, with their descriptions, so the model can say when a request may need another environment. Selectors that match nothing are logged at startup. If the default agent is inactive, the first active A2A agent becomes the default. The CLI (`login`, `logout`, `agents`) always sees every agent.
 
 **Where to set them.** Register the bridge once, at user level, and set the variables per project without touching that registration, where the client passes its environment on to MCP servers. In Claude Code it does: a project's `.claude/settings.json` (or `settings.local.json`) can say `{ "env": { "PTC_ENV": "payments" } }`. Don't forward them with `${VAR}` in the registration, which only sees the shell Claude Code started from. Claude Desktop passes a server only its registration's `env`, so there the environment is set in `claude_desktop_config.json` and applies to every chat. Load each service either through the bridge or with its own connector, never both: the model would see two tool sets for it.
 

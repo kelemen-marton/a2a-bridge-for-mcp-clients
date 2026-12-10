@@ -64,8 +64,8 @@ describe('MCP server', () => {
     const help = helpText(loadConfig({ XDG_CONFIG_HOME: '/cfg' }));
     for (const tool of tools) assert.match(help, new RegExp(`^  ${tool.name}\\(`, 'm'));
     assert.match(help, /^Usage: ptc <command> \[options\]$/m);
-    assert.match(help, /login \[agent\] \[--site <host>\]/);
-    assert.ok(help.includes(join('/cfg', 'pro-tool-call', 'agents.json')));
+    assert.match(help, /login \[integration\] \[--site <host>\]/);
+    assert.ok(help.includes(join('/cfg', 'pro-tool-call', 'integrations.json')));
     await client.close();
   });
 

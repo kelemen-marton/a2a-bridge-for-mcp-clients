@@ -51,11 +51,11 @@ describe('a2a-bridge init', () => {
         );
       });
     try {
-      const file = join(dir, 'cfg', 'pro-tool-call', 'agents.json');
+      const file = join(dir, 'cfg', 'pro-tool-call', 'integrations.json');
       const first = await run('init');
       assert.equal(first.code, 0, first.stderr);
       assert.equal(first.stdout, '', 'stdout stays empty');
-      assert.match(first.stderr, /Wrote .*agents\.json: the Rovo agent and the terminal clients/);
+      assert.match(first.stderr, /Wrote .*integrations\.json: the Rovo agent and the terminal clients/);
       assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), starterProfiles());
       const again = await run('init');
       assert.notEqual(again.code, 0);

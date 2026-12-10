@@ -119,9 +119,9 @@ Both run in Claude Desktop's Code tab, so with both installed every tool shows u
 Each keeps its own copy of the settings, and neither sees the other's. To keep them from drifting apart, leave
 the settings empty and make the choices in the profile file, which both read:
 
-- **Profile file:** empty means `~/.config/pro-tool-call/agents.json`.
+- **Profile file:** empty means `~/.config/pro-tool-call/integrations.json`.
 - **Environment:** empty means the profile's `default` environment, or every agent without one
-  (see [Environments](#environments-which-agents-load-where)).
+  (see [Environments](#environments-which-integrations-load-where)).
 - **Request logging:** `"logPayloads": true` at the top of the profile file turns it on; an unticked box leaves it on.
 
 A setting filled in on one client is then an override for that client only, such as `all` for the environment.
@@ -248,15 +248,17 @@ A2A has no core field for choosing a skill yet ([a2aproject/A2A#1989](https://gi
 - A skill applies to one message only. The answer's metadata says which way was used, for example `skill: quote (typed)`.
 - The bridge does not validate `input` against the schema; the extension makes that the agent's job. A skill hint never grants extra permissions.
 
-## Agent profiles
+## Integrations: the profile file
 
-Profiles live in `~/.config/pro-tool-call/agents.json`. Use `PTC_PROFILES` to point elsewhere. Without the file, only the built-in Rovo agent is loaded (the bridge says so in its log). The bridge never writes this file on its own: `ptc init` writes a starter one with the Rovo agent and the `terminalClients` list, and it never overwrites an existing file.
-`ptc agents` lists what's configured.
+Everything Pro-Tool-Call connects to is an **integration**: an A2A agent (Rovo, your own agents), a remote MCP server whose tools it forwards (plain mode), or a local MCP server it starts. Each is one entry under `"integrations"` in the profile file, with its sites, and environments choose which load. Files and commands from before this name keep working: `"agents"` as the key (not both in one file), `agents.json` as the file while there is no `integrations.json`, and `ptc agents` / `agents add`. Sign-ins are stored by each entry's name, so the new names need no migration.
+
+The profile file is `~/.config/pro-tool-call/integrations.json`. Use `PTC_PROFILES` to point elsewhere. Without the file, only the built-in Rovo agent is loaded (the bridge says so in its log). The bridge never writes this file on its own: `ptc init` writes a starter one with the Rovo agent and the `terminalClients` list, and it never overwrites an existing file.
+`ptc integrations` lists what's configured.
 
 ```json
 {
   "default": "rovo",
-  "agents": {
+  "integrations": {
     "rovo": { "preset": "rovo" },
 
     "found": {
@@ -475,7 +477,7 @@ With `"mcpMode": "plain"`, the bridge forwards an MCP server's own tools to the 
 
 ```json
 {
-  "agents": {
+  "integrations": {
     "reports": {
       "url": "https://mcp.example.com/apps/report-writer",
       "mcpMode": "plain",
@@ -538,7 +540,7 @@ When the same MCP server runs as several instances (stage and production, or one
 
 ```json
 {
-  "agents": {
+  "integrations": {
     "monitoring": {
       "mcpMode": "plain",
       "forwardedTools": { "prefix": "mon" },
@@ -560,7 +562,7 @@ When the same MCP server runs as several instances (stage and production, or one
 - **Facets:** `description` (up to 200 characters), `aliases` and `tags`, compared case-insensitively. `bridge_site` lists each site with its facets, and accepts an alias as well as a label. An alias may not repeat another site's label or alias.
 - **`defaultSite`** (a label or alias) takes calls that name no site, and the result says so. Without it, the user is asked.
 - **`auth`** per site overrides the agent's, for instances with their own client registration or API key. Each site has its own sign-in, stored as `<agent>@<label>.json`.
-- **`instructions`** (up to 500 characters) is your own note, added to the bridge's server instructions. Agent-level **`tags`** apply to all of the agent's sites, for [environments](#environments-which-agents-load-where).
+- **`instructions`** (up to 500 characters) is your own note, added to the bridge's server instructions. Agent-level **`tags`** apply to all of the agent's sites, for [environments](#environments-which-integrations-load-where).
 - Named sites are for plain MCP mode; A2A agents list sites as hostnames, as before. `siteIdentity` needs hostname sites.
 
 ##### Calling several sites at once
@@ -582,13 +584,13 @@ Besides the sites in the profile file, the user can add named sites of their own
 
 Added sites are saved in their own file (`PTC_USER_SITES`, by default `user-sites.json` in the bridge's config folder, mode 0600), never in the profile file, and merged into the profiles at startup. They are checked like the profile's sites (https URL, label and aliases free among all sites, at most 20 sites) and can't replace or shadow one. The URL must be plain ASCII, written as it is used. If the agent's auth is a header secret or OAuth set up in the profile (a client ID, endpoints or a resource), an added site must be on an origin the profile already names (its URLs, its own sites, or `allowedOrigins`), since it gets that credential; the confirmation names the server and the credential. With OAuth by discovery, any https server can be added. A saved site that no longer fits is skipped with a note in the log. Only added sites can be removed, together with their saved sign-in; a profile's site is left out of an environment instead (`"!mon:stage"`). `"userSites": false` in an agent's profile refuses added sites, for an administrator who ships a fixed list. Environments select added sites by label or tag like any other.
 
-##### Environments: which agents load where
+##### Environments: which integrations load where
 
 A project or client environment should load only the agents and sites it uses: the rest then cost no context at all. Name environments in the profile:
 
 ```json
 {
-  "agents": { "...": {} },
+  "integrations": { "...": {} },
   "environments": {
     "default": "rovo",
     "payments": "tag:prod, rovo",
@@ -616,7 +618,7 @@ An environment can also be an object with `select`, a `description` (what it is 
 }
 ```
 
-`pro-tool-call agents` lists each environment with its description and what it selects. The bridge's server instructions name the active environment and the others, with their descriptions, so the model can say when a request may need another environment. Selectors that match nothing are logged at startup. If the default agent is inactive, the first active A2A agent becomes the default. The CLI (`login`, `logout`, `agents`) always sees every agent.
+`pro-tool-call integrations` lists each environment with its description and what it selects. The bridge's server instructions name the active environment and the others, with their descriptions, so the model can say when a request may need another environment. Selectors that match nothing are logged at startup. If the default agent is inactive, the first active A2A agent becomes the default. The CLI (`login`, `logout`, `agents`) always sees every agent.
 
 **Where to set them.** Register the bridge once, at user level, and set the variables per project without touching that registration, where the client passes its environment on to MCP servers. In Claude Code it does: a project's `.claude/settings.json` (or `settings.local.json`) can say `{ "env": { "PTC_ENV": "payments" } }`. Don't forward them with `${VAR}` in the registration, which only sees the shell Claude Code started from. Claude Desktop passes a server only its registration's `env`, so there the environment is set in `claude_desktop_config.json` and applies to every chat. Load each service either through the bridge or with its own connector, never both: the model would see two tool sets for it.
 
@@ -626,7 +628,7 @@ A plain-mode agent can also be a program on your machine, started over stdio, in
 
 ```json
 {
-  "agents": {
+  "integrations": {
     "filesystem": {
       "mcpMode": "plain",
       "mcpTools": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "~/Projects"] },
@@ -675,10 +677,10 @@ In a Claude Code session this also allows the session's folder; in Claude Deskto
 
 Put a flag and its value in one argument (`--root=${workspaceFolder}`), so nothing is left dangling. `PTC_SECRET_*` variables can't be placeholders: a command line is visible to other processes, so secrets go in `secretEnv`. `pro-tool-call agents` shows the placeholders as written.
 
-The same entries can be written from the command line. Each command shows the change, writes it only after you confirm (or with `--yes`), keeps the previous file as `agents.json.bak`, and refuses a profile file you don't own. Everything after `--` is stored as given:
+The same entries can be written from the command line. Each command shows the change, writes it only after you confirm (or with `--yes`), keeps the previous file as `<file>.bak`, and refuses a profile file you don't own. Everything after `--` is stored as given:
 
 ```bash
-pro-tool-call agents add filesystem --description "Local files." -- npx -y @modelcontextprotocol/server-filesystem ~/Projects
+pro-tool-call integrations add filesystem --description "Local files." -- npx -y @modelcontextprotocol/server-filesystem ~/Projects
 ```
 
 ```bash
@@ -722,7 +724,7 @@ One A2A endpoint can front several agents or sub-agents. Declare them as `target
 
 ```json
 {
-  "agents": {
+  "integrations": {
     "hub": {
       "cardUrl": "https://agents.example/.well-known/agent-card.json",
       "metadata": { "traceSource": "my-laptop" },
@@ -824,7 +826,7 @@ Each variable also works under its name from before the rename (`A2A_BRIDGE_` in
 
 | Variable | Default |
 | --- | --- |
-| `PTC_PROFILES` | `$XDG_CONFIG_HOME/pro-tool-call/agents.json` (missing file = Rovo only) |
+| `PTC_PROFILES` | `$XDG_CONFIG_HOME/pro-tool-call/integrations.json` (missing file = Rovo only) |
 | `PTC_CREDENTIALS_DIR` | `$XDG_CONFIG_HOME/pro-tool-call/credentials` |
 | `PTC_USER_SITES` | `$XDG_CONFIG_HOME/pro-tool-call/user-sites.json` (sites added with `add_site` or `sites add`) |
 | `PTC_CALLBACK_PORT` | `33418` (changing it re-registers dynamically registered clients) |
@@ -835,7 +837,7 @@ Each variable also works under its name from before the rename (`A2A_BRIDGE_` in
 | `PTC_SESSIONS_FILE` | `<credentials dir>/_sessions.json` (saved conversations) |
 | `PTC_SESSION_TITLES` | on. `0` saves no message text in saved conversations (see [Conversations](#conversations-and-task-lifecycle)) |
 | `PTC_LOG_PAYLOADS` | off. `1` logs every JSON-RPC request (or MCP tool call) sent to an agent; so does `"logPayloads": true` in the profile file. See [Inspecting what is sent](#inspecting-what-is-sent) |
-| `PTC_ENABLED` | `true`. `false` loads no agents (see [Environments](#environments-which-agents-load-where)) |
+| `PTC_ENABLED` | `true`. `false` loads no agents (see [Environments](#environments-which-integrations-load-where)) |
 | `PTC_ENV` | `default` if the profile defines it, else every agent loads; `all` loads every agent and site |
 | `PTC_LOCAL_SERVERS` | off. On Windows, `1` allows local servers (see [Local servers](#local-servers)); elsewhere the profile file's owner decides |
 | `PTC_SECRET_*` | Secrets referenced by profiles |
@@ -853,7 +855,7 @@ Set `PTC_LOG_PAYLOADS=1` in the `env` block of the bridge's entry in your MCP cl
 - **Profile `metadata` and `siteMetadata` are logged verbatim**, like the rest of the message. Never put secrets in them; header secrets belong in `auth.valueEnv`.
 - **Turn it off afterwards**, in the profile file too if you set it there. The log keeps your messages, which can contain confidential content, in a file the MCP client writes outside the bridge's private credentials folder.
 
-Commands: `ptc [serve]`, `agents`, `claude-connectors hide|show|status`, `login [agent] [--site <host>]`, `logout [agent] [--site <host>]` (without `--site`, `logout` forgets all of the agent's sign-ins), `help` (also `--help`, `-h`: commands, MCP tools, files and environment variables) and `--version`.
+Commands: `ptc [serve]`, `integrations` (or `agents`), `claude-connectors hide|show|status`, `login [agent] [--site <host>]`, `logout [agent] [--site <host>]` (without `--site`, `logout` forgets all of the agent's sign-ins), `help` (also `--help`, `-h`: commands, MCP tools, files and environment variables) and `--version`.
 
 ## Renamed from a2a-bridge-for-mcp-clients
 

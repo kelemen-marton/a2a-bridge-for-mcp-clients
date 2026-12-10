@@ -144,7 +144,7 @@ async function addLocalServer(file: string, kind: 'agents' | 'instances', args: 
   const { positional, options } = parseLocalOptions(args, kind);
   const [agent, name, extra] = positional;
   if (!agent || extra !== undefined || (kind === 'agents' && name !== undefined)) {
-    throw new Error(kind === 'agents' ? 'Usage: agents add <agent> [options] -- <command> [args...]' : 'Usage: instances add <agent> (<name> | --environment <environment>) [options] [-- args...]');
+    throw new Error(kind === 'agents' ? 'Usage: integrations add <name> [options] -- <command> [args...]' : 'Usage: instances add <agent> (<name> | --environment <environment>) [options] [-- args...]');
   }
   if (!options.yes && !process.stdin.isTTY) throw new Error('Pass --yes to change the profile file without a terminal to confirm on');
   await editProfileFile(file, (raw) => (kind === 'agents' ? addLocalAgent(raw, agent, options) : addInstance(raw, agent, name, options)), {
@@ -182,7 +182,7 @@ async function main(argv: string[]): Promise<void> {
   // Before the profiles are read: init writes the file they come from.
   if (first === 'init') {
     await initProfiles(config.profilesFile);
-    log(`Wrote ${config.profilesFile}: the Rovo agent and the terminal clients that show no MCP Apps views. Edit it to add agents; see the README.`);
+    log(`Wrote ${config.profilesFile}: the Rovo agent and the terminal clients that show no MCP Apps views. Edit it to add integrations; see the README.`);
     return;
   }
   // Claude Code's settings, not the profiles: works with a broken profile file too.
@@ -191,8 +191,8 @@ async function main(argv: string[]): Promise<void> {
     return;
   }
   // Before the profiles are read: these change the file they come from.
-  if ((first === 'agents' || first === 'instances') && argv[1] === 'add') {
-    await addLocalServer(config.profilesFile, first, argv.slice(2));
+  if ((first === 'integrations' || first === 'agents' || first === 'instances') && argv[1] === 'add') {
+    await addLocalServer(config.profilesFile, first === 'instances' ? 'instances' : 'agents', argv.slice(2));
     return;
   }
   const profiles = await loadProfiles(config.profilesFile);
@@ -206,7 +206,9 @@ async function main(argv: string[]): Promise<void> {
   for (const note of await mergeUserSites(config, profiles)) log(note);
   await addSavedSites(config, profiles);
   for (const message of missingSiteIdentity(profiles.agents.values())) log(message);
-  const [command = 'serve', ...rest] = argv;
+  const [given = 'serve', ...rest] = argv;
+  // `agents` is the command's name from before the rename.
+  const command = given === 'integrations' ? 'agents' : given;
   const { agent: agentArg, site: siteArg } = command === 'serve' || command === 'agents' || command === 'sites' ? {} : parseArgs(rest);
 
   switch (command) {

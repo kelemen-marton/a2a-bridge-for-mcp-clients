@@ -14,7 +14,7 @@ import { DEFAULT_AGENT, parseProfiles } from './profiles.ts';
  */
 export function starterProfiles(): Record<string, unknown> {
   return {
-    agents: { [DEFAULT_AGENT]: { preset: 'rovo' } },
+    integrations: { [DEFAULT_AGENT]: { preset: 'rovo' } },
     terminalClients: ['claude-code', 'codex', 'gemini-cli', 'qwen-code', 'opencode', 'crush', 'aider', 'cursor-agent'],
   };
 }

@@ -1,5 +1,5 @@
 /**
- * `ptc agents add` and `ptc instances add` (docs/design/local-stdio-servers.md, "Adding local servers from the
+ * `ptc integrations add` (or `agents add`) and `ptc instances add` (docs/design/local-stdio-servers.md, "Adding local servers from the
  * command line"): they write local servers into the profile file for the user, never from the chat. Each reads
  * the file, applies one change, checks the whole file with the schema the server uses, shows the change, and
  * writes it only once the user confirms (or with `--yes`), keeping the previous file as `<file>.bak` and its mode.
@@ -9,7 +9,7 @@ import { randomBytes } from 'node:crypto';
 import { copyFile, open, rename } from 'node:fs/promises';
 import { checkEnvironments } from './activation.ts';
 import { localServersRefused, type OwnershipDeps } from './local.ts';
-import { checkLocalServers, parseProfiles, readProfileFile, realOwnership } from './profiles.ts';
+import { checkLocalServers, integrationsKey, parseProfiles, readProfileFile, realOwnership } from './profiles.ts';
 
 type Json = Record<string, unknown>;
 
@@ -32,7 +32,7 @@ export interface LocalOptions {
 }
 
 const usage = {
-  agents: 'Usage: agents add <agent> [--description <text>] [--var NAME=value]... [--secret-var NAME=PTC_SECRET_...]... [--cwd <folder>] [--replace] [--yes] -- <command> [args...]',
+  agents: 'Usage: integrations add <name> [--description <text>] [--var NAME=value]... [--secret-var NAME=PTC_SECRET_...]... [--cwd <folder>] [--replace] [--yes] -- <command> [args...]',
   instances:
     'Usage: instances add <agent> (<name> | --environment <environment>) [--var NAME=value]... [--secret-var NAME=PTC_SECRET_...]... [--cwd <folder>] [--no-inherit-args] [--replace] [--yes] [-- args...]',
 };
@@ -57,7 +57,7 @@ export function parseLocalOptions(args: string[], kind: keyof typeof usage): { p
     const arg = head[i]!;
     switch (arg) {
       case '--description':
-        if (kind !== 'agents') throw new Error(`--description is for agents add.\n${usage[kind]}`);
+        if (kind !== 'agents') throw new Error(`--description is for integrations add.\n${usage[kind]}`);
         options.description = value(i++, arg);
         break;
       case '--var': {
@@ -115,11 +115,12 @@ export interface ProfileChange {
   after: unknown;
 }
 
-/** `agents add <agent> … -- <command> [args…]`: a local agent with its command and shared parameters. */
+/** `integrations add <name> … -- <command> [args…]`: a local server with its command and shared parameters. */
 export function addLocalAgent(raw: Json, agent: string, o: LocalOptions): ProfileChange {
   const [command, ...args] = o.rest;
   if (!command) throw new Error(`Give the command after --.\n${usage.agents}`);
-  const agents = isObject(raw.agents) ? raw.agents : {};
+  const key = integrationsKey(raw);
+  const agents = isObject(raw[key]) ? raw[key] : {};
   const before = agents[agent];
   if (before !== undefined && !o.replace) throw new Error(`Agent ${agent} already exists; pass --replace to replace it`);
   const after: Json = {
@@ -129,7 +130,7 @@ export function addLocalAgent(raw: Json, agent: string, o: LocalOptions): Profil
     // Its named instances stay when the agent is replaced.
     ...(isObject(before) && isObject(before.instances) ? { instances: before.instances } : {}),
   };
-  return { raw: { ...raw, agents: { ...agents, [agent]: after } }, what: `agents.${agent}`, before, after };
+  return { raw: { ...raw, [key]: { ...agents, [agent]: after } }, what: `${key}.${agent}`, before, after };
 }
 
 /** Adds `agent` to an environment's selectors, unless it is there already. */
@@ -148,9 +149,10 @@ function withSelector(select: string, agent: string): string {
  */
 export function addInstance(raw: Json, agent: string, name: string | undefined, o: LocalOptions): ProfileChange {
   if (!name === !o.environment) throw new Error(`Give either an instance name or --environment.\n${usage.instances}`);
-  const agents = isObject(raw.agents) ? raw.agents : {};
+  const key = integrationsKey(raw);
+  const agents = isObject(raw[key]) ? raw[key] : {};
   const entry = agents[agent];
-  if (!isObject(entry)) throw new Error(`There is no agent ${agent} in the profile file; add it with agents add first`);
+  if (!isObject(entry)) throw new Error(`There is no integration ${agent} in the profile file; add it with integrations add first`);
   const instance: Json = {
     ...(o.rest.length ? { args: o.rest } : {}),
     ...(o.noInheritArgs ? { inheritArgs: false } : {}),
@@ -161,7 +163,7 @@ export function addInstance(raw: Json, agent: string, name: string | undefined, 
     const before = instances[name];
     if (before !== undefined && !o.replace) throw new Error(`Agent ${agent} already has an instance ${name}; pass --replace to replace it`);
     const updated = { ...entry, instances: { ...instances, [name]: instance } };
-    return { raw: { ...raw, agents: { ...agents, [agent]: updated } }, what: `agents.${agent}.instances.${name}`, before, after: instance };
+    return { raw: { ...raw, [key]: { ...agents, [agent]: updated } }, what: `${key}.${agent}.instances.${name}`, before, after: instance };
   }
   const environment = o.environment!;
   const environments = isObject(raw.environments) ? raw.environments : {};

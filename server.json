@@ -37,7 +37,7 @@
       "environmentVariables": [
         {
           "name": "PTC_PROFILES",
-          "description": "Agent profiles JSON file. Default ~/.config/pro-tool-call/agents.json; without it, Atlassian Rovo is the only agent.",
+          "description": "Profile file of integrations. Default ~/.config/pro-tool-call/integrations.json (or agents.json from before); without it, Atlassian Rovo is the only integration.",
           "format": "filepath",
           "isRequired": false
         },

@@ -131,7 +131,7 @@ describe('loadConfig', () => {
   it('has working defaults', () => {
     const config = loadConfig({ HOME: '/home/u', XDG_CONFIG_HOME: '/cfg' });
     // join(): the expected paths use the platform's separator (\\ on Windows).
-    assert.equal(config.profilesFile, join('/cfg', 'pro-tool-call', 'agents.json'));
+    assert.equal(config.profilesFile, join('/cfg', 'pro-tool-call', 'integrations.json'));
     assert.equal(config.credentialsDir, join('/cfg', 'pro-tool-call', 'credentials'));
     assert.equal(config.callbackPort, 33418);
     assert.equal(credentialsFile(config, 'rovo'), join('/cfg', 'pro-tool-call', 'credentials', 'rovo.json'));

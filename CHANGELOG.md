@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The profile file's entries are now called integrations: A2A agents, remote MCP servers and local MCP servers. The key is `"integrations"`, the default file `integrations.json`, and the commands `ptc integrations` and `integrations add`. Nothing breaks: `"agents"` is still read (one of the two per file), `agents.json` is still used while there is no `integrations.json`, `ptc agents` and `agents add` still work, and the CLI writes the key a file already has. The A2A tools (`ask_agent`, `list_agents`, …) keep their names. Sign-ins are stored by entry name and need no migration.
+
 ### Added
 
 - Environments can say what they are for and build on each other. In the object form, `"description"` (up to 500 characters) is shown by `ptc agents` and named in the server instructions, and `"extends": "<environment>"` starts from that environment's selectors and own instances, adding its own selectors after them (so `!x` can drop what the parent selects) and replacing its instances. Loops, unknown parents and chains deeper than 10 are refused. `ptc agents` now lists the environments.

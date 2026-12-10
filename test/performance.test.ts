@@ -131,7 +131,7 @@ describe('performance: plain MCP tool lists', () => {
           sites: { north: { url: 'https://north.example.com/mcp' }, south: { url: 'https://south.example.com/mcp' } },
         },
       },
-    }).agents.get('mon')!;
+    }).integrations.get('mon')!;
   const tools = (n: number) => Array.from({ length: n }, (_, i) => ({ name: `t${i}`, inputSchema: { type: 'object' as const } }));
 
   it('sends one tools/list_changed per burst, and rewrites a cache only when the list changed', async () => {
@@ -139,7 +139,7 @@ describe('performance: plain MCP tool lists', () => {
     const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
     const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
     const { ToolListChangedNotificationSchema } = await import('@modelcontextprotocol/sdk/types.js');
-    const { PlainAgent, toolCacheFile } = await import('../src/plain.ts');
+    const { ForwardedMcpServer, toolCacheFile } = await import('../src/plain.ts');
     const { loadConfig } = await import('../src/config.ts');
     const { createServer } = await import('../src/server.ts');
 
@@ -151,7 +151,7 @@ describe('performance: plain MCP tool lists', () => {
 
     let list = tools(50);
     const server = new McpServer({ name: 't', version: '0' }, { debouncedNotificationMethods: ['notifications/tools/list_changed'] });
-    const agent = new PlainAgent(profile(), {
+    const agent = new ForwardedMcpServer(profile(), {
       server,
       config,
       getBridge: async () => ({ identify: async () => undefined, plain: { tools: undefined, watch: () => undefined, setLoggingLevel: async () => undefined, listTools: async () => list, callTool: async () => ({ content: [] }) } }) as never,

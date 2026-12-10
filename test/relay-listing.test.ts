@@ -8,7 +8,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import type { Prompt } from '@modelcontextprotocol/sdk/types.js';
-import type { PlainAgent } from '../src/plain.ts';
+import type { ForwardedMcpServer } from '../src/plain.ts';
 import { RelayRouter } from '../src/plain-relay.ts';
 import { parseProfiles } from '../src/profiles.ts';
 
@@ -20,7 +20,7 @@ describe('plain MCP mode: listing prompts from many sites', () => {
   it('lists sites side by side, skips a hung one after the deadline, and keeps the first site’s definition', async () => {
     const profile = parseProfiles({
       agents: { mon: { mcpTools: { url: 'https://{site}/mcp' }, mcpMode: 'plain', auth: { type: 'none' }, relay: { prompts: true }, sites: ['hung.example.com', 'late.example.com', 'quick.example.com'] } },
-    }).agents.get('mon')!;
+    }).integrations.get('mon')!;
     const prompt = (name: string, description: string): Prompt => ({ name, description });
     const answers: Record<string, () => Promise<Prompt[]>> = {
       'hung.example.com': () => new Promise(() => {}),
@@ -34,9 +34,9 @@ describe('plain MCP mode: listing prompts from many sites', () => {
         serverCapabilities: async () => ({ prompts: {} }),
         use: async () => ({ prompts: await answers[site]!() }),
       }),
-    } as unknown as PlainAgent;
+    } as unknown as ForwardedMcpServer;
     const server = new Server({ name: 't', version: '0' }, { capabilities: { prompts: {} } });
-    new RelayRouter({ agents: new Map([['mon', agent]]), askForSite: async () => 'quick.example.com', listDeadlineMs: 400 }).register(server, { prompts: {} });
+    new RelayRouter({ servers: new Map([['mon', agent]]), askForSite: async () => 'quick.example.com', listDeadlineMs: 400 }).register(server, { prompts: {} });
     const [a, b] = InMemoryTransport.createLinkedPair();
     const client = new Client({ name: 'c', version: '0' });
     await Promise.all([server.connect(b), client.connect(a)]);

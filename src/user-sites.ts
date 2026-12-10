@@ -5,7 +5,7 @@
  */
 import { z } from 'zod';
 import type { Config } from './config.ts';
-import { newUserSite, UserSiteSchema, type AgentProfile, type NamedSite, type Profiles } from './profiles.ts';
+import { newUserSite, UserSiteSchema, type Integration, type NamedSite, type Profiles } from './profiles.ts';
 import { PrivateJsonFile } from './store.ts';
 
 const FileSchema = z.object({ agents: z.record(z.string(), z.record(z.string(), z.unknown())) }).strict();
@@ -37,7 +37,7 @@ export async function mergeUserSites(config: Config, profiles: Profiles): Promis
   }
   const notes: string[] = [];
   for (const [agent, sites] of Object.entries(data.agents)) {
-    const profile = profiles.agents.get(agent);
+    const profile = profiles.integrations.get(agent);
     if (!profile) {
       notes.push(`${config.userSitesFile}: agent ${agent} is not in the profiles; its added sites are ignored`);
       continue;
@@ -46,7 +46,7 @@ export async function mergeUserSites(config: Config, profiles: Profiles): Promis
       try {
         addToProfile(profile, newUserSite(profile, label, input));
       } catch (err) {
-        notes.push(`${config.userSitesFile}: site ${label} of agent ${agent} is ignored: ${(err as Error).message}`);
+        notes.push(`${config.userSitesFile}: site ${label} of ${agent} is ignored: ${(err as Error).message}`);
       }
     }
   }
@@ -54,13 +54,13 @@ export async function mergeUserSites(config: Config, profiles: Profiles): Promis
 }
 
 /** Makes a checked site part of a loaded profile. */
-export function addToProfile(profile: AgentProfile, site: NamedSite): void {
+export function addToProfile(profile: Integration, site: NamedSite): void {
   profile.namedSites!.set(site.label, site);
   if (!profile.sites.includes(site.label)) profile.sites.push(site.label);
 }
 
 /** Takes a site out of a loaded profile. */
-export function removeFromProfile(profile: AgentProfile, label: string): void {
+export function removeFromProfile(profile: Integration, label: string): void {
   profile.namedSites?.delete(label);
   const at = profile.sites.indexOf(label);
   if (at >= 0) profile.sites.splice(at, 1);

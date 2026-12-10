@@ -135,7 +135,7 @@ describe('discovery: credentials never follow a card host failure', () => {
     const { fetchFn, seen } = table({ [cardJson]: () => new Response('down', { status: 503, headers: { 'retry-after': '0' } }) });
     const profile = parseProfiles({
       agents: { a: { url: base, auth: { type: 'header', name: 'X-Key', valueEnv: 'A2A_BRIDGE_SECRET_K' } } },
-    }).agents.get('a')!;
+    }).integrations.get('a')!;
     const config = loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: join(tmpdir(), 'a2a-unused-creds') });
     await assert.rejects(
       connect(profile, config, fetchFn, { A2A_BRIDGE_SECRET_K: 'secret' }).then((b) => b.resolved()),
@@ -317,7 +317,7 @@ describe('discovery: connecting a url profile', () => {
   });
 
   const open = (url: string, extra: Record<string, unknown> = {}) => {
-    const profile = parseProfiles({ agents: { auto: { url, auth: { type: 'none' }, ...extra } } }).agents.get('auto')!;
+    const profile = parseProfiles({ agents: { auto: { url, auth: { type: 'none' }, ...extra } } }).integrations.get('auto')!;
     return connect(profile, loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: credentialsDir }));
   };
 
@@ -350,7 +350,7 @@ describe('discovery: connecting a url profile', () => {
     host.set('/rpc-agent/.well-known/agent-card.json', { ...jsonRpcCard('http://127.0.0.1:9/{site}/a2a'), capabilities: { streaming: true } });
     const profile = parseProfiles({
       agents: { auto: { url: `${host.origin}/rpc-agent`, auth: { type: 'none' }, sites: ['alpha.example.com'], allowedOrigins: ['http://127.0.0.1:9'] } },
-    }).agents.get('auto')!;
+    }).integrations.get('auto')!;
     const bridge = await connect(profile, loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: credentialsDir }), undefined, undefined, 'alpha.example.com');
     assert.deepEqual(bridge.endpoint, { url: 'http://127.0.0.1:9/alpha.example.com/a2a', version: '1.0' });
     assert.equal(bridge.streaming, true);

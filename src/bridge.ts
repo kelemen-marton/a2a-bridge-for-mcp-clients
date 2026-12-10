@@ -11,12 +11,12 @@ import { DiscoveryError, McpProtocolError, McpToolError, McpToolsClient } from '
 import { LocalProcessTransport, RestartPolicy } from './local-process.ts';
 import { MAX_TOOL_RESULT_BYTES, PlainMcpClient } from './plain-client.ts';
 import { configuredAuthServer, discoverAuthServer, OAuthSession } from './oauth.ts';
-import { authFor, inheritedCredential, readSecret, trustedOrigins, type AgentProfile, type Profiles } from './profiles.ts';
+import { authFor, inheritedCredential, readSecret, trustedOrigins, type Integration, type Profiles } from './profiles.ts';
 import { fillEndpoint, isAtlassianIssuer, normaliseSite, siteIdentityHook, SiteMismatchError, type SiteIdentity, type SiteIdentityHook } from './sites.ts';
 import { AuthStore, withLocks, type StoredAuth } from './store.ts';
 
 export interface Bridge {
-  profile: AgentProfile;
+  profile: Integration;
   /** The configured site this bridge signs in to, if the profile lists sites. */
   site?: string;
   card: AgentCard;
@@ -97,7 +97,7 @@ export interface SignIn {
  * The saved sign-ins of an OAuth agent, read from disk only: no browser, no
  * network. One entry per site, or one for an agent without sites.
  */
-export async function signIns(config: Config, profile: AgentProfile, now = Date.now()): Promise<SignIn[]> {
+export async function signIns(config: Config, profile: Integration, now = Date.now()): Promise<SignIn[]> {
   const load = (site?: string) => new AuthStore(credentialsFile(config, profile.name, site)).load().catch(() => undefined);
   const single = profile.sites.length ? await load() : undefined;
   const read = async (site: string | undefined): Promise<SignIn> => {
@@ -124,8 +124,8 @@ export async function signIns(config: Config, profile: AgentProfile, now = Date.
 }
 
 /** Adds each agent's saved sites to its configured ones (configured first). Sites are only ever added. */
-export async function addSavedSites(config: Config, profiles: Profiles | Iterable<AgentProfile>): Promise<void> {
-  const list = 'agents' in profiles ? profiles.agents.values() : profiles;
+export async function addSavedSites(config: Config, profiles: Profiles | Iterable<Integration>): Promise<void> {
+  const list = 'integrations' in profiles ? profiles.integrations.values() : profiles;
   for (const profile of list) {
     // Named sites are labels from the profile, and activation may have chosen some sites on purpose.
     if (profile.namedSites || profile.sitesFixed) continue;
@@ -143,7 +143,7 @@ export async function addSavedSites(config: Config, profiles: Profiles | Iterabl
  * cloud id: the site was renamed, or the new name is its custom domain). A
  * site is identified by its cloud id, so the sign-in moves to the new name.
  */
-async function adoptSavedCredentials(config: Config, profile: AgentProfile, site: string, fetchFn: FetchFn): Promise<void> {
+async function adoptSavedCredentials(config: Config, profile: Integration, site: string, fetchFn: FetchFn): Promise<void> {
   const target = new AuthStore(credentialsFile(config, profile.name, site));
   if ((await target.load())?.tokens) return;
   let files: string[];
@@ -208,7 +208,7 @@ async function adoptSavedCredentials(config: Config, profile: AgentProfile, site
 }
 
 /** Quirks from the profile (the Rovo preset turns on the delta quirk); never implied by a host. */
-export function resolveQuirks(profile: AgentProfile): Quirks {
+export function resolveQuirks(profile: Integration): Quirks {
   return { streamDeltasWithoutAppend: profile.quirks.streamDeltasWithoutAppend ?? false };
 }
 
@@ -252,7 +252,7 @@ export async function sharedDiscovery<T>(fetchFn: FetchFn, key: string, ttlMs: n
  * `url` (found along the fallback chain in discovery.ts). Profiles with
  * `endpoint` or `mcpTools` name their binding themselves.
  */
-async function findAgent(profile: AgentProfile, site: string | undefined, fetchFn: FetchFn, ttlMs: number, reload: boolean): Promise<FoundAgent> {
+async function findAgent(profile: Integration, site: string | undefined, fetchFn: FetchFn, ttlMs: number, reload: boolean): Promise<FoundAgent> {
   const label = `${profile.name}${site ? `@${site}` : ''}`;
   const options = { ...(site ? { site } : {}), fetchFn, log: (m: string) => log(`${label}: ${m}`), hook: siteIdentityHook(profile.siteIdentity) };
   if (profile.cardUrl) {
@@ -293,7 +293,7 @@ export interface LocalContext {
   workspaceFolder?: () => Promise<string | undefined>;
 }
 
-export function localBridge(profile: AgentProfile, config: Config, env: NodeJS.ProcessEnv = process.env, context: LocalContext = {}): Bridge {
+export function localBridge(profile: Integration, config: Config, env: NodeJS.ProcessEnv = process.env, context: LocalContext = {}): Bridge {
   const run = profile.localRun;
   if (!run) throw new Error(`${profile.name}: no command line for this environment`);
   const endpoint: Endpoint = { url: `stdio:${profile.name}`, version: '1.0' };
@@ -337,7 +337,7 @@ export function localBridge(profile: AgentProfile, config: Config, env: NodeJS.P
 }
 
 export async function connect(
-  profile: AgentProfile,
+  profile: Integration,
   config: Config,
   fetchFn: FetchFn = fetch,
   env: NodeJS.ProcessEnv = process.env,
@@ -374,7 +374,7 @@ export async function connect(
   // was added; again here, before anything is sent).
   const named = site ? profile.namedSites?.get(site) : undefined;
   if (named?.userAdded && !named.auth && inheritedCredential(profile) && !trustedOrigins(profile).includes(new URL(endpoint.url).origin)) {
-    throw new Error(`${profile.name}: site ${site} is not on one of the agent's own origins, so it gets no credential of the agent; refusing it`);
+    throw new Error(`${profile.name}: site ${site} is not on one of its own origins, so it gets none of its credentials; refusing it`);
   }
   // A url profile's card may name an endpoint or MCP server on another origin than the url only if the profile
   // lists that origin. Refused here, before any credential is attached to a request.

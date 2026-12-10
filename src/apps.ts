@@ -17,7 +17,7 @@
  */
 import { ErrorCode, McpError, type ClientCapabilities, type ReadResourceResult, type Tool } from '@modelcontextprotocol/sdk/types.js';
 import { BRIDGE_SCHEME } from './bridged-uri.ts';
-import { trustedOrigins, type AgentProfile } from './profiles.ts';
+import { trustedOrigins, type Integration } from './profiles.ts';
 
 export const APPS_EXTENSION = 'io.modelcontextprotocol/ui';
 export const APP_MIME_TYPE = 'text/html;profile=mcp-app';
@@ -68,13 +68,13 @@ export function clientRendersApps(
 }
 
 /** Whether an agent's views may be forwarded at all: plain mode, unless its profile sets `relay.apps` to "never". */
-export const forwardsApps = (profile: AgentProfile): boolean => profile.mcpMode === 'plain' && profile.relay?.apps !== 'never';
+export const forwardsApps = (profile: Integration): boolean => profile.mcpMode === 'plain' && profile.relay?.apps !== 'never';
 
 /** Whether the profile leaves the choice to the user: `relay.apps` unset or `"if-declared"` (`"always"` and `"never"` are final). */
-export const userDecidesApps = (profile: AgentProfile): boolean => profile.relay?.apps === undefined || profile.relay.apps === 'if-declared';
+export const userDecidesApps = (profile: Integration): boolean => profile.relay?.apps === undefined || profile.relay.apps === 'if-declared';
 
 /** Where an agent's views go: `"always"` from the profile, else the user's answer, else to clients that declare them. */
-export const appsSetting = (profile: AgentProfile, answered?: 'if-declared' | 'always'): 'if-declared' | 'always' =>
+export const appsSetting = (profile: Integration, answered?: 'if-declared' | 'always'): 'if-declared' | 'always' =>
   profile.relay?.apps === 'always' ? 'always' : userDecidesApps(profile) ? (answered ?? 'if-declared') : 'if-declared';
 
 /** A tool's view link and visibility (`_meta.ui`, or the older `_meta["ui/resourceUri"]`), or undefined. */
@@ -101,7 +101,7 @@ export const appCalls = (ui: ToolUi | undefined): boolean => !ui?.visibility || 
  * agents whose views are forwarded) that sets no visibility is marked for the model only, since by
  * default a view may call any of the bridge's tools, and the host checks only the tool's visibility.
  */
-export function keepViewsToTheirAgents<T extends { tools: Array<{ name: string; _meta?: Record<string, unknown> }> }>(result: T, ownedByViews: ReadonlySet<string>): T {
+export function keepViewsToTheirIntegrations<T extends { tools: Array<{ name: string; _meta?: Record<string, unknown> }> }>(result: T, ownedByViews: ReadonlySet<string>): T {
   return {
     ...result,
     tools: result.tools.map((tool) => {
@@ -237,11 +237,11 @@ export function bridgedView(agent: string, upstream: string, result: ReadResourc
  * tools on every site: views are forwarded only while no other agent forwards resources, and while every
  * site the user added is on an origin the profile names. A profile's own `"always"` accepts both.
  */
-export function viewsHeldBack(profile: AgentProfile, agents: Iterable<AgentProfile>): string | undefined {
+export function viewsHeldBack(profile: Integration, agents: Iterable<Integration>): string | undefined {
   if (profile.relay?.apps === 'always') return undefined;
   const sharing = [...agents].filter((a) => a.name !== profile.name && a.mcpMode === 'plain' && a.relay?.resources === true).map((a) => a.name);
   if (sharing.length) {
-    return `its views could read the resources of agent${sharing.length > 1 ? 's' : ''} ${sharing.join(', ')}, which forward${sharing.length > 1 ? '' : 's'} them`;
+    return `its views could read the resources of integration${sharing.length > 1 ? 's' : ''} ${sharing.join(', ')}, which forward${sharing.length > 1 ? '' : 's'} them`;
   }
   const trusted = trustedOrigins(profile);
   const added = [...(profile.namedSites?.values() ?? [])].filter((site) => site.userAdded && site.url && !trusted.includes(new URL(site.url).origin)).map((site) => site.label);

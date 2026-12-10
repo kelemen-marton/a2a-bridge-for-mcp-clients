@@ -38,7 +38,7 @@ async function setup() {
         siteIdentity: 'atlassian',
       },
     },
-  }).agents.get('rovo')!;
+  }).integrations.get('rovo')!;
   const record = (token: string, site?: { host: string; cloudId: string }) => ({
     issuer: 'https://auth.atlassian.com',
     tokenEndpoint: 'https://auth.atlassian.com/oauth/token',
@@ -125,7 +125,7 @@ describe('#28: a url card naming another origin is refused unless the profile al
     const dir = await mkdtemp(join(tmpdir(), 'a2a-origin-'));
     dirs.push(dir);
     const config = loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: dir });
-    const profile = parseProfiles({ agents: { other: { url: 'https://agent.example.com/a', auth: { type: 'none' }, ...extra } } }).agents.get('other')!;
+    const profile = parseProfiles({ agents: { other: { url: 'https://agent.example.com/a', auth: { type: 'none' }, ...extra } } }).integrations.get('other')!;
     const requested: string[] = [];
     const fetchFn = (async (input: string | URL | Request) => {
       requested.push(String(input));
@@ -155,7 +155,7 @@ describe('#28: a url card naming another origin is refused unless the profile al
       assert.throws(() => parseProfiles({ agents: { other: { url: 'https://agent.example.com/a', allowedOrigins: [bad] } } }), Error, bad);
     }
     const ok = parseProfiles({ agents: { other: { url: 'https://agent.example.com/a', allowedOrigins: ['https://rpc.example.org:8443', 'http://localhost:9000'] } } });
-    assert.deepEqual(ok.agents.get('other')!.allowedOrigins, ['https://rpc.example.org:8443', 'http://localhost:9000']);
+    assert.deepEqual(ok.integrations.get('other')!.allowedOrigins, ['https://rpc.example.org:8443', 'http://localhost:9000']);
   });
 });
 

@@ -143,7 +143,7 @@ describe('secrets and claims', () => {
             ...(hooked ? { siteIdentity: 'atlassian' } : {}),
           },
         },
-      }).agents.get('other')!;
+      }).integrations.get('other')!;
       await new AuthStore(credentialsFile(config, 'other')).save({
         issuer,
         tokenEndpoint: `${issuer}/token`,

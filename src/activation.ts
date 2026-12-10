@@ -13,7 +13,7 @@
  */
 import { setting } from './config.ts';
 import { describeRun, localRun } from './local.ts';
-import { ALL_ENVIRONMENT, findSite, type AgentProfile, type Profiles } from './profiles.ts';
+import { ALL_ENVIRONMENT, findSite, type Integration, type Profiles } from './profiles.ts';
 import { DISPLAY_NAME } from './meta.ts';
 
 export const ENABLED_VAR = 'PTC_ENABLED';
@@ -41,12 +41,12 @@ type Selection = Map<string, Set<string> | true>;
 /** The agents and sites one selector matches. */
 function match(profiles: Profiles, selector: string): Selection {
   const out: Selection = new Map();
-  const all = (p: AgentProfile): void => {
+  const all = (p: Integration): void => {
     out.set(p.name, p.sites.length ? new Set(p.sites) : true);
   };
   if (selector.startsWith('tag:')) {
     const tag = selector.slice(4).trim().toLowerCase();
-    for (const p of profiles.agents.values()) {
+    for (const p of profiles.integrations.values()) {
       if (p.tags.includes(tag)) all(p);
       else if (p.namedSites) {
         const sites = p.sites.filter((s) => p.namedSites!.get(s)?.tags.includes(tag));
@@ -57,7 +57,7 @@ function match(profiles: Profiles, selector: string): Selection {
   }
   const colon = selector.indexOf(':');
   const agent = colon < 0 ? selector : selector.slice(0, colon);
-  const profile = profiles.agents.get(agent);
+  const profile = profiles.integrations.get(agent);
   if (!profile) return out;
   if (colon < 0) {
     all(profile);
@@ -84,7 +84,7 @@ function subtract(from: Selection, removed: Selection, profiles: Profiles): void
       from.delete(agent);
       continue;
     }
-    const left = new Set(current === true ? profiles.agents.get(agent)!.sites : current);
+    const left = new Set(current === true ? profiles.integrations.get(agent)!.sites : current);
     for (const s of sites) left.delete(s);
     if (left.size) from.set(agent, left);
     else from.delete(agent);
@@ -105,7 +105,7 @@ export function select(profiles: Profiles, selectors: string): { selection: Sele
     const negated = item.startsWith('!');
     const selector = (negated ? item.slice(1) : item).trim();
     const colon = selector.indexOf(':');
-    const local = colon > 0 && !selector.startsWith('tag:') ? profiles.agents.get(selector.slice(0, colon)) : undefined;
+    const local = colon > 0 && !selector.startsWith('tag:') ? profiles.integrations.get(selector.slice(0, colon)) : undefined;
     if (local?.local) {
       const instance = selector.slice(colon + 1).trim().toLowerCase();
       if (negated) {
@@ -135,12 +135,12 @@ function withLocalRuns(profiles: Profiles, picks: Map<string, string[]>, environ
   const errors: string[] = [];
   const own = environment ? (profiles.environmentInstances?.[environment] ?? {}) : {};
   // Nothing to resolve: the same profiles, unchanged.
-  if (![...profiles.agents.values()].some((p) => p.local) && !Object.keys(own).length) return { profiles, errors };
+  if (![...profiles.integrations.values()].some((p) => p.local) && !Object.keys(own).length) return { profiles, errors };
   for (const agent of Object.keys(own)) {
-    if (!profiles.agents.has(agent)) errors.push(`it sets instances.${agent}, but doesn't select ${agent}`);
+    if (!profiles.integrations.has(agent)) errors.push(`it sets instances.${agent}, but doesn't select ${agent}`);
   }
-  const agents = new Map<string, AgentProfile>();
-  for (const [name, profile] of profiles.agents) {
+  const agents = new Map<string, Integration>();
+  for (const [name, profile] of profiles.integrations) {
     if (!profile.local) {
       agents.set(name, profile);
       continue;
@@ -155,7 +155,7 @@ function withLocalRuns(profiles: Profiles, picks: Map<string, string[]>, environ
         : localRun(profile.local, undefined, 'agent');
     agents.set(name, { ...profile, localRun: run });
   }
-  return { profiles: { ...profiles, agents }, errors };
+  return { profiles: { ...profiles, integrations: agents }, errors };
 }
 
 /** Every environment's problems with local servers, so a profile with them is refused when it is loaded. */
@@ -170,8 +170,8 @@ export function checkEnvironments(profiles: Profiles, source = 'profiles'): void
 
 /** Profiles narrowed to a selection; the default agent moves to the first active A2A agent if it is inactive. */
 function narrow(profiles: Profiles, selection: Selection): Profiles {
-  const agents = new Map<string, AgentProfile>();
-  for (const [name, profile] of profiles.agents) {
+  const agents = new Map<string, Integration>();
+  for (const [name, profile] of profiles.integrations) {
     const sites = selection.get(name);
     if (sites === undefined) continue;
     if (sites === true || sites.size === profile.sites.length) {
@@ -188,11 +188,11 @@ function narrow(profiles: Profiles, selection: Selection): Profiles {
   }
   const a2a = [...agents.values()].filter((p) => p.mcpMode !== 'plain').map((p) => p.name);
   const defaultAgent = agents.has(profiles.defaultAgent) ? profiles.defaultAgent : (a2a[0] ?? profiles.defaultAgent);
-  return { ...profiles, defaultAgent, agents };
+  return { ...profiles, defaultAgent, integrations: agents };
 }
 
 const none = (profiles: Profiles, disabled: string, warnings: string[] = []): Activation => ({
-  profiles: { ...profiles, agents: new Map() },
+  profiles: { ...profiles, integrations: new Map() },
   disabled,
   warnings,
 });
@@ -270,7 +270,7 @@ export function describeEnvironments(profiles: Profiles): string | undefined {
 
 /** Each local server's command line in each environment that runs it, for `agents` on the command line. */
 export function describeLocalServers(profiles: Profiles): string | undefined {
-  const local = [...profiles.agents.values()].filter((p) => p.local);
+  const local = [...profiles.integrations.values()].filter((p) => p.local);
   if (!local.length) return undefined;
   const environments = Object.keys(profiles.environments ?? {});
   const runs: [string, Profiles][] = environments.map((env) => [env, activateEnvironment(profiles, env, { source: 'variable' }).profiles]);
@@ -282,7 +282,7 @@ export function describeLocalServers(profiles: Profiles): string | undefined {
   for (const profile of local) {
     lines.push(`- ${profile.name}: ${profile.description ?? 'local MCP server'}`);
     for (const [where, active] of runs) {
-      const run = active.agents.get(profile.name)?.localRun;
+      const run = active.integrations.get(profile.name)?.localRun;
       if (!run) continue;
       const from = run.source === 'named' ? `instance ${run.instance}` : run.source === 'environment' ? "the environment's own instance" : "the agent's own parameters";
       lines.push(`  ${where}: ${describeRun(run)} (${from})`);

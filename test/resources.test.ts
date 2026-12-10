@@ -49,7 +49,7 @@ describe('bridged resource URIs', () => {
 
 describe('what the bridge forwards', () => {
   const profiles = (relay?: Record<string, unknown>, mcpMode = 'plain') =>
-    [...parseProfiles({ agents: { mon: { url: 'https://mon.example.com/mcp', mcpMode, auth: { type: 'none' }, ...(relay ? { relay } : {}) } } }).agents.values()];
+    [...parseProfiles({ agents: { mon: { url: 'https://mon.example.com/mcp', mcpMode, auth: { type: 'none' }, ...(relay ? { relay } : {}) } } }).integrations.values()];
 
   it('offers resources, prompts and completions only for agents that opt in, and reading views unless they are off', () => {
     // Views (MCP Apps) are forwarded by default, and the client reads them as resources.
@@ -231,7 +231,7 @@ describe('plain MCP mode: resources, prompts and completions end to end', () => 
     assert.deepEqual(names, ['multi__summarise', 'notes__summarise']);
     const notes = prompts.find((p) => p.name === 'notes__summarise')!;
     assert.deepEqual(notes.arguments?.map((a) => a.name), ['topic']);
-    assert.match(notes.description!, /^Prompt "summarise" of agent notes, forwarded by Pro-Tool-Call\.\n\nSummarises a topic\.$/);
+    assert.match(notes.description!, /^Prompt "summarise" of notes, forwarded by Pro-Tool-Call\.\n\nSummarises a topic\.$/);
     const multi = prompts.find((p) => p.name === 'multi__summarise')!;
     assert.deepEqual(multi.arguments?.map((a) => a.name), ['topic', 'bridge_site']);
     assert.match(multi.arguments![1]!.description!, /eu, us/);

@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { activate, describeActivation, describeEnvironments } from '../src/activation.ts';
-import { parseProfiles, type AgentProfile } from '../src/profiles.ts';
+import { parseProfiles, type Integration } from '../src/profiles.ts';
 
 const agents = {
   rovo: { cardUrl: 'https://rovo.example.com/card.json', auth: { type: 'none' } },
@@ -17,7 +17,7 @@ const agents = {
 };
 const profiles = (environments: Record<string, unknown>) => parseProfiles({ agents, environments });
 const loaded = (a: ReturnType<typeof activate>) =>
-  Object.fromEntries([...a.profiles.agents.values()].map((p: AgentProfile) => [p.name, p.sites.length ? p.sites.join(',') : 'all']));
+  Object.fromEntries([...a.profiles.integrations.values()].map((p: Integration) => [p.name, p.sites.length ? p.sites.join(',') : 'all']));
 
 describe('environments: extends', () => {
   it('starts from the parent and adds its own selectors', () => {
@@ -46,7 +46,7 @@ describe('environments: extends', () => {
     });
     assert.deepEqual(all.environmentInstances!['irt'], { files: { args: ['/dev'] } });
     assert.deepEqual(all.environmentInstances!['ops'], { files: { args: ['/ops'] } });
-    assert.deepEqual(activate(all, { PTC_ENV: 'ops' }).profiles.agents.get('files')!.localRun!.args, ['-y', 'server-fs', '/ops']);
+    assert.deepEqual(activate(all, { PTC_ENV: 'ops' }).profiles.integrations.get('files')!.localRun!.args, ['-y', 'server-fs', '/ops']);
   });
 
   it('refuses an unknown parent, all, a loop and an object with neither select nor extends', () => {

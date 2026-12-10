@@ -116,13 +116,13 @@ export interface ProfileChange {
 }
 
 /** `integrations add <name> … -- <command> [args…]`: a local server with its command and shared parameters. */
-export function addLocalAgent(raw: Json, agent: string, o: LocalOptions): ProfileChange {
+export function addLocalIntegration(raw: Json, agent: string, o: LocalOptions): ProfileChange {
   const [command, ...args] = o.rest;
   if (!command) throw new Error(`Give the command after --.\n${usage.agents}`);
   const key = integrationsKey(raw);
   const agents = isObject(raw[key]) ? raw[key] : {};
   const before = agents[agent];
-  if (before !== undefined && !o.replace) throw new Error(`Agent ${agent} already exists; pass --replace to replace it`);
+  if (before !== undefined && !o.replace) throw new Error(`Integration ${agent} already exists; pass --replace to replace it`);
   const after: Json = {
     mcpMode: 'plain',
     ...(o.description ? { description: o.description } : {}),

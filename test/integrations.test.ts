@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { defaultProfilesFile } from '../src/config.ts';
-import { addInstance, addLocalAgent } from '../src/profile-edit.ts';
+import { addInstance, addLocalIntegration } from '../src/profile-edit.ts';
 import { integrationsKey, parseProfiles } from '../src/profiles.ts';
 
 const rovo = { rovo: { cardUrl: 'https://rovo.example.com/card.json', auth: { type: 'none' } } };
@@ -19,7 +19,7 @@ describe('integrations: the profile file key', () => {
   it('reads "integrations" and, from before the rename, "agents" the same way', () => {
     const current = parseProfiles({ integrations: rovo, environments: { work: 'rovo' } });
     const legacy = parseProfiles({ agents: rovo, environments: { work: 'rovo' } });
-    assert.deepEqual([...current.agents.keys()], ['rovo']);
+    assert.deepEqual([...current.integrations.keys()], ['rovo']);
     assert.deepEqual(current, legacy);
   });
 
@@ -33,10 +33,10 @@ describe('integrations: the profile file key', () => {
   it('is kept when the CLI edits the file, and new files get "integrations"', () => {
     const options = { env: {}, secretEnv: {}, rest: ['npx', '-y', 'server-fs'] };
     assert.equal(integrationsKey({}), 'integrations');
-    const added = addLocalAgent({}, 'files', options);
+    const added = addLocalIntegration({}, 'files', options);
     assert.equal(added.what, 'integrations.files');
     assert.deepEqual(Object.keys(added.raw), ['integrations']);
-    const legacy = addLocalAgent({ agents: rovo }, 'files', options);
+    const legacy = addLocalIntegration({ agents: rovo }, 'files', options);
     assert.equal(legacy.what, 'agents.files');
     assert.deepEqual(Object.keys(legacy.raw as object), ['agents']);
     assert.deepEqual(Object.keys((legacy.raw as { agents: object }).agents), ['rovo', 'files']);

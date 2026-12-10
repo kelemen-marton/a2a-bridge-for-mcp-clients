@@ -25,7 +25,7 @@ const posix = process.platform !== 'win32';
 
 const textOf = (result: CallToolResult): string => result.content.map((c) => (c.type === 'text' ? c.text : '')).join('');
 /** The fixture's own answer, without the bridge's delimiters around it. */
-const answer = (result: CallToolResult): string => /<agent-answer>\n([\s\S]*?)\n<\/agent-answer>/.exec(textOf(result))?.[1] ?? textOf(result);
+const answer = (result: CallToolResult): string => /<tool-result>\n([\s\S]*?)\n<\/tool-result>/.exec(textOf(result))?.[1] ?? textOf(result);
 
 const alive = (pid: number): boolean => {
   try {
@@ -79,7 +79,7 @@ async function connected(environment: string): Promise<Client> {
   await Promise.all([createServer(config, active).connect(serverTransport), client.connect(clientTransport)]);
   open.add(client);
   client.onclose = () => open.delete(client);
-  const wanted = [...active.agents.keys()].map((a) => `${a}__echo`);
+  const wanted = [...active.integrations.keys()].map((a) => `${a}__echo`);
   for (let i = 0; i < 100; i++) {
     const names = (await client.listTools()).tools.map((t) => t.name);
     if (wanted.every((w) => names.includes(w))) return client;

@@ -117,14 +117,14 @@ describe('MCP tools: results', () => {
 
 describe('MCP tools: profiles', () => {
   it('builds the tool map from prefix, suffix and overrides', () => {
-    const { agents } = parseProfiles({
+    const { integrations } = parseProfiles({
       agents: {
         app: {
           mcpTools: { url: 'https://mcp.example.com/app', toolPrefix: 'app-', toolSuffix: '_development', tools: { GetExtendedAgentCard: 'app-card' } },
         },
       },
     });
-    const app = agents.get('app')!;
+    const app = integrations.get('app')!;
     assert.deepEqual(app.mcpTools, {
       url: 'https://mcp.example.com/app',
       version: '1.0',
@@ -146,7 +146,7 @@ describe('MCP tools: profiles', () => {
   it('fills {site} in the MCP URL for each site, and needs a site to do so', async () => {
     const profile = parseProfiles({
       agents: { a: { mcpTools: { url: 'https://{site}/mcp/app' }, auth: { type: 'none' }, sites: ['north.example.com', 'south.example.com'] } },
-    }).agents.get('a')!;
+    }).integrations.get('a')!;
     const config = loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: join(tmpdir(), 'a2a-unused') });
     const neverFetch = (async () => {
       throw new Error('no network');
@@ -499,7 +499,7 @@ describe('MCP tools: connection', () => {
     const agent = await startMcpToolsAgent({ failingCard: true });
     const credentialsDir = await mkdtemp(join(tmpdir(), 'a2a-mcp-tools-'));
     try {
-      const profile = parseProfiles({ agents: { app: { mcpTools: { url: agent.url, toolPrefix: TOOL_PREFIX, toolSuffix: TOOL_SUFFIX }, auth: { type: 'none' } } } }).agents.get('app')!;
+      const profile = parseProfiles({ agents: { app: { mcpTools: { url: agent.url, toolPrefix: TOOL_PREFIX, toolSuffix: TOOL_SUFFIX }, auth: { type: 'none' } } } }).integrations.get('app')!;
       const bridge = await connect(profile, loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: credentialsDir }));
       assert.equal(bridge.streaming, false);
       assert.equal(bridge.endpoint.transport, 'mcp-tools');

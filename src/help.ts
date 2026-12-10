@@ -9,7 +9,7 @@ export const TOOLS: ReadonlyArray<{ name: string; params: string; summary: strin
     params: 'message, agent?, target?, site?, skill?, input?, contextId?, taskId?',
     summary: 'Send a message to an agent and wait for the answer.',
   },
-  { name: 'list_agents', params: '', summary: 'Agents with their skill names, sites, sign-in state and account.' },
+  { name: 'list_agents', params: '', summary: 'Integrations (A2A agents with their skill names, MCP servers, local servers) with their sites, sign-in state and account.' },
   {
     name: 'list_agent_tasks',
     params: 'agent?, site?, unfinished?, refresh?, limit?',

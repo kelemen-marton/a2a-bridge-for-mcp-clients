@@ -206,7 +206,7 @@ describe('plain MCP mode: relay end to end', () => {
     logs.length = 0;
     const progress: Progress[] = [];
     const result = (await client.callTool({ name: 'relay__slow', arguments: { steps: 3 } }, undefined, { onprogress: (p) => void progress.push(p) })) as CallToolResult;
-    assert.match((result.content[0] as { text: string }).text, /<agent-answer>\ndone\n<\/agent-answer>/);
+    assert.match((result.content[0] as { text: string }).text, /<tool-result>\ndone\n<\/tool-result>/);
     assert.deepEqual(
       progress.map((p) => [p.progress, p.total, p.message]),
       [

@@ -20,7 +20,7 @@ describe('a2a-bridge init', () => {
       await initProfiles(file);
       assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), starterProfiles());
       const profiles = await loadProfiles(file);
-      assert.deepEqual([...profiles.agents.keys()], ['rovo']);
+      assert.deepEqual([...profiles.integrations.keys()], ['rovo']);
       assert.equal(profiles.defaultAgent, 'rovo');
       assert.deepEqual(profiles.terminalClients, ['claude-code', 'codex', 'gemini-cli', 'qwen-code', 'opencode', 'crush', 'aider', 'cursor-agent']);
       if (process.platform !== 'win32') assert.equal((await stat(join(dir, 'config'))).mode & 0o777, 0o700);

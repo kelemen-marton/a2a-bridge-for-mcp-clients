@@ -12,7 +12,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { Bridge } from '../src/bridge.ts';
 import { loadConfig } from '../src/config.ts';
-import { PlainAgent, toolCacheFile } from '../src/plain.ts';
+import { ForwardedMcpServer, toolCacheFile } from '../src/plain.ts';
 import { parseProfiles } from '../src/profiles.ts';
 import { PrivateJsonFile } from '../src/store.ts';
 
@@ -26,14 +26,14 @@ describe('plain MCP mode: starting', () => {
 
   it('keeps a live list that arrives while the cached one is read', async () => {
     const config = loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: dir, A2A_BRIDGE_USER_SITES: join(dir, 'user-sites.json') });
-    const profile = parseProfiles({ agents: { mon: { mcpTools: { url: 'https://mcp.example.com/mcp' }, mcpMode: 'plain', auth: { type: 'none' }, relay: { apps: 'never' } } } }).agents.get('mon')!;
+    const profile = parseProfiles({ agents: { mon: { mcpTools: { url: 'https://mcp.example.com/mcp' }, mcpMode: 'plain', auth: { type: 'none' }, relay: { apps: 'never' } } } }).integrations.get('mon')!;
     const tool = (name: string): Tool => ({ name, inputSchema: { type: 'object' } });
     await new PrivateJsonFile(toolCacheFile(config, 'mon', undefined)).save({ tools: [tool('old')] });
     const bridge = {
       identify: async () => undefined,
       plain: { listTools: async () => [tool('live')], tools: undefined, watch: () => undefined, setLoggingLevel: async () => undefined },
     } as unknown as Bridge;
-    const agent = new PlainAgent(profile, {
+    const agent = new ForwardedMcpServer(profile, {
       server: new McpServer({ name: 't', version: '0' }),
       config,
       getBridge: async () => bridge,
@@ -48,7 +48,7 @@ describe('plain MCP mode: starting', () => {
 
   it('lists a site again on a new connection, and listens to it', async () => {
     const config = loadConfig({ A2A_BRIDGE_CREDENTIALS_DIR: join(dir, 'b'), A2A_BRIDGE_USER_SITES: join(dir, 'user-sites.json') });
-    const profile = parseProfiles({ agents: { mon: { mcpTools: { url: 'https://mcp.example.com/mcp' }, mcpMode: 'plain', auth: { type: 'none' }, relay: { apps: 'never' } } } }).agents.get('mon')!;
+    const profile = parseProfiles({ agents: { mon: { mcpTools: { url: 'https://mcp.example.com/mcp' }, mcpMode: 'plain', auth: { type: 'none' }, relay: { apps: 'never' } } } }).integrations.get('mon')!;
     const tool = (name: string): Tool => ({ name, inputSchema: { type: 'object' } });
     const watched: string[] = [];
     const connection = (name: string) =>
@@ -57,7 +57,7 @@ describe('plain MCP mode: starting', () => {
         plain: { listTools: async () => [tool(name)], tools: undefined, watch: () => void watched.push(name), setLoggingLevel: async () => undefined },
       }) as unknown as Bridge;
     let current = connection('first');
-    const agent = new PlainAgent(profile, {
+    const agent = new ForwardedMcpServer(profile, {
       server: new McpServer({ name: 't', version: '0' }),
       config,
       getBridge: async () => current,

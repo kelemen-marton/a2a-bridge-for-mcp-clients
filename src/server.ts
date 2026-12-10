@@ -366,7 +366,7 @@ export function createServer(
       if (typeof choice === 'string' && sites.includes(choice)) return choice;
     }
     throw new SiteChoiceNeeded(
-      `Agent "${profile.name}" is signed in to several sites (${list}) and the request does not say which. ` +
+      `Integration "${profile.name}" is signed in to several sites (${list}) and the request does not say which. ` +
         `Ask the user which site they mean, then call again with ${param} set to it.`,
     );
   };
@@ -384,7 +384,7 @@ export function createServer(
     if (!profile.sites.length) return undefined;
     if (site) {
       const match = matchSite(site, profile.sites, siteIdentityHook(profile.siteIdentity));
-      if (!match) throw new SiteChoiceNeeded(`Agent "${profile.name}" has no site "${site}". Its sites: ${profile.sites.join(', ')}.`);
+      if (!match) throw new SiteChoiceNeeded(`Integration "${profile.name}" has no site "${site}". Its sites: ${profile.sites.join(', ')}.`);
       return match;
     }
     if (known?.site) return known.site;
@@ -401,7 +401,7 @@ export function createServer(
     const host = normaliseSite(site, hook);
     const fail = (actual: string): never => {
       throw new Error(
-        `Agent "${profile.name}" is signed in to ${actual}, not ${host ?? site}. ` +
+        `Integration "${profile.name}" is signed in to ${actual}, not ${host ?? site}. ` +
           'To use several sites, list them in the "sites" field of its profile and sign in to each.',
       );
     };

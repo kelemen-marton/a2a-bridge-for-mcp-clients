@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "pro-tool-call",
   "display_name": "Pro-Tool-Call",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "One MCP connection to every site, agent and protocol, with a built-in Atlassian Rovo preset.",
   "long_description": "Pro-Tool-Call is a local agentic gateway. It connects Claude to many sites of each provider, to A2A agents (Atlassian Rovo works out of the box, others via a profile file) and to plain MCP servers, with one sign-in per site. See the [README](https://github.com/kelemen-marton/pro-tool-call#readme) for agent profiles.",
   "author": {

@@ -392,6 +392,7 @@ describe('MCP Apps: end to end', () => {
     assert.ok(listed.has('chart-data'), 'view-only tools come with the views');
     assert.equal(viewQuestions.length, 2, 'one question per agent with views (one and multi), none for the agent that turns them off');
     assert.match(viewQuestions[0]!, /^The MCP server of (one|multi) shows the results of 1 tool in interactive views \(MCP Apps\):\n- chart: /);
+    assert.ok(viewQuestions.every((q) => !q.includes("${")), "no unfilled placeholder in the question");
     assert.match(viewQuestions[0]!, /MCP Apps Host did not say whether it can show such views\. Show them for (one|multi) from now on/);
     assert.match(viewQuestions[0]!, /relay\.apps/);
     // The answer is kept: the next session neither asks nor needs to.

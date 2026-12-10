@@ -49,6 +49,22 @@ describe('environments: extends', () => {
     assert.deepEqual(activate(all, { PTC_ENV: 'ops' }).profiles.integrations.get('files')!.localRun!.args, ['-y', 'server-fs', '/ops']);
   });
 
+  it("drops a parent's own instance when the environment leaves the server out or picks a named instance", () => {
+    const local = { ...agents, files: { ...agents.files, instances: { inbox: { args: ['/inbox'] } } } };
+    const all = parseProfiles({
+      agents: local,
+      environments: {
+        dev: { select: 'rovo, files', instances: { files: { args: ['/dev'] } } },
+        quiet: { extends: 'dev', select: '!files' },
+        inbox: { extends: 'dev', select: 'files:inbox' },
+      },
+    });
+    assert.equal(all.environmentInstances!['quiet'], undefined);
+    assert.deepEqual(loaded(activate(all, { PTC_ENV: 'quiet' })), { rovo: 'all' });
+    assert.equal(all.environmentInstances!['inbox'], undefined);
+    assert.deepEqual(activate(all, { PTC_ENV: 'inbox' }).profiles.integrations.get('files')!.localRun!.args, ['-y', 'server-fs', '/inbox']);
+  });
+
   it('refuses an unknown parent, all, a loop and an object with neither select nor extends', () => {
     assert.throws(() => profiles({ irt: { extends: 'dev', select: 'mon' } }), /environment irt extends dev, which the profile doesn't define/);
     assert.throws(() => profiles({ irt: { extends: 'all' } }), /extends "all", which is not an environment/);
@@ -70,6 +86,13 @@ describe('environments: description', () => {
     assert.deepEqual(all.environmentDescriptions, { dev: 'App development', irt: 'Incident response' });
     const note = describeActivation(activate(all, { PTC_ENV: 'irt' }), all)!;
     assert.match(note, /^Environment: irt: Incident response \(PTC_ENV\)\. Other environments in the profile: dev \(App development\), plain\./);
+  });
+
+  it('keeps descriptions to one line in the instructions, and the other environments\' short', () => {
+    const all = profiles({ dev: { description: 'Line one\nline two', select: 'rovo' }, irt: { description: 'x'.repeat(300), select: 'mon' } });
+    const note = describeActivation(activate(all, { PTC_ENV: 'dev' }), all)!;
+    assert.match(note, /^Environment: dev: Line one line two \(PTC_ENV\)\./);
+    assert.match(note, /irt \(x{100}…\)/);
   });
 
   it('is bounded', () => {

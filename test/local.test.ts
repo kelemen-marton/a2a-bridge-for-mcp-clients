@@ -199,12 +199,12 @@ describe('local servers: environments', () => {
       [
         'Local servers (stdio):',
         '- filesystem: Local files.',
-        "  without PTC_ENV or with PTC_ENV=all: npx -y @modelcontextprotocol/server-filesystem (the agent's own parameters)",
+        "  without PTC_ENV or with PTC_ENV=all: npx -y @modelcontextprotocol/server-filesystem (its own parameters)",
         '  work: npx -y @modelcontextprotocol/server-filesystem /Users/me/Downloads (instance inbox)',
         `  forge: npx -y @modelcontextprotocol/server-filesystem "/my forge" (with SECRET_LOOKING set) (the environment's own instance)`,
         '- thinking: local MCP server',
-        "  without PTC_ENV or with PTC_ENV=all: npx -y @modelcontextprotocol/server-sequential-thinking (the agent's own parameters)",
-        "  work: npx -y @modelcontextprotocol/server-sequential-thinking (the agent's own parameters)",
+        "  without PTC_ENV or with PTC_ENV=all: npx -y @modelcontextprotocol/server-sequential-thinking (its own parameters)",
+        "  work: npx -y @modelcontextprotocol/server-sequential-thinking (its own parameters)",
       ].join('\n'),
     );
     assert.equal(describeLocalServers(parseProfiles({ agents: { mon: remote } })), undefined);
@@ -215,9 +215,9 @@ describe('local servers: environments', () => {
         'Local servers (stdio):',
         '- filesystem: local MCP server',
         '  default: npx -y @modelcontextprotocol/server-filesystem /Users/me/Downloads (instance inbox)',
-        "  PTC_ENV=all: npx -y @modelcontextprotocol/server-filesystem (the agent's own parameters)",
+        "  PTC_ENV=all: npx -y @modelcontextprotocol/server-filesystem (its own parameters)",
         '- thinking: local MCP server',
-        "  PTC_ENV=all: npx -y @modelcontextprotocol/server-sequential-thinking (the agent's own parameters)",
+        "  PTC_ENV=all: npx -y @modelcontextprotocol/server-sequential-thinking (its own parameters)",
       ].join('\n'),
     );
   });

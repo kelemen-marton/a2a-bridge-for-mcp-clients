@@ -58,8 +58,8 @@ describe('integrations: the CLI', () => {
   it('lists with "integrations" and with "agents"', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'ptc-integrations-'));
     const file = join(dir, 'profiles.json');
-    await writeFile(file, JSON.stringify({ integrations: rovo }));
-    const env = { PATH: process.env['PATH'], HOME: dir, XDG_CONFIG_HOME: join(dir, 'cfg'), PTC_PROFILES: file, PTC_CREDENTIALS_DIR: join(dir, 'credentials') };
+    await writeFile(file, JSON.stringify({ integrations: { ...rovo, files: { mcpMode: 'plain', mcpTools: { command: 'npx', args: ['-y', 'server-fs'] } } } }));
+    const env = { PATH: process.env['PATH'], HOME: dir, XDG_CONFIG_HOME: join(dir, 'cfg'), PTC_PROFILES: file, PTC_CREDENTIALS_DIR: join(dir, 'credentials'), PTC_LOCAL_SERVERS: '1' };
     const run = (...args: string[]) =>
       new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => {
         execFile(process.execPath, [fileURLToPath(new URL('../src/index.ts', import.meta.url)), ...args], { env }, (err, stdout, stderr) =>
@@ -71,6 +71,7 @@ describe('integrations: the CLI', () => {
       const legacy = await run('agents');
       assert.equal(current.code, 0, current.stderr);
       assert.match(current.stderr, /- rovo \(default\)/);
+      assert.equal(current.stderr.match(/^- files:/gm)?.length, 1, 'a local server is listed once, under the local servers');
       assert.equal(current.stdout, '');
       assert.equal(legacy.stderr, current.stderr);
     } finally {

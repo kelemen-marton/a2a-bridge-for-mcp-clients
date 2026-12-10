@@ -45,7 +45,7 @@ async function sitesCommand(config: Config, profiles: Profiles, args: string[]):
     if (options.length) throw new Error(`Unexpected argument "${options[0]}"`);
     const site = findSite(profile, label);
     const named = site ? profile.namedSites?.get(site) : undefined;
-    if (!site || !named) throw new Error(`Agent "${profile.name}" has no site "${label}"`);
+    if (!site || !named) throw new Error(`Integration "${profile.name}" has no site "${label}"`);
     if (!named.userAdded) throw new Error(`Site ${site} comes from the profile file (${config.profilesFile}); remove it there`);
     await deleteUserSite(config, profile.name, site);
     await new AuthStore(credentialsFile(config, profile.name, site)).clear();
@@ -78,7 +78,7 @@ function pickProfile(profiles: Profiles, name: string | undefined): Integration 
   if (!INTEGRATION_NAME.test(agent)) throw new Error(`Invalid agent name "${agent}"`);
   const profile = profiles.integrations.get(agent);
   if (!profile) throw new Error(`Unknown agent "${agent}". Configured: ${[...profiles.integrations.keys()].join(', ')}`);
-  if (profile.local) throw new Error(`Agent "${agent}" is a local server (stdio): it has no sign-in or sites. Its instances are set in the profile file.`);
+  if (profile.local) throw new Error(`Integration "${agent}" is a local server (stdio): it has no sign-in or sites. Its instances are set in the profile file.`);
   return profile;
 }
 
@@ -105,15 +105,15 @@ function pickSite(profile: Integration, site: string | undefined, { allowNew = f
   if (site) {
     const match = findSite(profile, site);
     if (match) return match;
-    if (profile.namedSites) throw new Error(`Agent "${profile.name}" has no site "${site}". Its sites: ${profile.sites.join(', ')}`);
+    if (profile.namedSites) throw new Error(`Integration "${profile.name}" has no site "${site}". Its sites: ${profile.sites.join(', ')}`);
     const hook = siteIdentityHook(profile.siteIdentity);
     const host = normaliseSite(site, hook);
     if (!host) throw new Error(`"${site}" is not a site hostname`);
     if (allowNew) return host;
-    throw new Error(`Agent "${profile.name}" has no site "${site}"${profile.sites.length ? `. Its sites: ${profile.sites.join(', ')}` : ''}`);
+    throw new Error(`Integration "${profile.name}" has no site "${site}"${profile.sites.length ? `. Its sites: ${profile.sites.join(', ')}` : ''}`);
   }
   if (profile.sites.length <= 1) return profile.sites[0];
-  throw new Error(`Agent "${profile.name}" has several sites; pass --site with one of: ${profile.sites.join(', ')}`);
+  throw new Error(`Integration "${profile.name}" has several sites; pass --site with one of: ${profile.sites.join(', ')}`);
 }
 
 /**
@@ -240,7 +240,7 @@ async function main(argv: string[]): Promise<void> {
       if (rest.length && rest[0] !== 'list') throw new Error('Usage: agents [list]  |  agents add <agent> ... -- <command> [args...]');
       const local = describeLocalServers(profiles);
       const environments = describeEnvironments(profiles);
-      const remote = { ...profiles, agents: new Map([...profiles.integrations].filter(([, p]) => !p.local)) };
+      const remote: Profiles = { ...profiles, integrations: new Map([...profiles.integrations].filter(([, p]) => !p.local)) };
       log(`Profiles: ${config.profilesFile}\n${describeIntegrations(remote)}${local ? `\n${local}` : ''}${environments ? `\n${environments}` : ''}`);
       return;
     }
@@ -262,7 +262,7 @@ async function main(argv: string[]): Promise<void> {
       if (site && !profile.sites.includes(site)) profile.sites.push(site);
       const bridge = await connect(profile, config, undefined, undefined, site);
       const { oauth } = bridge;
-      if (!oauth) throw new Error(`Agent "${profile.name}" does not use OAuth; nothing to sign in to`);
+      if (!oauth) throw new Error(`Integration "${profile.name}" does not use OAuth; nothing to sign in to`);
       // With a site identity hook, check the site exists before sending the user to the browser.
       const hook = siteIdentityHook(profile.siteIdentity);
       if (site && hook?.acceptsIssuer(oauth.as.issuer)) await hook.lookup(site);

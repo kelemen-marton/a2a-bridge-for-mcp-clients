@@ -778,7 +778,7 @@ export function viewsQuestion(agent: string, client: string, withViews: readonly
 
 ` +
     `${oneLine(client, 100)} did not say whether it can show such views. Show them for ${agent} from now on, in clients that don’t say? ` +
-    'A view is the server’s own web page: the client shows it in its sandbox, under the rules the server declares, and it can call the tools of ${agent}. ' +
+    `A view is the server’s own web page: the client shows it in its sandbox, under the rules the server declares, and it can call the tools of ${agent}. ` +
     'If a client can’t show views, it lists a few extra tools meant only for them. Clients that say they show views get them either way, and terminal clients never do. ' +
     'The profile can decide instead, with relay.apps ("always" or "never").'
   );

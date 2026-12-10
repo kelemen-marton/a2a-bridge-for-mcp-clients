@@ -623,58 +623,58 @@ export function resolveProfile(name: string, input: ProfileInput): Integration {
   const local = merged.mcpTools?.command !== undefined;
   if (merged.mcpTools) {
     const tools = merged.mcpTools;
-    if (!tools.url && !local) throw new Error(`Agent "${name}": mcpTools needs url (a remote MCP server) or command (a local one)`);
-    if (tools.url && local) throw new Error(`Agent "${name}": mcpTools.url and mcpTools.command exclude each other: set url for a remote MCP server, command for a local one`);
+    if (!tools.url && !local) throw new Error(`Integration "${name}": mcpTools needs url (a remote MCP server) or command (a local one)`);
+    if (tools.url && local) throw new Error(`Integration "${name}": mcpTools.url and mcpTools.command exclude each other: set url for a remote MCP server, command for a local one`);
     const misplaced = (local ? REMOTE_ONLY_TOOL_FIELDS : LOCAL_ONLY_TOOL_FIELDS).filter((field) => tools[field] !== undefined);
     if (misplaced.length) {
       throw new Error(
-        `Agent "${name}": mcpTools.${misplaced.join(', mcpTools.')} only appl${misplaced.length > 1 ? 'y' : 'ies'} to ${local ? 'a remote MCP server (mcpTools.url)' : 'a local server (mcpTools.command)'}`,
+        `Integration "${name}": mcpTools.${misplaced.join(', mcpTools.')} only appl${misplaced.length > 1 ? 'y' : 'ies'} to ${local ? 'a remote MCP server (mcpTools.url)' : 'a local server (mcpTools.command)'}`,
       );
     }
   }
-  if (merged.instances && !local) throw new Error(`Agent "${name}": instances are for local servers (mcpTools.command)`);
-  if (merged.relay?.roots !== undefined && !local) throw new Error(`Agent "${name}": relay.roots is for local servers (mcpTools.command); a remote server never gets the client's folders`);
+  if (merged.instances && !local) throw new Error(`Integration "${name}": instances are for local servers (mcpTools.command)`);
+  if (merged.relay?.roots !== undefined && !local) throw new Error(`Integration "${name}": relay.roots is for local servers (mcpTools.command); a remote server never gets the client's folders`);
   if (local) {
-    if (merged.mcpMode !== 'plain') throw new Error(`Agent "${name}": a local server (mcpTools.command) needs "mcpMode": "plain"`);
+    if (merged.mcpMode !== 'plain') throw new Error(`Integration "${name}": a local server (mcpTools.command) needs "mcpMode": "plain"`);
     const remoteOnly = LOCAL_REFUSED_FIELDS.filter((field) => input[field] !== undefined);
-    if (remoteOnly.length) throw new Error(`Agent "${name}": ${remoteOnly.join(', ')} ${remoteOnly.length > 1 ? "don't" : "doesn't"} apply to a local server (mcpTools.command)`);
+    if (remoteOnly.length) throw new Error(`Integration "${name}": ${remoteOnly.join(', ')} ${remoteOnly.length > 1 ? "don't" : "doesn't"} apply to a local server (mcpTools.command)`);
   }
   if (merged.url) {
     if (merged.cardUrl || merged.endpoint || merged.mcpTools) {
-      throw new Error(`Agent "${name}": url replaces cardUrl, endpoint and mcpTools; set only one of them`);
+      throw new Error(`Integration "${name}": url replaces cardUrl, endpoint and mcpTools; set only one of them`);
     }
   } else if (merged.mcpTools) {
-    if (merged.cardUrl || merged.endpoint) throw new Error(`Agent "${name}": mcpTools replaces cardUrl and endpoint; set only one of them`);
-    if (merged.streaming) throw new Error(`Agent "${name}": streaming is not available over MCP tools`);
+    if (merged.cardUrl || merged.endpoint) throw new Error(`Integration "${name}": mcpTools replaces cardUrl and endpoint; set only one of them`);
+    if (merged.streaming) throw new Error(`Integration "${name}": streaming is not available over MCP tools`);
   } else if (!merged.cardUrl && !merged.endpoint && !isNamed(merged.sites)) {
     // Named sites check their own URLs (namedSites).
-    throw new Error(`Agent "${name}": set url, cardUrl, endpoint, mcpTools or a preset (or a url for each named site)`);
+    throw new Error(`Integration "${name}": set url, cardUrl, endpoint, mcpTools or a preset (or a url for each named site)`);
   }
   const mcp = merged.mcpTools;
   const hook = siteIdentityHook(merged.siteIdentity);
   if (merged.endpoint?.url.includes('{cloudId}') && !hook) {
-    throw new Error(`Agent "${name}": {cloudId} in the endpoint needs "siteIdentity": "atlassian"`);
+    throw new Error(`Integration "${name}": {cloudId} in the endpoint needs "siteIdentity": "atlassian"`);
   }
   const plain = merged.mcpMode === 'plain';
-  if (merged.forwardedTools && !plain) throw new Error(`Agent "${name}": forwardedTools is used only with "mcpMode": "plain"`);
-  if (merged.relay && !plain) throw new Error(`Agent "${name}": relay is used only with "mcpMode": "plain"`);
-  if (merged.forwardedContent && !plain) throw new Error(`Agent "${name}": forwardedContent is used only with "mcpMode": "plain"`);
-  if (merged.fanOut !== undefined && !plain) throw new Error(`Agent "${name}": fanOut is used only with "mcpMode": "plain"`);
-  if (merged.fanOut && merged.fanOut.include && merged.fanOut.exclude) throw new Error(`Agent "${name}": set fanOut.include or fanOut.exclude, not both`);
+  if (merged.forwardedTools && !plain) throw new Error(`Integration "${name}": forwardedTools is used only with "mcpMode": "plain"`);
+  if (merged.relay && !plain) throw new Error(`Integration "${name}": relay is used only with "mcpMode": "plain"`);
+  if (merged.forwardedContent && !plain) throw new Error(`Integration "${name}": forwardedContent is used only with "mcpMode": "plain"`);
+  if (merged.fanOut !== undefined && !plain) throw new Error(`Integration "${name}": fanOut is used only with "mcpMode": "plain"`);
+  if (merged.fanOut && merged.fanOut.include && merged.fanOut.exclude) throw new Error(`Integration "${name}": set fanOut.include or fanOut.exclude, not both`);
   if (plain) {
     // A JSON-RPC endpoint has no tools to forward. A card's binding is checked when connecting.
-    if (merged.endpoint) throw new Error(`Agent "${name}": "mcpMode": "plain" needs an MCP server (url, cardUrl or mcpTools), not an endpoint`);
+    if (merged.endpoint) throw new Error(`Integration "${name}": "mcpMode": "plain" needs an MCP server (url, cardUrl or mcpTools), not an endpoint`);
     const ignored = A2A_ONLY_FIELDS.filter((field) => input[field] !== undefined);
-    if (ignored.length) throw new Error(`Agent "${name}": ${ignored.join(', ')} only apply to A2A, not to "mcpMode": "plain"`);
+    if (ignored.length) throw new Error(`Integration "${name}": ${ignored.join(', ')} only apply to A2A, not to "mcpMode": "plain"`);
     if (merged.forwardedTools?.include && merged.forwardedTools.exclude) {
-      throw new Error(`Agent "${name}": set forwardedTools.include or forwardedTools.exclude, not both`);
+      throw new Error(`Integration "${name}": set forwardedTools.include or forwardedTools.exclude, not both`);
     }
     // `__` separates the prefix from the tool name. A prefix containing it could be the start of another
     // agent's names (`a` + `b__x` = `a__b` + `x`), letting one server's tool take another agent's name.
     const prefix = merged.forwardedTools?.prefix ?? name;
     if (prefix.includes('__')) {
       throw new Error(
-        `Agent "${name}": the prefix of forwarded tools (${merged.forwardedTools?.prefix ? 'forwardedTools.prefix' : 'the agent name'}) must not contain "__"` +
+        `Integration "${name}": the prefix of forwarded tools (${merged.forwardedTools?.prefix ? 'forwardedTools.prefix' : 'the agent name'}) must not contain "__"` +
           (merged.forwardedTools?.prefix ? '' : '; set forwardedTools.prefix'),
       );
     }
@@ -684,9 +684,9 @@ export function resolveProfile(name: string, input: ProfileInput): Integration {
   let defaultSite: string | undefined;
   if (merged.defaultSite !== undefined) {
     // A2A calls choose their site from the request or the conversation (server.ts), so a default would be ignored.
-    if (!plain) throw new Error(`Agent "${name}": defaultSite is used only with "mcpMode": "plain"`);
+    if (!plain) throw new Error(`Integration "${name}": defaultSite is used only with "mcpMode": "plain"`);
     defaultSite = named ? findSite({ sites, namedSites: named }, merged.defaultSite) : matchSite(merged.defaultSite, sites, siteIdentityHook(merged.siteIdentity));
-    if (!defaultSite) throw new Error(`Agent "${name}": defaultSite "${merged.defaultSite}" is not one of its sites (${sites.join(', ') || 'none'})`);
+    if (!defaultSite) throw new Error(`Integration "${name}": defaultSite "${merged.defaultSite}" is not one of its sites (${sites.join(', ') || 'none'})`);
   }
   return {
     name,
@@ -699,7 +699,7 @@ export function resolveProfile(name: string, input: ProfileInput): Integration {
       ? { mcpTools: { url: mcp.url!, version: mcp.version ?? '1.0', tools: toolNames(mcp.toolPrefix, mcp.toolSuffix, mcp.tools) } }
       : {}),
     ...(local ? { local: localServer(mcp!) } : {}),
-    ...(merged.instances ? { instances: namedInstances(`Agent "${name}"`, merged.instances) } : {}),
+    ...(merged.instances ? { instances: namedInstances(`Integration "${name}"`, merged.instances) } : {}),
     ...(plain ? { mcpMode: 'plain' as const } : {}),
     ...(merged.forwardedTools ? { forwardedTools: merged.forwardedTools } : {}),
     streaming: merged.streaming,
@@ -707,7 +707,7 @@ export function resolveProfile(name: string, input: ProfileInput): Integration {
     quirks: merged.quirks ?? {},
     forbiddenHint: merged.forbiddenHint,
     ...(merged.metadata ? { metadata: merged.metadata } : {}),
-    ...(merged.siteMetadata ? { siteMetadata: normaliseSiteKeys(`Agent "${name}"`, merged.siteMetadata, merged.siteIdentity) } : {}),
+    ...(merged.siteMetadata ? { siteMetadata: normaliseSiteKeys(`Integration "${name}"`, merged.siteMetadata, merged.siteIdentity) } : {}),
     ...(merged.defaultTarget ? { defaultTarget: merged.defaultTarget } : {}),
     sites,
     ...(named ? { namedSites: named } : {}),
@@ -721,7 +721,7 @@ export function resolveProfile(name: string, input: ProfileInput): Integration {
     ...(merged.siteIdentity ? { siteIdentity: merged.siteIdentity } : {}),
     targets: Object.entries(merged.targets ?? {}).map(([targetName, t]) => {
       if (!INTEGRATION_NAME.test(targetName)) {
-        throw new Error(`Agent "${name}": target names must be lowercase letters, digits, - and _ (got "${targetName}")`);
+        throw new Error(`Integration "${name}": target names must be lowercase letters, digits, - and _ (got "${targetName}")`);
       }
       return {
         name: targetName,
@@ -743,7 +743,7 @@ const isNamed = (sites: ProfileInput['sites']): boolean => sites !== undefined &
 
 /** Named sites, checked: labels, a URL for each site the agent's own server can't serve, unique aliases. */
 function namedSites(name: string, merged: ProfileInput, plain: boolean): Map<string, NamedSite> {
-  const owner = `Agent "${name}"`;
+  const owner = `Integration "${name}"`;
   const input = merged.sites as Record<string, z.infer<typeof NamedSiteSchema>>;
   // For now named sites route plain MCP mode; A2A agents keep hostname sites.
   if (!plain) throw new Error(`${owner}: named sites (an object of sites) need "mcpMode": "plain"; A2A agents list sites as hostnames`);
@@ -902,9 +902,9 @@ function profileSite(owner: string, site: string, kind: SiteIdentityKind | undef
 }
 
 function uniqueSites(agent: string, sites: string[], kind: SiteIdentityKind | undefined): string[] {
-  const hosts = sites.map((s) => profileSite(`Agent "${agent}"`, s, kind));
+  const hosts = sites.map((s) => profileSite(`Integration "${agent}"`, s, kind));
   const duplicate = hosts.find((h, i) => hosts.indexOf(h) !== i);
-  if (duplicate) throw new Error(`Agent "${agent}": site ${duplicate} is listed twice`);
+  if (duplicate) throw new Error(`Integration "${agent}": site ${duplicate} is listed twice`);
   return hosts;
 }
 
@@ -1132,7 +1132,17 @@ function resolveEnvironment(
   if (path.includes(parentName)) throw new Error(`Invalid ${source}: environments extend each other in a loop: ${[...path, parentName].join(' -> ')}`);
   if (path.length >= MAX_EXTENDS_DEPTH) throw new Error(`Invalid ${source}: environment ${env} is more than ${MAX_EXTENDS_DEPTH} environments deep in "extends"`);
   const parent = resolveEnvironment(definitions, parentName, source, path);
-  const instances = parent.instances || definition.instances ? { ...parent.instances, ...definition.instances } : undefined;
+  // A parent's own instance of a local server is not inherited when this environment leaves the server out
+  // (`!x`) or picks one of its named instances (`x:name`): this environment's choice wins.
+  const overridden = new Set<string>();
+  for (const raw of own.split(',')) {
+    const item = raw.trim();
+    const excluded = item.startsWith('!') ? item.slice(1).trim() : undefined;
+    if (excluded && !excluded.includes(':')) overridden.add(excluded);
+    else if (!excluded && item.includes(':') && !item.startsWith('tag:')) overridden.add(item.slice(0, item.indexOf(':')).trim());
+  }
+  const inherited = Object.fromEntries(Object.entries(parent.instances ?? {}).filter(([agent]) => !overridden.has(agent)));
+  const instances = Object.keys(inherited).length || definition.instances ? { ...inherited, ...definition.instances } : undefined;
   return { select: [parent.select, own].filter((s) => s.trim()).join(', '), ...(instances ? { instances } : {}) };
 }
 

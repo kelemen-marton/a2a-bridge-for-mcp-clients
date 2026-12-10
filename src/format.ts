@@ -214,7 +214,7 @@ export interface ErrorContext {
 /** Adds actionable hints to the failures users are most likely to hit. */
 export function formatError(err: unknown, ctx: ErrorContext = {}): string {
   const message = err instanceof Error ? err.message : String(err);
-  const who = ctx.agent ? `agent "${ctx.agent}"` : 'the agent';
+  const who = ctx.agent ? `integration "${ctx.agent}"` : 'the integration';
   const Who = who[0]!.toUpperCase() + who.slice(1);
   const cmd = ctx.command ?? 'ptc';
   const target = `${ctx.agent ? ` ${ctx.agent}` : ''}${ctx.site ? ` --site ${ctx.site}` : ''}`;

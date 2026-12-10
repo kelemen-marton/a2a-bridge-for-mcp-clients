@@ -107,7 +107,7 @@ describe('formatHistory', () => {
 describe('formatError', () => {
   it("adds the profile's hint to 403s", () => {
     const text = formatError(new HttpError('https://a2a', 403, 'forbidden'), { agent: 'rovo', forbiddenHint: 'Ask an admin.' });
-    assert.match(text, /Access denied by agent "rovo"\. Ask an admin\.$/);
+    assert.match(text, /Access denied by integration "rovo"\. Ask an admin\.$/);
   });
 
   it('names the agent in the 401 advice', () => {
@@ -117,8 +117,8 @@ describe('formatError', () => {
 
   it('gives API-key and unauthenticated agents fitting 401 advice', () => {
     const err = new HttpError('https://a2a', 401, '');
-    assert.match(formatError(err, { agent: 'keyed', authType: 'header' }), /Agent "keyed" rejected the API key\. Check the secret variable \(PTC_SECRET_\*\)/);
-    assert.match(formatError(err, { agent: 'open', authType: 'none' }), /Agent "open" requires authentication/);
+    assert.match(formatError(err, { agent: 'keyed', authType: 'header' }), /Integration "keyed" rejected the API key\. Check the secret variable \(PTC_SECRET_\*\)/);
+    assert.match(formatError(err, { agent: 'open', authType: 'none' }), /Integration "open" requires authentication/);
     assert.doesNotMatch(formatError(err, { agent: 'keyed', authType: 'header' }), /login/);
   });
 

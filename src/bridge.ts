@@ -347,7 +347,7 @@ export async function connect(
   local: LocalContext = {},
 ): Promise<Bridge> {
   if (profile.local) return localBridge(profile, config, env, local);
-  if (site && !profile.sites.includes(site)) throw new Error(`Agent "${profile.name}" has no site ${site}`);
+  if (site && !profile.sites.includes(site)) throw new Error(`Integration "${profile.name}" has no site ${site}`);
   const { mcpTools } = profile;
   // A named site with its own URL is an MCP server of its own: no card to find.
   const siteUrl = site ? profile.namedSites?.get(site)?.url : undefined;
